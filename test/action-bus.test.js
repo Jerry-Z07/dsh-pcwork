@@ -1,0 +1,138 @@
+// 动作总线：信封字段、观测失效拦截、高危闸门与超时。后端用假的，不碰真桌面。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { assessRisk, createActionBus, mainDesktopBlocked, REASON } from '../lib/action-bus.js'
+
+function fakeBackend(overrides = {}) {
+  const calls = []
+  const backend = {
+    calls,
+    label: 'virtual',
+    supports: () => true,
+    isStale: () => false,
+    observe: () => 'obs-now',
+    async run(command, params) {
+      calls.push({ command, params })
+      return { ok: true, echo: command, observation: 'obs-after' }
+    },
+    ...overrides,
+  }
+  return backend
+}
+
+function busFor(backends) {
+  return createActionBus({ backends, defaultDeadlineMs: 200 })
+}
+
+test('默认落在 virtual 后端，信封字段齐全', async () => {
+  const virtual = fakeBackend()
+  const result = await busFor({ virtual }).dispatch({ command: 'click', params: { x: 1, y: 2 } })
+  assert.equal(result.ok, true)
+  assert.equal(result.lane, 'virtual')
+  assert.equal(result.replaySafe, false)
+  assert.equal(result.degraded, false)
+  assert.equal(result.observation, 'obs-after')
+  assert.equal(result.echo, 'click')
+  assert.deepEqual(virtual.calls, [{ command: 'click', params: { x: 1, y: 2 } }])
+})
+
+test('没有对应后端时回 desktop_unsupported，且不执行', async () => {
+  const result = await busFor({ virtual: fakeBackend() }).dispatch({ desktop: 'main', command: 'click' })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, REASON.desktop_unsupported)
+  assert.equal(result.lane, 'main')
+})
+
+test('后端不支持的命令也走 desktop_unsupported', async () => {
+  const virtual = fakeBackend({ supports: (command) => command === 'snapshot' })
+  const result = await busFor({ virtual }).dispatch({ command: 'exec' })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, REASON.desktop_unsupported)
+  assert.match(result.detail, /不支持 exec/)
+  assert.deepEqual(virtual.calls, [])
+})
+
+test('观测过期时回 stale，不发出任何动作', async () => {
+  const virtual = fakeBackend({ isStale: () => true })
+  const result = await busFor({ virtual }).dispatch({
+    command: 'click', params: { x: 1, y: 1 }, observation: 'obs-old',
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, REASON.stale)
+  assert.equal(result.replaySafe, false)
+  assert.deepEqual(virtual.calls, [])
+})
+
+test('只读命令的 replaySafe 为真', async () => {
+  const virtual = fakeBackend()
+  const snapshot = await busFor({ virtual }).dispatch({ command: 'snapshot' })
+  assert.equal(snapshot.replaySafe, true)
+  const probe = await busFor({ virtual }).dispatch({ command: 'uiProbe' })
+  assert.equal(probe.replaySafe, true)
+})
+
+test('主桌面上的高危动作要用户确认，虚拟桌面不拦', async () => {
+  const main = fakeBackend({ label: 'main' })
+  const virtual = fakeBackend()
+  const request = { command: 'type', params: { text: '确认转账 5000 元' } }
+
+  const blocked = await busFor({ main, virtual }).dispatch({ ...request, desktop: 'main' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.reason, REASON.needs_confirmation)
+  assert.equal(blocked.risk.category, 'payment')
+  assert.deepEqual(main.calls, [])
+
+  const allowed = await busFor({ main, virtual }).dispatch({ ...request, desktop: 'virtual' })
+  assert.equal(allowed.ok, true)
+  assert.equal(virtual.calls.length, 1)
+})
+
+test('超过 deadline 回 blocked', async () => {
+  const virtual = fakeBackend({ run: () => new Promise(() => {}) })
+  const result = await busFor({ virtual }).dispatch({ command: 'click', deadlineMs: 50 })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, REASON.blocked)
+  assert.match(result.detail, /50ms/)
+})
+
+test('后端抛错回 blocked，preempted 保留原因码', async () => {
+  const boom = fakeBackend({ run: async () => { throw new Error('窗口已经不在') } })
+  const blocked = await busFor({ virtual: boom }).dispatch({ command: 'click' })
+  assert.equal(blocked.reason, REASON.blocked)
+  assert.match(blocked.detail, /窗口已经不在/)
+
+  const preempted = fakeBackend({
+    run: async () => {
+      const error = new Error('用户抢先操作')
+      error.code = 'preempted'
+      throw error
+    },
+  })
+  const result = await busFor({ virtual: preempted }).dispatch({ command: 'click' })
+  assert.equal(result.reason, REASON.preempted)
+})
+
+test('退到像素通道时信封标 degraded', async () => {
+  const virtual = fakeBackend({ run: async () => ({ ok: true, mode: 'pixel' }) })
+  const result = await busFor({ virtual }).dispatch({ command: 'uiClick' })
+  assert.equal(result.ok, true)
+  assert.equal(result.degraded, true)
+})
+
+test('assessRisk 只看可读文本，坐标与只读动作不触发', () => {
+  assert.equal(assessRisk({ command: 'click', params: { x: 1200, y: 800 } }), null)
+  assert.equal(assessRisk({ command: 'snapshot', params: { text: '转账' } }), null)
+  assert.equal(assessRisk({ command: 'type', params: { text: '我的密码是 123' } }).category, 'auth')
+  assert.equal(assessRisk({ command: 'uiClick', observation: { title: '以管理员身份运行' } }).category, 'system')
+  // waitUser 是把桌面交给用户，请求文案里出现「登录」正是要用户去做的事
+  assert.equal(assessRisk({ command: 'waitUser', params: { reason: '请登录并输入密码' } }), null)
+})
+
+test('主桌面只给主 agent：子代理会话被拒，主 agent 与取不到会话头都放行', () => {
+  const blocked = mainDesktopBlocked('main', { origin: 'subagent' })
+  assert.equal(blocked.reason, REASON.desktop_unsupported)
+  assert.equal(blocked.lane, 'main')
+  assert.equal(mainDesktopBlocked('main', { origin: undefined }), undefined)
+  assert.equal(mainDesktopBlocked('main', undefined), undefined)
+  assert.equal(mainDesktopBlocked('virtual', { origin: 'subagent' }), undefined)
+})

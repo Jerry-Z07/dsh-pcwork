@@ -1,0 +1,233 @@
+// POST /stream 的校验与接线：面板只发小 JSON，非法参数一律 400，合法参数原样交给会话层
+// 外加一条：/state 轮询不能把会话的空闲计时推后
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { createApiHandler } from '../lib/api.js'
+
+const options = {
+  apiRoute: '/pcwork/api',
+  previewRoute: '/pcwork/preview',
+}
+
+/** 起一个只挂 API 的临时服务，返回基址与调用记录 */
+async function serve(calls, statusCalls = [], platform, watchCalls = [], previewOpenUrl) {
+  const sessions = {
+    status: async (statusOptions) => {
+      statusCalls.push(statusOptions)
+      return { open: false }
+    },
+    watchState: async () => {
+      watchCalls.push(true)
+      return {
+        ok: true,
+        targets: [
+          {
+            id: 'desktop',
+            kind: 'desktop',
+            desktop: 'virtual',
+            label: '虚拟桌面',
+            streamUrl: '/pcwork/preview/stream.ws?pip=1',
+            since: '2026-01-01T00:00:00.000Z',
+            agent: { id: 'session-1', name: 'lead', kind: 'root' },
+            session: { id: 'session-1', title: '演示会话' },
+          },
+        ],
+      }
+    },
+    setup: async () => ({ state: 'ready', available: true, next: ['open'], message: '可以开' }),
+    install: async () => ({ changed: false, setup: { state: 'ready' } }),
+    credential: async () => ({ ok: true, setup: { state: 'ready' } }),
+    setStream: async (patch) => {
+      calls.push(patch)
+      return { open: true, stream: { alive: true, settings: patch } }
+    },
+  }
+  const handler = createApiHandler({
+    sessions,
+    options,
+    connection: { requestRejection: () => undefined },
+    logger: undefined,
+    platform,
+    previewOpenUrl,
+  })
+  const server = createServer((request, response) => {
+    void handler(request, response)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  return { base, close: () => new Promise((resolve) => server.close(resolve)) }
+}
+
+test('POST /stream 把校验后的参数交给会话层', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/stream`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ codec: 'hevc', fps: 60, width: 1920, height: 1080 }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      open: true,
+      stream: { alive: true, settings: { codec: 'hevc', fps: 60, width: 1920, height: 1080 } },
+    })
+    assert.deepEqual(calls, [{ codec: 'hevc', fps: 60, width: 1920, height: 1080 }])
+  } finally {
+    await close()
+  }
+})
+
+test('POST /stream 把 0×0 归一成原生尺寸', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/stream`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ width: 0, height: 0 }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(calls, [{ width: 0, height: 0 }])
+  } finally {
+    await close()
+  }
+})
+
+test('POST /stream 拒绝未知编码与越界尺寸', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    for (const body of [{ codec: 'vp9' }, { fps: 0 }, { width: 100, height: 100 }, { bitrate: 1 }]) {
+      const response = await fetch(`${base}/pcwork/api/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      assert.equal(response.status, 400, JSON.stringify(body))
+      assert.equal((await response.json()).error.code, 'invalid_request')
+    }
+    assert.deepEqual(calls, [])
+  } finally {
+    await close()
+  }
+})
+
+test('GET /stream 只承认 POST', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/stream`)
+    assert.equal(response.status, 405)
+    assert.equal(response.headers.get('allow'), 'GET, POST')
+    assert.deepEqual(calls, [])
+  } finally {
+    await close()
+  }
+})
+
+test('GET /state 不把轮询算作活动', async () => {
+  const calls = []
+  const statusCalls = []
+  const { base, close } = await serve(calls, statusCalls)
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const response = await fetch(`${base}/pcwork/api/state`)
+      assert.equal(response.status, 200)
+    }
+    assert.deepEqual(statusCalls, [{ touch: false }, { touch: false }])
+  } finally {
+    await close()
+  }
+})
+test('GET /watch 返回可看目标，不触碰空闲计时', async () => {
+  const calls = []
+  const statusCalls = []
+  const watchCalls = []
+  const { base, close } = await serve(calls, statusCalls, undefined, watchCalls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/watch`)
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.targets.length, 1)
+    assert.equal(body.targets[0].id, 'desktop')
+    assert.equal(body.targets[0].streamUrl, '/pcwork/preview/stream.ws?pip=1')
+    assert.deepEqual(body.targets[0].agent, { id: 'session-1', name: 'lead', kind: 'root' })
+    assert.deepEqual(body.targets[0].session, { id: 'session-1', title: '演示会话' })
+    assert.deepEqual(watchCalls, [true])
+    assert.deepEqual(statusCalls, [])
+  } finally {
+    await close()
+  }
+})
+
+test('GET /preview 回预览页地址，由插件层算好', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], undefined, [], () => 'http://127.0.0.1:1/?token=t#pcwork-open=x')
+  try {
+    const response = await fetch(`${base}/pcwork/api/preview`)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await response.json(), { url: 'http://127.0.0.1:1/?token=t#pcwork-open=x' })
+  } finally {
+    await close()
+  }
+})
+
+test('GET /preview 拿不到地址时回 503', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], undefined, [], () => '')
+  try {
+    const response = await fetch(`${base}/pcwork/api/preview`)
+    assert.equal(response.status, 503)
+    assert.equal((await response.json()).error.code, 'preview_unavailable')
+  } finally {
+    await close()
+  }
+})
+
+test('GET /preview 只承认 GET', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], undefined, [], () => 'http://127.0.0.1:1/preview/')
+  try {
+    const response = await fetch(`${base}/pcwork/api/preview`, { method: 'POST' })
+    assert.equal(response.status, 405)
+  } finally {
+    await close()
+  }
+})
+
+test('非 Windows 宿主：/state 报平台不可用，动作端点回 platform_unsupported', async () => {
+  const calls = []
+  const statusCalls = []
+  const { base, close } = await serve(calls, statusCalls, 'darwin')
+  try {
+    const state = await fetch(`${base}/pcwork/api/state`)
+    assert.equal(state.status, 200)
+    assert.deepEqual(await state.json(), {
+      open: false,
+      apiRoute: '/pcwork/api',
+      previewRoute: '/pcwork/preview',
+      streamUrl: '/pcwork/preview/stream.ws',
+      snapshotUrl: '/pcwork/api/snapshot/latest',
+      platform: 'darwin',
+      platformName: 'macOS',
+      supported: false,
+    })
+    // 没有后端可查，状态不再向会话层要，轮询只剩面板自身的判断
+    assert.deepEqual(statusCalls, [])
+
+    for (const endpoint of ['open', 'close', 'snapshot', 'stream', 'display', 'input']) {
+      const response = await fetch(`${base}/pcwork/api/${endpoint}`, { method: 'POST' })
+      assert.equal(response.status, 501, endpoint)
+      const body = await response.json()
+      assert.equal(body.error.code, 'platform_unsupported', endpoint)
+      assert.match(body.error.message, /只支持 Windows/, endpoint)
+    }
+    assert.deepEqual(calls, [])
+  } finally {
+    await close()
+  }
+})

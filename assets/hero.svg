@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" role="img" aria-label="PCWork 为 agent 提供独立的 Windows 桌面">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8faff"/>
+      <stop offset="1" stop-color="#e9f0ff"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="0.52" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#1e3a8a"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f5f8ff"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="560" rx="28" fill="url(#bg)"/>
+  <circle cx="1180" cy="60" r="140" fill="#dbe7ff" opacity="0.55"/>
+  <circle cx="620" cy="540" r="120" fill="#e4edff" opacity="0.7"/>
+
+  <g>
+    <rect x="72" y="66" width="196" height="36" rx="18" fill="#ffffff" stroke="#c7d7fe"/>
+    <circle cx="92" cy="84" r="4" fill="#5b8def"/>
+    <text x="106" y="90" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" fill="#34518a">Windows · DSH 插件</text>
+  </g>
+
+  <text x="72" y="188" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="54" font-weight="700" fill="#0f172a">给 agent 一个</text>
+  <text x="72" y="256" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="54" font-weight="700" fill="#0f172a">独立的 Windows 桌面</text>
+  <text x="72" y="318" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="22" fill="#475467">独立会话、剪贴板与浏览器。</text>
+  <text x="72" y="352" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="22" fill="#475467">真实键鼠操作，不影响你自己的桌面。</text>
+
+  <g font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" fill="#34518a">
+    <rect x="72" y="402" width="132" height="38" rx="19" fill="#ffffff" stroke="#d4e0ff"/>
+    <text x="92" y="426">13 个工具</text>
+    <rect x="216" y="402" width="150" height="38" rx="19" fill="#ffffff" stroke="#d4e0ff"/>
+    <text x="236" y="426">UIA + CDP</text>
+    <rect x="378" y="402" width="232" height="38" rx="19" fill="#ffffff" stroke="#d4e0ff"/>
+    <text x="398" y="426">H.264 · HEVC · AV1</text>
+  </g>
+
+  <g transform="translate(700 74)">
+    <rect x="8" y="10" width="500" height="320" rx="20" fill="#c7d7fe" opacity="0.55"/>
+    <rect width="500" height="320" rx="18" fill="#0b1220"/>
+    <rect x="10" y="10" width="480" height="300" rx="12" fill="url(#screen)"/>
+    <path d="M10 250 C 120 150, 250 310, 360 190 S 470 120, 490 170 L 490 310 L 10 310 Z" fill="#60a5fa" opacity="0.28"/>
+    <path d="M10 270 C 140 210, 250 330, 380 235 S 470 200, 490 225 L 490 310 L 10 310 Z" fill="#93c5fd" opacity="0.2"/>
+    <g opacity="0.9">
+      <rect x="34" y="34" width="34" height="34" rx="8" fill="#ffffff" opacity="0.22"/>
+      <rect x="78" y="34" width="34" height="34" rx="8" fill="#ffffff" opacity="0.22"/>
+      <rect x="34" y="78" width="34" height="34" rx="8" fill="#ffffff" opacity="0.22"/>
+      <rect x="78" y="78" width="34" height="34" rx="8" fill="#ffffff" opacity="0.22"/>
+    </g>
+    <rect x="240" y="26" width="224" height="56" rx="10" fill="#0b1220" opacity="0.9"/>
+    <circle cx="260" cy="46" r="5" fill="#34d399"/>
+    <text x="274" y="51" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" fill="#ffffff">PCWork 独立桌面</text>
+    <text x="274" y="69" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" fill="#cbd5e1">独立桌面 · session 3</text>
+    <rect x="10" y="278" width="480" height="32" fill="#0b1220" opacity="0.55"/>
+    <circle cx="250" cy="294" r="5" fill="#e2e8f0" opacity="0.9"/>
+    <circle cx="278" cy="294" r="5" fill="#94a3b8"/>
+    <circle cx="306" cy="294" r="5" fill="#94a3b8"/>
+    <rect x="244" y="320" width="12" height="16" fill="#94a3b8"/>
+    <rect x="186" y="336" width="128" height="8" rx="4" fill="#94a3b8"/>
+  </g>
+
+  <g transform="translate(1054 226)">
+    <rect x="6" y="8" width="170" height="244" rx="14" fill="#c7d7fe" opacity="0.5"/>
+    <rect width="170" height="244" rx="14" fill="url(#panel)" stroke="#dbe4f5"/>
+    <text x="14" y="28" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" fill="#0f172a">PCWork</text>
+    <circle cx="152" cy="23" r="4" fill="#22c55e"/>
+    <rect x="14" y="40" width="142" height="92" rx="8" fill="#0f172a"/>
+    <rect x="20" y="46" width="130" height="80" rx="5" fill="#1d4ed8"/>
+    <path d="M20 102 C 50 80, 80 116, 110 92 S 140 80, 150 88 L 150 126 L 20 126 Z" fill="#60a5fa" opacity="0.35"/>
+    <text x="14" y="154" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="10" fill="#475467">会话 3 · 30 fps</text>
+    <text x="14" y="170" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="10" fill="#475467">2560 × 1440</text>
+    <rect x="14" y="184" width="142" height="22" rx="6" fill="#eef4ff" stroke="#d4e0ff"/>
+    <text x="24" y="199" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="10" fill="#34518a">打开独立桌面</text>
+    <rect x="14" y="212" width="67" height="20" rx="5" fill="#ffffff" stroke="#d4e0ff"/>
+    <text x="23" y="226" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="9" fill="#475467">截取画面</text>
+    <rect x="89" y="212" width="67" height="20" rx="5" fill="#ffffff" stroke="#d4e0ff"/>
+    <text x="98" y="226" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="9" fill="#475467">打开预览</text>
+  </g>
+
+  <text x="72" y="512" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="13" fill="#8492b8">界面示意：独立桌面、右侧面板与状态牌</text>
+</svg>

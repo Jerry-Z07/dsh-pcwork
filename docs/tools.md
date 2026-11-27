@@ -1,0 +1,147 @@
+# 工具与通道
+
+PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的快速开始](../README.md#快速开始)。
+
+| 工具 | 用途 |
+| --- | --- |
+| `pcwork_session` | 打开、关闭、查看或调整独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
+| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
+| `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
+| `pcwork_wait` | 把主桌面交还给用户，等待「继续」或「收工」。 |
+| `pcwork_exec` | 在独立桌面执行命令行，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与 `truncated`。 |
+| `pcwork_browser` | 打开、关闭、查看或交接浏览器。默认在独立桌面，`desktop: "main"` 在宿主会话里开，`visible: false` 无头。 |
+| `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
+| `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写。 |
+| `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
+| `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
+| `pcwork_grant` | 签发、查看或撤销主桌面授权，供子代理使用主桌面时携带。 |
+| `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
+| `pcwork_preview` | 返回实时预览地址。 |
+
+每个工具的参数、回包、通道选择与主桌面规则见下文。
+
+## 回包与原因码
+
+`pcwork_snapshot`、`pcwork_ui`、`pcwork_input` 走同一条动作总线，回包是同一个信封：
+
+| 字段 | 说明 |
+| --- | --- |
+| `ok` | 是否成功 |
+| `reason` | `ok` 以外的失败原因码 |
+| `observation` | 观测版本，后续动作要带回 |
+| `lane` | 实际通道，如 `low`、`medium`、`cmd`、`cdp` |
+| `replaySafe` | 只读动作，重放不改变状态 |
+| `degraded` | 动作退到了次级通道 |
+| `channel` / `app` | 通道与目标程序 |
+| `ms` | 本次工具调用耗时 |
+
+| 原因码 | 处理 |
+| --- | --- |
+| `stale` | 重新抓画面或重新取界面树 |
+| `blocked` | 看 `detail`，换通道或重试 |
+| `needs_confirmation` | 让用户确认后按提示重试，附 `risk.category` |
+| `desktop_unsupported` | 该桌面不支持这个动作 |
+| `preempted` | 用户接手了桌面，重新观测 |
+| `user_timeout` | 用户没有回来，继续等待或取消 |
+| `token_rejected` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、过期或次数用尽，重新签发 |
+
+企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或接管会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
+
+## 多步操作
+
+| 场景 | 做法 |
+| --- | --- |
+| 步骤互不依赖 | 同一消息里批量调用，宿主按顺序执行并一起回结果；中途某步失败，后面的步骤仍会执行 |
+| 前后有依赖的界面流程 | `pcwork_ui_steps`，默认首错即停，读类步骤可带断言与轮询 |
+| 需要按中间结果分支或循环 | 写代码，不要用批量调用或 `pcwork_ui_steps` |
+| 五六步以上的界面任务 | `pcwork_task`，管理步数预算、历史与完成证据 |
+
+`pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
+
+## 主桌面
+
+`desktop: "main"` 让 agent 直接在用户正在使用的桌面上操作，不另建桌面。`pcwork_exec` 与会话控制不开放给主桌面。
+
+```text
+pcwork_ui { action: "probe", desktop: "main" }
+pcwork_snapshot { desktop: "main", hwnd: 123456 }
+pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<observationId>" }
+```
+
+基本规则：
+
+- 第一次键鼠操作要带 `allowTakeover: true`，一次连续操作空闲 60 秒内有效。
+- 一次 `snapshot` 或 `lease` 换一段租约，绑 `hwnd` 与 `pid`，最多 12 个动作或 30 秒。用户动键鼠立即回 `preempted`。
+- 动作文本命中付款、登录、账户、系统四类词时回 `needs_confirmation`，不执行。
+- 高完整性窗口需要一次 UAC 提权，先询问用户，再带 `allowElevate: true` 重试。
+- 子代理要用 `pcwork_grant` 申请令牌，默认 20 次、3 分钟，上限 200 次、30 分钟。
+- 用户处理登录、验证码或密码时，用 `pcwork_wait` 把桌面交出去，`reason` 最多显示 24 个字。
+
+<details>
+<summary>主桌面详细规则</summary>
+
+- `pcwork_ui probe` 找窗口，拿到 `hwnd` 后用 `pcwork_snapshot { desktop: "main", hwnd }` 只抓这个窗口。默认走 WGC，被遮挡也能抓；失败退 PrintWindow 并把 `degraded` 置真。回包带 `origin`、`clientOrigin`、`clientSize` 与 `dpiScale`，像素换算按这三个值算，不要假定 100%。
+- `pcwork_ui tree/click/set` 走 UIA 语义档，使用 `Invoke`、`Toggle`、`SelectionItem`、`ExpandCollapse` 打默认动作，不碰前台。元素自己没有模式时会上溯最多 5 层祖先再试。
+- `pcwork_input` 的坐标档支持 `lane: auto | automation | pen | message | foreground`。`pen` 会把后台窗口提到前台，默认拒绝，要显式给 `allowForeground: true`；`message` 只在目标已是前台时可用。
+- 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
+- 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
+- `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作配额。用户点「继续」后重新抓画面换新的 `observationId`，旧 token 与坐标全部作废。
+- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给 lead → lead 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ lead 把 token 发回子代理。卡上还有「本会话内始终允许」，范围按当时那张卡封顶，记录只在内存里。
+- `mint` 只给主 agent 用。用户拒绝是 `consent_denied`，宿主没有可询问的界面是 `consent_unavailable`，`target` 不是本会话的子孙是 `target_unknown`，动作不在令牌范围是 `action_not_grantable`。
+- 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
+- 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在宿主会话里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。
+
+</details>
+
+## 通道选择
+
+同一件事有四种做法，按这个顺序挑：
+
+| 顺序 | 通道 | 适用 | 入口 |
+| --- | --- | --- | --- |
+| 1 | 命令行 | 能用命令行或脚本完成的，不碰界面 | `pcwork_exec` |
+| 2 | CDP | 网页任务 | `pcwork_browser` + 宿主侧 `playwright-cli` |
+| 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
+| 4 | 截图 + 坐标 | 画布、自绘界面、老程序，以及上面三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
+
+CDP 的用法：`pcwork_browser` 返回调试端口后，`playwright-cli attach --cdp=http://127.0.0.1:9333`（端口以回包为准，用户自己的 Chrome 常常占着 9333），再用 `run-code` 把整段流程一次跑完。UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token 与矩形，按 token `click` / `set`。
+
+`pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表。
+
+<details>
+<summary>坐标动作</summary>
+
+- `move` 绝对定位；`moveRelative` 相对位移，按 `steps` 分步，指针球度会放大相对位移（实测 1.4–3.5 倍），每步读回光标校正到名义点，回包 `corrected` 是校正次数；越过虚拟屏幕边界时回 `clamped: true` 并停在边界。
+- `drag` 分 `steps` 步从 `(x1,y1)` 走到 `(x2,y2)`，中途按住 `holdMs`；任何异常路径都会补一次左键抬起，回包 `stage` 指出卡在哪一步。
+- `hold` 先定位再按住 `ms` 毫秒，适合长按菜单、按住表头。
+- `wheel` 的 `delta` 是原始滚轮量，一格 120，正数向上或向右；`horizontal: true` 走横滚，目标是 Win32 控件时收到 `WM_MOUSEHWHEEL`。
+- `chord` 按 `modifiers` 顺序按下、主键 down/up、再逆序抬起；中途失败也保证修饰键抬起，不留按下状态。
+
+</details>
+
+<details>
+<summary>实测耗时</summary>
+
+同一台机器实测：
+
+```text
+pcwork_snapshot                             118 ms   2560×1440 PNG
+pcwork_browser open                         632 ms   端口就绪
+playwright-cli attach                       881 ms
+playwright-cli goto                         439 ms
+playwright-cli run-code（填表→保存→读回）  1017 ms
+pcwork_ui probe（整屏窗口能力摘要）         138 ms
+pcwork_ui tree（WinForms 夹具 18 节点）      431 ms   含 token 与矩形
+pcwork_ui set（ValuePattern 写值）             4 ms   不碰鼠标键盘
+pcwork_ui click（Invoke 语义点击）            15 ms   不碰鼠标键盘
+pcwork_ui click（无模式 → 矩形中心真点）      47 ms   退回像素通道
+pcwork_input launch（CreateProcess）         612 ms
+```
+
+慢在回合数，不在 I/O。像素通道每做一步都要先看一眼图才知道下一步点哪里，N 步就是 N 次推理；有稳定引用之后，整段流程能写成一个脚本一次跑完。
+
+</details>
+
+---
+
+返回 [README](../README.md)。

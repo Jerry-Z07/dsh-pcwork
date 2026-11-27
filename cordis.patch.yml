@@ -1,0 +1,5 @@
+# PCWork bundle：装好后自动插入一个插件条目；具体参数在 profile 的 cordis.patch.yml 里按 id 覆盖
+- insert:
+    - id: pcwork
+      name: dsh-pcwork
+      config: {}

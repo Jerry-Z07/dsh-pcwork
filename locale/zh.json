@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PCWork 独立桌面",
+    "description": "给 agent 一个独立的 Windows 桌面：独立会话、剪贴板和浏览器。agent 在里面使用真实键鼠操作，不影响用户自己的桌面。目前仅支持 Windows。"
+  }
+}

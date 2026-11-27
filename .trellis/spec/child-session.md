@@ -1,0 +1,104 @@
+# 子会话建立契约
+
+适用范围：任何要建 Windows child session、或往子会话里投递进程的改动。
+结论日期 2026-11-19，宿主 `Low(0x1000)`、非提权，端到端实测通过。
+
+## 硬规则
+
+1. **会话服务必须是 `Medium(0x2000)` 令牌。**
+   Low 与 High 都在「建追加传输」阶段失败，与配置、参数、客户端调用序列无关：
+   Medium 在 0.2–1.2 秒 `OnConnected`；Low/High 16 秒后 `226 + 516`，或被控件等到超时。
+   ETW（`Microsoft-Windows-TerminalServices-ClientActiveXCore`）里失败臂只有
+   `TcpStateConnectingTransport`，从来等不到 `TcpEventTransportConnected`；netstat 采样零出站连接。
+   所以失败不在 TCP，也不在属性门读 false。
+
+2. **到达 Medium 的唯一可靠方式是服务投递 `launch`。**
+   `pcwork-launch` 的 `SpawnInSession` 在 `DuplicateTokenEx` 之后显式
+   `SetIntegrity(token, "medium")`，与调用方级别无关：Low 宿主也能拿到 Medium 子进程。
+   `spawn-token` 走 WTS 完整令牌 → High → 必然失败，只在 `pcwork-launch.exe` 的直接 CLI 里保留诊断能力，插件配置不接受。
+   本地直起（不经服务）在 DSH 沙箱宿主里不可用，见「未闭合」一节。
+
+3. **被投递的 exe 不能放在带 Low 标签的目录里。**
+   工作区 `D:\path\to\PCWork` 带 `Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)`，
+   从该目录启动的 exe 一律 `Low(0x1000)`，**连 SYSTEM 服务的 `SetIntegrity(medium)` 也压不过**（映像标签优先于令牌）。
+   因此 `lib/native-stage.js` 在 `openSession` 前把 sidecar / session-ctl / helper 复制到
+   `%LOCALAPPDATA%\dsh-pcwork\bin-<指纹>` 再启动。`PCWORK_NO_STAGE=1` 可关闭，仅用于对照实验。
+
+4. **helper 投递传 `pid`，不传 `session`。**
+   服务拿到 `session` 时按会话号取用户令牌；旧实现用 toolhelp 扫描取第一个用户进程，
+   那个令牌可能来自受限/短命进程，`CreateProcessAsUser` 解析 `winsta0\default` 时返回
+   267（目录名称无效）。现已改成先 `WTSQueryUserToken`、失败才退回扫描，两条路都实测通过，
+   但客户端仍应优先借会话内 `explorer.exe` 的 pid（`#sessionProcesses` + 最多 3 个候选）。
+
+5. **名额只有重启能清。**
+   残留子会话（含别的程序占着的）会让 `logoff --any` 返回 `win32Error=5`（Medium 下缺 SeTcbPrivilege）。
+   `close` 之后必须校验 `pcwork-session-ctl status` 的 `childSessionId === 0`；
+   `lib/session.js` 的 `#noteUnreleasedSlot` 会在没释放时把「只有重启机器能清」写进报错。
+
+6. **同一路线允许退避重试。** `sessionAttempts` / `sessionRetryDelayMs` 默认 2 次 / 15 秒，
+   只对 `session_unavailable` 重试，不重试 `child_session_occupied` 这类确定性错误。
+   机器进入 churn 状态时同一命令会呈现三种结果（16 秒 516 / 60 秒卡死 / 偶发成功），
+   靠单次结果判定机制会得出错误结论。
+
+7. **归属由租约判定，不由会话号判定。**
+   会话号是全机共享的，读到「名额等于某个会话号」并不能推出「那是我的残留」。`<stateDir>/lease/desktop.json`
+   记着持有者身份、租约 token 与心跳，`close` 注销完会话才还租约。心跳过期不等于可以夺：
+   名额指向租约里的会话号且持有者进程已死才算僵尸，进程还活着一律等。
+   `child-session.json` 只是旧版的第二份真相，`open` 读一次做迁移后删除，不再写。
+   关停期间 `holder.state` 是 `closing`：那时 helper 管道已断、流已停，`status` 看起来和崩溃残留一样，
+   状态字段就是用来分开这两件事的。
+   独占必须自带让位：`desktop_busy` 里带持有者的自动释放倒计时（`etaMs`），持有者闲置超过
+   `slotYieldIdleSeconds` 又有人在排队时提前释放。没有这两条，「排队」就退化成「比谁的兜底先到」，
+   排的人只会原地重试。
+   面板点开的桌面没有 agent 身份（`holder.owner` 是 `host`）：第一个动手的 agent 认领它，租约里的
+   owner 一并改掉；已经有 agent 的桌面不转手，后来者拿 `desktop_not_owner`。
+
+8. **helper 单实例。**
+   一次登录里 Run 项与 ONLOGON 登录任务可能各拉起一个 helper。`pcwork-helper.exe` 用
+   `Local\pcwork-helper-<pipeName>` 命名互斥占位，第二个实例写 `DUP-EXIT` 后以 5 退出，
+   避免再挂一块收不到宿主推送、永远停在「正在连接宿主…」的状态牌。
+
+## 症状 → 判读
+
+| 观察 | 含义 |
+| --- | --- |
+| 会话服务日志 `il=Low(0x1000)` 或 `il=High(0x3000)` | 级别不对，先查投递路径与目录标签，不要怀疑配置 |
+| `OnConnecting` 后约 16 秒 `OnDisconnected reason=516` | 传输阶段失败，同上 |
+| `Connect hr=0` 之后 60 秒连 `OnConnecting` 都没有 | 机器 churn，换一次干净启动再判 |
+| `spawn_failed: 267` | 服务按会话号挑到的令牌不可用；改传 pid |
+| `child_session_occupied` | 名额被别的程序占着（远程控制软件、另一台机器的 agent） |
+| `child_session_ghost` | 会话号还在、会话表里查不到，注销返回 `win32Error:2`，只有重启机器能恢复；现场追加进 `<stateDir>/logs/ghost-sessions.jsonl` |
+| `desktop_busy` | 另一个 owner 握着租约；按 `retryAfterMs` 重试，或改用 `desktop:"main"` |
+| `desktop_busy` + `closing` 或 `status.closing:true` | 持有者正在关停（十几到二十秒），不是崩溃残留，等它收完 |
+| `desktop_not_owner` | 会话是同一个宿主里另一个 agent 开的；`act`/`exec`/`close` 都会被挡，只有开它的那个 agent 能动。持有者是 `host`（面板点开的桌面）时不算越界：第一个动手的 agent 认领它，认领后归它 |
+| `desktop_queue_full` | 排队人数超过 `slotQueueMax`，继续等也不会有位置 |
+| `desktop_lost` / `desktop_reopened` | 租约已被别人接手或释放，手上的 token 失效，重新 `open` |
+
+## 已被证伪的假设（不要再走）
+
+- 「Medium 下静默忽略 `ConnectToChildSession`，退化连 `127.0.0.1:3389`」：ETW 与 netstat 都不支持。
+- 「建会话前要由提权进程先 `WTSEnableChildSessions(true)` arm 一次」：会话服务自己传
+  `--enable-child-sessions false` 也照样建成。这条只在子会话已启用的机器上成立；
+  首次启用（`fEnableChildSessions=0`）由安装步骤在提权下写注册表并调用，运行期只读校验，
+  见 [first-run.md](./first-run.md)。
+- 「High 令牌更保险」：High 反而拿不到传输。
+- 「先造一个残留子会话就能连上」：`preexisting=16/17` 时照样 516。
+- 「`WinStationCreateChildSessionTransport` 可以直接调」：`winsta.dll` 导出返回 HRESULT，
+  不是「BOOL + 出参句柄」，此前探针的签名是错的；走 `IMsRdpExtendedSettings`
+  的 `ConnectToChildSession` 属性即可，不需要自己建传输。
+
+## 已闭合
+
+- `%LOCALAPPDATA%\dsh-pcwork\bin-*` 按 exe 指纹分目录，`native/out` 更新后旧目录自动清理；旧进程还占着文件时删不掉，只记警告。
+
+## 未闭合
+
+- 本地直起（不投递）在同一台机器上即使拿到 Medium 也失败（`step 9`，0.1 秒断开）。
+  推断是 DSH 沙箱作业对象限制了 winsta/桌面访问，没有直接取证。
+
+## 证据与相关文件
+
+- 代码：`lib/native-stage.js`、`lib/session.js`（plan / `#serviceRoutes` / `#spawnHelperInSession`）、
+  `lib/sidecar.js`（delivery / `identity` 事件）、`native/launch/Launch.cs`（`SpawnInSession`、`TokenFromSession`）。
+- 复跑：`pcwork-session-ctl.exe status|token`、`pcwork-launch.exe --status`；`npm test`（工具契约与边界）、
+  `npm run test:live`（真机会话；需要空白子会话名额和可用的 `pcwork-launch`）。

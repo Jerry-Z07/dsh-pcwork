@@ -1,0 +1,430 @@
+// 工具契约与配置边界：apply() 注册出来的每个工具，其 output.schema 必须能接受真实形状的返回值；
+// serviceDelivery 只能取 auto/launch。这里不启动子会话，真实数据由 live-session 测试覆盖。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
+import { Config } from '../lib/index.js'
+import { INPUT_ACTIONS } from '../lib/api.js'
+import { resolveOptions } from '../lib/options.js'
+import { collectTools, makeConfig, packageRoot } from '../test-support/harness.js'
+
+process.env.PCWORK_NO_STAGE = '1'
+
+const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-schema-'))
+const { tools, dispose } = collectTools(makeConfig({
+  nativeDir: join(packageRoot, 'native', 'out'),
+  stateDir,
+  passwordBlobPath: join(stateDir, 'credential.dpapi'),
+  userName: 'schema-test',
+}))
+
+test.after(async () => {
+  await dispose()
+})
+
+const samples = {
+  pcwork_session: {
+    open: false,
+    previewRoute: '/pcwork/preview',
+    desktop: { width: 1280, height: 800 },
+    slot: { owner: 'host', token: 'ab12', sessionId: 3, waiting: 0, waitingFor: [] },
+    ms: 1,
+  },
+  pcwork_snapshot: { path: 'C:\\tmp\\shot.png', width: 1280, height: 800, sessionId: 1, channel: 'sidecar', ms: 1 },
+  pcwork_input: { ok: true, x: 100, y: 200, channel: 'low' },
+  pcwork_wait: {
+    ok: true, lane: 'main', replaySafe: false, degraded: false, observation: 'main-1-1-0',
+    state: 'resumed', hwnd: 1, path: 'C:\\tmp\\shot.png', width: 800, height: 600,
+  },
+  pcwork_exec: {
+    exitCode: 0,
+    timedOut: false,
+    truncated: false,
+    durationMs: 12,
+    stdout: 'ok\n',
+    stderr: '',
+    stdoutBytes: 3,
+    stderrBytes: 0,
+    channel: 'cmd',
+    ms: 12,
+  },
+  pcwork_browser: {
+    pid: 1234,
+    port: 9333,
+    browser: 'Chrome/141.0',
+    exe: 'C:\\Chrome\\chrome.exe',
+    userDataDir: 'C:\\tmp\\profile',
+    attachCommand: 'playwright-cli attach --cdp=http://127.0.0.1:9333',
+    channel: 'cdp',
+    ms: 10,
+  },
+  pcwork_ui: { count: 0, windows: [], elapsedMs: 5, via: 'low', ms: 5 },
+  pcwork_ui_steps: {
+    ok: true,
+    executed: 1,
+    failedIndex: 0,
+    error: '',
+    skipped: 0,
+    ms: 10,
+    steps: [{ i: 0, action: 'exec', ok: true, ms: 5, summary: 'ok' }],
+  },
+  pcwork_route: {
+    app: 'notepad.exe',
+    recommended: 'exec',
+    evidence: { source: 'static' },
+    channels: [{ id: 'exec', score: 90, why: ['自然支持命令行'] }],
+    traps: [],
+    ms: 1,
+  },
+  pcwork_task: {
+    ok: true,
+    taskId: 'task-1',
+    goal: '把这份报告另存为 PDF',
+    desktop: 'virtual',
+    status: 'running',
+    used: 2,
+    remaining: 198,
+    rounds: 1,
+    evidence: 'stale',
+    history: ['1 轮 · click 完成', '  snapshot 成功 → C:\\tmp\\shot.png'],
+    setup: { state: 'ready', available: true, actionable: false, next: [] },
+    executed: 1,
+    ms: 2,
+  },
+  pcwork_grant: {
+    ok: true,
+    token: 'pwg_7Zr2qK',
+    grant: {
+      id: 'pwg_7Zr2qK',
+      target: 's-1',
+      label: 'channel-probe',
+      desktop: 'main',
+      actions: ['snapshot'],
+      hwnd: null,
+      maxActions: 20,
+      used: 0,
+      remaining: 20,
+      expiresInMs: 180000,
+      reason: '',
+      ledger: [],
+    },
+  },
+  pcwork_preview: { open: false, url: '', route: '/pcwork/preview', ms: 1 },
+  pcwork_handoff: {
+    ok: true,
+    desktop: 'virtual',
+    state: 'awaiting_user',
+    reason: 'ok',
+    detail: '桌面已经交给用户：把链接发给用户，等用户点完成后调用 resume',
+    viewer: {
+      url: 'http://127.0.0.1:1145/pcwork/preview/viewer/?ticket=abc123',
+      desktop: 'virtual',
+      headless: false,
+      expiresAt: 1764000000000,
+      recommendedTimeoutMs: 300000,
+    },
+    ms: 4,
+  },
+}
+
+test('插件注册的工具集合完整', () => {
+  assert.deepEqual([...tools.keys()].sort(), Object.keys(samples).sort())
+})
+
+test('pcwork_input 的 action 枚举与 /input 白名单一致', () => {
+  const tool = tools.get('pcwork_input')
+  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), [...INPUT_ACTIONS].sort())
+})
+
+test('接桌面的工具都声明 desktop，能发动作的还声明 observation', () => {
+  for (const name of ['pcwork_snapshot', 'pcwork_input', 'pcwork_ui', 'pcwork_exec', 'pcwork_session', 'pcwork_wait', 'pcwork_task', 'pcwork_handoff']) {
+    const tool = tools.get(name)
+    assert.ok(tool, `缺少工具 ${name}`)
+    assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'], name)
+  }
+  for (const name of ['pcwork_input', 'pcwork_ui']) {
+    assert.equal(tools.get(name).parameters.properties.observation.type, 'string', name)
+  }
+})
+
+test('pcwork_browser 的动作齐全，且能指定桌面', () => {
+  const tool = tools.get('pcwork_browser')
+  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['close', 'handoff', 'open', 'resume', 'status'])
+  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
+  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs']) {
+    assert.ok(tool.parameters.properties[name], `pcwork_browser 缺少参数 ${name}`)
+  }
+})
+
+test('pcwork_handoff 的动作齐全，且只接虚拟桌面', async () => {
+  const tool = tools.get('pcwork_handoff')
+  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['cancel', 'handoff', 'resume'])
+  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
+  const refused = await tool.execute({ action: 'handoff', desktop: 'main' }, undefined)
+  assert.equal(refused.ok, false)
+  assert.equal(refused.reason, 'handoff_unsupported')
+})
+
+test('pcwork_session 能指定排队时长，回包里带桌面归属与排队名单', () => {
+  const tool = tools.get('pcwork_session')
+  assert.equal(tool.parameters.properties.waitMs.type, 'number')
+  const lost = {
+    open: true,
+    sessionId: 3,
+    pipeName: 'pcwork-1234',
+    desktop: { width: 1280, height: 800 },
+    slot: {
+      owner: 'host',
+      token: 'ab12',
+      sessionId: 3,
+      waiting: 2,
+      waitingFor: ['agent-a', 'session-7328e8d1-efe8-443e-9b61-a106080ef8b3'],
+    },
+    // 租约掉了之后还有一次「归属已丢」的回包：这类状态不能让 schema 拒掉
+    slotLost: { code: 'desktop_lost', message: '租约已经不属于本进程', details: { generation: 7 } },
+  }
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, lost, 'value'), [])
+})
+
+test('serviceDelivery 只接受 auto 与 launch', () => {
+  assert.doesNotThrow(() => new Config({ serviceDelivery: 'auto' }))
+  assert.doesNotThrow(() => new Config({ serviceDelivery: 'launch' }))
+  assert.throws(() => new Config({ serviceDelivery: 'token' }), /serviceDelivery/)
+})
+
+for (const [name, value] of Object.entries(samples)) {
+  test(`${name} 的 output.schema 接受真实形状`, () => {
+    const tool = tools.get(name)
+    assert.ok(tool, `缺少工具 ${name}`)
+    const violations = validateJsonSchemaValue(tool.output.schema, value, 'value')
+    assert.deepEqual(violations, [], `${name}:\n${JSON.stringify(violations, null, 2)}`)
+  })
+}
+
+// 拒绝与失败也是真实回包：动作类工具回信封，回包形状必须仍过得了自己的 schema。
+// 出现过一次「schema 只写了成功形状」的事故：运行时校验把它当工具错误抛出来，
+// 站在调用方看是「工具坏了」，不是「被拒了」。
+const envelopes = {
+  blocked: {
+    ok: false, lane: 'main', replaySafe: false, degraded: false, observation: 'main-1-0-0',
+    reason: 'blocked', detail: '没有租约：先抓一次画面拿到 observation',
+  },
+  stale: {
+    ok: false, lane: 'main', replaySafe: false, degraded: false, observation: 'main-1-0-0',
+    reason: 'stale', detail: '观测已过期，先重新抓一次画面或枚举窗口',
+  },
+  needsConfirmation: {
+    ok: false, lane: 'main', replaySafe: false, degraded: false, observation: 'main-1-0-0',
+    reason: 'needs_confirmation', detail: '要动付款相关的按钮，先问用户',
+    risk: { category: 'payment', matched: ['付款'] },
+  },
+  unsupported: {
+    ok: false, lane: 'main', replaySafe: true, degraded: false, observation: null,
+    reason: 'desktop_unsupported', detail: '主桌面只给主 agent 用；子代理在独立桌面里做事',
+  },
+}
+
+for (const [name, envelope] of Object.entries(envelopes)) {
+  for (const tool of ['pcwork_snapshot', 'pcwork_input', 'pcwork_ui', 'pcwork_wait', 'pcwork_browser', 'pcwork_ui_steps', 'pcwork_task', 'pcwork_handoff']) {
+    test(`${tool} 的 output.schema 接受 ${name} 信封`, () => {
+      const violations = validateJsonSchemaValue(tools.get(tool).output.schema, envelope, 'value')
+      assert.deepEqual(violations, [], `${tool} ${name}:\n${JSON.stringify(violations, null, 2)}`)
+    })
+  }
+}
+
+test('子代理碰不到主桌面：浏览器与多步执行器同样被拒，主 agent 放行', async () => {
+  const subagent = { agent: { session: { header: { origin: 'subagent' } } } }
+  const browser = tools.get('pcwork_browser')
+  const denied = await browser.execute({ action: 'status', desktop: 'main' }, subagent)
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'desktop_unsupported')
+  // 主 agent（取不到会话头）照旧能用
+  const allowed = await browser.execute({ action: 'status', desktop: 'main' }, undefined)
+  assert.equal(allowed.ok, true)
+
+  const steps = tools.get('pcwork_ui_steps')
+  const stepsDenied = await steps.execute({ desktop: 'main', steps: [{ action: 'wait', ms: 1 }] }, subagent)
+  assert.equal(stepsDenied.reason, 'desktop_unsupported')
+  const stepsAllowed = await steps.execute({ desktop: 'main', steps: [{ action: 'wait', ms: 1 }] }, undefined)
+  assert.equal(stepsAllowed.ok, true)
+  assert.equal(stepsAllowed.executed, 1)
+})
+
+test('子代理没带令牌碰主桌面：仍是 desktop_unsupported，并附该发给 lead 的 consent', async () => {
+  const subagent = { agent: { session: { header: { origin: 'subagent', id: 's-9' } } } }
+  const denied = await tools.get('pcwork_snapshot').execute({ desktop: 'main' }, subagent)
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'desktop_unsupported')
+  assert.equal(denied.consent.target, 's-9')
+  assert.deepEqual(denied.consent.actions, ['snapshot'])
+  // undefined 属性会让 DSH 的 lossless JSON 校验整次调用失败；没绑窗口就不能有这个键
+  assert.equal('hwnd' in denied.consent, false)
+})
+
+test('exec 与 session 换了桌面就抛错，不返回信封', async () => {
+  // 这两个工具的回包形状固定（命令行输出 / 会话状态），塞不进信封，只能走错误通道
+  for (const name of ['pcwork_exec', 'pcwork_session']) {
+    const tool = tools.get(name)
+    await assert.rejects(
+      tool.execute(name === 'pcwork_exec' ? { command: 'echo hi', desktop: 'main' } : { action: 'status', desktop: 'main' }, undefined),
+      (error) => error.code === 'desktop_unsupported' && /主桌面只开放/.test(error.message),
+      name,
+    )
+  }
+})
+
+test('会话没开时各工具的 execute 不会因缺参数抛 ReferenceError', async () => {
+  // 归属校验把 exec 传进 sessions，用到 exec 的工具若忘了声明这个参数，
+  // 只有走到「会话已开」那条分支才会炸；上面那条用例走的是参数校验先抛的路径，看不出来。
+  const cases = [
+    ['pcwork_exec', { command: 'echo hi', desktop: 'virtual' }],
+    ['pcwork_session', { action: 'status', desktop: 'virtual' }],
+    ['pcwork_snapshot', { desktop: 'virtual' }],
+    ['pcwork_input', { action: 'move', x: 0, y: 0, desktop: 'virtual' }],
+    ['pcwork_ui', { action: 'probe', desktop: 'virtual' }],
+    ['pcwork_ui_steps', { desktop: 'virtual', steps: [{ action: 'wait', ms: 1 }] }],
+    ['pcwork_browser', { action: 'status', desktop: 'virtual' }],
+    ['pcwork_grant', { action: 'list' }],
+  ]
+  for (const [name, args] of cases) {
+    try {
+      await tools.get(name).execute(args, undefined)
+    } catch (error) {
+      assert.notEqual(error.name, 'ReferenceError', `${name}: ${error.message}`)
+    }
+  }
+})
+
+test('pcwork_task 走过一条任务的始终，不需要先开会话', async () => {
+  const tool = tools.get('pcwork_task')
+
+  const created = await tool.execute({ action: 'create', goal: '把窗口切到账单页' }, undefined)
+  assert.equal(created.ok, true)
+  assert.match(created.taskId, /^task-/)
+  assert.equal(created.status, 'running')
+  assert.equal(created.remaining, 200)
+  assert.equal(typeof created.setup?.state, 'string')
+
+  const fresh = await tool.execute({ action: 'read', taskId: created.taskId }, undefined)
+  assert.deepEqual(fresh.history, [])
+
+  const empty = await tool.execute({ action: 'run', taskId: created.taskId, steps: [] }, undefined)
+  assert.equal(empty.reason, 'steps_empty')
+
+  // 一轮最多 10 步：超了就在本地拦下，不去碰桌面
+  const tooMany = await tool.execute({
+    action: 'run',
+    taskId: created.taskId,
+    steps: Array.from({ length: 11 }, () => ({ action: 'wait', ms: 1 })),
+  }, undefined)
+  assert.equal(tooMany.reason, 'budget_exceeded')
+  assert.equal(tooMany.used, 0)
+  // 超预算这一轮没执行，但要留下痕迹：否则模型会以为它跑过
+  assert.equal(tooMany.history.length, 1)
+  assert.match(tooMany.history[0], /超预算/)
+
+  const unfinished = await tool.execute({ action: 'finish', taskId: created.taskId }, undefined)
+  assert.equal(unfinished.ok, false)
+  assert.equal(unfinished.reason, 'verify_required')
+
+  const dropped = await tool.execute({ action: 'drop', taskId: created.taskId }, undefined)
+  assert.equal(dropped.status, 'dropped')
+
+  await assert.rejects(tool.execute({ action: 'read', taskId: created.taskId }, undefined), (error) => error.code === 'task_not_found')
+})
+
+test('设置页改的六个字段是 volatile 的，其余字段不随设置页变化', () => {
+  const volatile = Object.entries(Config.dict)
+    .filter(([, schema]) => schema?.meta?.volatile === true)
+    .map(([key]) => key)
+    .sort()
+  assert.deepEqual(volatile, [
+    'desktopHeight',
+    'desktopWidth',
+    'streamCodec',
+    'streamFps',
+    'streamHeight',
+    'streamWidth',
+  ])
+})
+
+test('配置里的 volatile 字段以引用下发，运行期选项按当前值摊平', () => {
+  const config = makeConfig({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'schema-test',
+    streamFps: 45,
+    desktopWidth: 1600,
+    desktopHeight: 900,
+  })
+
+  // 校验后的 Config 把 volatile 字段包成引用：消费者要 .get()，不能直接当数字用
+  assert.equal(typeof config.streamFps.get, 'function')
+  assert.equal(config.streamFps.get(), 45)
+
+  const options = resolveOptions(config)
+  assert.equal(options.streamFps, 45)
+  assert.equal(options.desktopWidth, 1600)
+  assert.equal(options.desktopHeight, 900)
+})
+
+test('pcwork_grant 只给主 agent 用，问不到用户就不发令牌', async () => {
+  const tool = tools.get('pcwork_grant')
+  const subagent = { agent: { session: { header: { origin: 'subagent' } } } }
+
+  // 子代理来签发：连询问用户这一步都不该走到
+  const denied = await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, subagent)
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'lead_only')
+
+  // 测试桩里没有 userQuestions：问不到用户就不发令牌，不能退化成「自动同意」
+  const noConsent = await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, undefined)
+  assert.equal(noConsent.ok, false)
+  assert.equal(noConsent.reason, 'consent_unavailable')
+
+  const noAction = await tool.execute({ action: 'mint', target: 's-1' }, undefined)
+  assert.equal(noAction.reason, 'actions_required')
+
+  // exec 在卡片上根本不该出现：签出来的令牌换不到可用动作
+  const ungrantable = await tool.execute({ action: 'mint', target: 's-1', actions: ['exec'] }, undefined)
+  assert.equal(ungrantable.reason, 'action_not_grantable')
+
+  const listed = await tool.execute({ action: 'list' }, undefined)
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.grants, [])
+  assert.equal(listed.count, 0)
+  assert.equal(typeof listed.ms, 'number')
+
+  const missing = await tool.execute({ action: 'revoke', token: 'pwg_nope' }, undefined)
+  assert.equal(missing.reason, 'token_not_found')
+
+  // 列表回包也要过自己的 schema
+  const listSchema = tool.output.schema
+  assert.deepEqual(validateJsonSchemaValue(listSchema, { ok: true, grants: listed.grants, count: 0 }, 'value'), [])
+})
+
+// 被拒的 envelope 里没有 windows/nodes：render 只读 count 就会把回包写成「0 个窗口」，
+// 看起来像探到了一块空桌面，实际原因是子代理没拿 grantToken
+test('pcwork_ui 被拒时先说出原因，不装成探到了空桌面', () => {
+  const ui = tools.get('pcwork_ui')
+  const blocked = {
+    ok: false,
+    lane: 'main',
+    reason: 'desktop_unsupported',
+    detail: '主桌面只给主 agent 用；子代理在独立桌面里做事',
+  }
+
+  for (const action of ['probe', 'tree', 'click', 'set']) {
+    const [line] = ui.output.render({ action }, blocked)
+    assert.match(line.text, new RegExp(`^pcwork_ui ${action} 失败：desktop_unsupported`), `action=${action}`)
+    assert.match(line.text, /主桌面只给主 agent 用/)
+  }
+
+  const [normal] = ui.output.render({ action: 'probe' }, { ok: true, count: 2, elapsedMs: 12, windows: [] })
+  assert.match(normal.text, /2 个窗口/)
+})

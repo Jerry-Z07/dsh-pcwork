@@ -1,0 +1,247 @@
+// 侧栏面板的布局契约：窗口在上、信息在下，一盏灯显示状态，信息最多两行。
+// 这里不跑真浏览器：vm 执行信封拿到 factory，再用只实现用到的几个钩子的假 react 渲染一次，
+// 直接读返回的元素树。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+/**
+ * 渲染一次 PcworkPanel，返回规范化后的元素树。
+ * useState 按调用顺序吃 provided 里的初值（顺序：state、pollError、actionError、busy、
+ * streamError、streamNonce、streamNote、snapshot），effect 不执行，因此不会发请求。
+ */
+function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' } } = {}) {
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const box = { loaded: null }
+  const context = vm.createContext({
+    URL,
+    fetch: async (url) => {
+      requests.push(url)
+      if (preview.error !== undefined) {
+        return { ok: false, status: 503, json: async () => ({ error: { code: 'preview_unavailable', message: preview.error } }) }
+      }
+      return { ok: true, status: 200, json: async () => ({ url: preview.url }) }
+    },
+    window: {
+      __ModuleLoader__: { load: (mod) => { box.loaded = mod } },
+      open: (url, target) => {
+        if (blockBlank && url === '') return null
+        const tab = { url, target, opener: {}, location: {}, closed: false, close() { this.closed = true } }
+        opens.push(tab)
+        return tab
+      },
+    },
+  })
+  vm.runInContext(source, context, { filename: 'lib/client.js' })
+  assert.equal(typeof box.loaded?.factory, 'function', '信封没有交回 factory')
+  const queue = [state, null, null, busy, null, 0, null, null]
+  const react = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: children.length === 0 ? props : { ...props, children: children.length === 1 ? children[0] : children },
+    }),
+    useState: () => [queue.shift() ?? null, () => {}],
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useRef: (init) => ({ current: init }),
+  }
+  const client = box.loaded.factory((name) => {
+    if (name === 'react') return react
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${name}`)
+  })
+  return render(client.__testing.PcworkPanel({ visible: true }))
+}
+
+/** 把元素树压成 { type, props, children }，函数组件就地展开。 */
+function render(node) {
+  if (node === null || node === undefined || node === false) return null
+  if (typeof node === 'string' || typeof node === 'number') return { type: '#text', props: {}, children: [], text: String(node) }
+  if (typeof node !== 'object') return null
+  if (typeof node.type === 'function') return render(node.type({ ...node.props }))
+  const raw = node.props?.children
+  const children = [].concat(raw ?? []).flat(Infinity).map(render).filter((child) => child !== null)
+  return { type: node.type, props: node.props ?? {}, children }
+}
+
+/** 深度优先收集元素。 */
+function findAll(tree, predicate) {
+  const hits = []
+  const walk = (node) => {
+    if (node === null) return
+    if (node.type === '#text') return
+    if (predicate(node)) hits.push(node)
+    node.children.forEach(walk)
+  }
+  walk(tree)
+  return hits
+}
+
+/** 先序遍历里的位置，用来比较前后。 */
+function orderOf(tree) {
+  const index = new Map()
+  let cursor = 0
+  const walk = (node) => {
+    if (node === null) return
+    index.set(node, cursor++)
+    node.children.forEach(walk)
+  }
+  walk(tree)
+  return index
+}
+
+/** 元素里的全部文字。 */
+function textOf(node) {
+  if (node === null) return ''
+  if (node.type === '#text') return node.text
+  return node.children.map(textOf).join('')
+}
+
+const byClass = (name) => (node) => String(node.props.className ?? '').split(/\s+/).includes(name)
+const lamps = (tree) => findAll(tree, byClass('pcw-lamp-light'))
+const lampState = (tree) => lamps(tree)[0]?.props['data-state']
+const lampText = (tree) => textOf(findAll(tree, byClass('pcw-sr'))[0] ?? null)
+
+const CLOSED_STATE = null
+const OPEN_STATE = {
+  open: true,
+  supported: true,
+  sessionId: 'dc-42',
+  desktop: { width: 1280, height: 800 },
+  stream: { alive: true, fps: 30, mbit: 8.2, frames: 12345, codec: 'avc1.640028', width: 1280, height: 800 },
+  helper: { pid: 2788, foreground: '记事本' },
+  slot: { waiting: 0 },
+}
+
+test('关闭态：电视在上、信息区不出现，灯在右下角显示未打开', () => {
+  const tree = renderPanel({ state: CLOSED_STATE })
+  const tv = findAll(tree, byClass('pcw-tv'))[0]
+  assert.ok(tv, '电视要在')
+  assert.equal(findAll(tv, byClass('pcw-tv-bar')).length, 1, '下边框在电视里')
+  const lamp = findAll(tv, byClass('pcw-lamp'))[0]
+  assert.ok(lamp, '指示灯装在下边框上')
+  assert.equal(lamps(tree).length, 1, '只有一盏灯')
+  assert.deepEqual(lamp.children.map((node) => node.props.className), ['pcw-lamp-light', 'pcw-sr'], '灯旁不放可见文字')
+  assert.equal(lampState(tree), 'closed')
+  assert.equal(lampText(tree), '未打开')
+  assert.equal(findAll(tree, byClass('pcw-tv-stand')).length + findAll(tree, byClass('pcw-tv-foot')).length, 0, '没有底架')
+  assert.equal(findAll(tree, byClass('pcw-info')).length, 0, '没打开时不写信息行')
+  assert.equal(textOf(findAll(tree, byClass('pcw-tv-off'))[0]), '独立桌面未打开。')
+  assert.equal(findAll(tree, byClass('pcw-details')).length, 0)
+})
+
+test('打开态：灯转成已打开，信息压成一行，余下细节在折叠里', () => {
+  const tree = renderPanel({ state: OPEN_STATE })
+  assert.equal(lampState(tree), 'open')
+  assert.equal(lampText(tree), '已打开')
+  const index = orderOf(tree)
+  assert.ok(index.get(findAll(tree, byClass('pcw-tv'))[0]) < index.get(findAll(tree, byClass('pcw-info'))[0]), '信息排在电视之后')
+  const lines = findAll(tree, byClass('pcw-info-line'))
+  assert.equal(lines.length, 1)
+  assert.equal(textOf(lines[0]), '#dc-42 · 30 fps · 1280×800')
+  assert.equal(lines[0].props['data-lead'], 'true')
+  const details = findAll(tree, byClass('pcw-details'))[0]
+  assert.ok(details, '打开后才有详细信息')
+  assert.equal(textOf(findAll(details, (node) => node.type === 'summary')[0]), '详细信息')
+  const labels = findAll(details, byClass('pcw-k')).map(textOf)
+  assert.deepEqual(labels, ['累计帧', '码率', '编码', '桌面服务', '当前窗口'])
+  assert.equal(findAll(tree, byClass('pcw-frame')).length, 0, '旧的预览框不再出现')
+  assert.equal(findAll(tree, byClass('pcw-hint')).length, 0)
+})
+
+test('桌面服务断开且有人排队时信息才要第二行', () => {
+  const tree = renderPanel({
+    state: { ...OPEN_STATE, helper: { error: 'helper exited' }, slot: { waiting: 2 } },
+  })
+  const lines = findAll(tree, byClass('pcw-info-line')).map(textOf)
+  assert.deepEqual(lines, ['#dc-42 · 30 fps · 1280×800', '桌面服务未连接 · 等待队列 2 个'])
+  assert.equal(lines[1].includes('\n'), false, '两行信息不合并成一段')
+})
+
+test('开关进行中时灯转成进行中', () => {
+  const tree = renderPanel({ state: OPEN_STATE, busy: 'open' })
+  assert.equal(lampState(tree), 'busy')
+  assert.equal(lampText(tree), '打开中')
+})
+
+test('非 Windows 只剩电视与一行说明，不摆按钮', () => {
+  const tree = renderPanel({ state: { open: false, supported: false, platformName: 'darwin' } })
+  assert.equal(textOf(findAll(tree, byClass('pcw-tv-off'))[0]), 'PCWork 只支持 Windows，桌面工具、预览与输入都不可用。')
+  assert.equal(findAll(tree, byClass('pcw-info-line')).map(textOf).join(''), '当前系统：darwin')
+  assert.equal(lampText(tree), '当前系统不支持')
+  assert.equal(lampState(tree), 'closed')
+  assert.equal(findAll(tree, (node) => node.type === 'button').length, 0)
+})
+
+test('四个操作按钮还在', () => {
+  const labels = findAll(renderPanel({ state: OPEN_STATE }), (node) => node.type === 'button').map(textOf)
+  assert.deepEqual(labels, ['打开独立桌面', '关闭独立桌面', '截取画面', '打开预览页'])
+})
+
+test('打开预览页另开一页，地址由面板 API 给出', async () => {
+  const opens = []
+  const requests = []
+  const button = findAll(renderPanel({ state: OPEN_STATE, opens, requests }), (node) => node.type === 'button')
+    .find((node) => textOf(node) === '打开预览页')
+  assert.ok(button, '打开预览页按钮要在')
+  await button.props.onClick()
+  assert.deepEqual(requests, ['/pcwork/api/preview'], '地址走面板 API，客户端不自己拼')
+  assert.equal(opens.length, 1)
+  assert.equal(opens[0].target, '_blank')
+  assert.equal(opens[0].opener, null, '新标签页拿不到 opener')
+  assert.equal(opens[0].location.href, 'http://127.0.0.1:1/pcwork/preview/')
+})
+
+test('取不到预览页地址时把空白标签页收掉', async () => {
+  const opens = []
+  const button = findAll(renderPanel({ state: OPEN_STATE, opens, preview: { error: '预览地址不可用：宿主 HTTP 服务还没就绪' } }), (node) => node.type === 'button')
+    .find((node) => textOf(node) === '打开预览页')
+  await button.props.onClick()
+  assert.equal(opens.length, 1)
+  assert.equal(opens[0].closed, true)
+})
+
+test('空白标签页被挡时直接开预览页', async () => {
+  const opens = []
+  const button = findAll(renderPanel({ state: OPEN_STATE, opens, blockBlank: true }), (node) => node.type === 'button')
+    .find((node) => textOf(node) === '打开预览页')
+  await button.props.onClick()
+  assert.equal(opens.length, 1)
+  assert.equal(opens[0].url, 'http://127.0.0.1:1/pcwork/preview/')
+  assert.equal(opens[0].opener, null)
+})
+
+test('独立桌面没打开时预览页按钮不可用', () => {
+  const button = findAll(renderPanel({ state: CLOSED_STATE }), (node) => node.type === 'button')
+    .find((node) => textOf(node) === '打开预览页')
+  assert.equal(button.props.disabled, true)
+})
+
+const SETUP_STATE = {
+  open: false,
+  supported: true,
+  setup: {
+    state: 'occupied',
+    available: false,
+    next: ['wait', 'close'],
+    message: '名额正被会话 2（alice）占着：别原地重试，带 waitMs 排队或等它 close',
+    hint: '名额被会话 2（alice）占着，等它注销后再打开',
+  },
+}
+
+test('准备卡只说面板那句，不搬工具用语和状态枚举', () => {
+  const tree = renderPanel({ state: SETUP_STATE })
+  const card = findAll(tree, byClass('pcw-card')).find((node) => textOf(node).includes('准备独立桌面'))
+  assert.ok(card, '准备独立桌面卡片要在')
+  assert.equal(textOf(findAll(card, byClass('pcw-empty'))[0]), '名额被会话 2（alice）占着，等它注销后再打开')
+  const all = textOf(tree)
+  assert.equal(all.includes('waitMs'), false, '面板不给用户看工具参数')
+  assert.equal(all.includes('occupied'), false, '面板不显示状态枚举')
+})
+
+test('没有面板说法时退回 setup.message', () => {
+  const tree = renderPanel({ state: { ...SETUP_STATE, setup: { ...SETUP_STATE.setup, hint: undefined } } })
+  assert.equal(textOf(findAll(tree, byClass('pcw-empty'))[0]), SETUP_STATE.setup.message)
+})

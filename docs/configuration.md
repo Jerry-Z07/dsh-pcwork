@@ -1,0 +1,195 @@
+# 配置与运维
+
+设置、配置项、HTTP API、生命周期、埋点与画质。
+
+返回 [README](../README.md) 查看安装与工具概览。
+
+## 设置
+
+画面编码、帧率、画面尺寸与桌面尺寸在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目里改，四组选择器各带一个「恢复默认」。
+
+- 保存写入 profile patch。这六个键是 volatile 字段，走 `loader/volatile-update` 就地生效，不用重启宿主。
+- 画面编码、帧率、画面尺寸改动会重启流进程；会话没开时只记下，下次打开时采用。
+- 桌面分辨率选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
+- 这个项目只在 profile 里存在可唯一定位的 `dsh-pcwork` 条目时出现。`POST /stream` 与 `POST /display` 仍可用于一次性的运行期调整，不落盘。
+
+## 配置项
+
+全部有默认值，按需覆盖。下面按用途分组。
+
+<details>
+<summary>完整配置项</summary>
+
+### 目录与凭据
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `nativeDir` | `native/out`（包内） | 原生 exe 所在目录 |
+| `sidecarName` / `helperName` | `pcwork-sidecar.exe` / `pcwork-helper.exe` | 可执行文件名 |
+| `stateDir` | `~/.dsh/pcwork` | 运行期状态根目录 |
+| `logDir` / `snapshotDir` / `helperFramesDir` | `stateDir` 下 | 日志、截取画面、桌面服务抓帧目录 |
+| `passwordMode` | `dpapi` | `dpapi` / `env` / `none` |
+| `passwordBlobPath` | `stateDir/credential.dpapi` | DPAPI 密文位置 |
+| `passwordEnvVar` | `PCWORK_DESKTOP_PASSWORD` | `env` 模式读的环境变量名 |
+| `dpapiEntropy` | `PCWork.v1` | DPAPI 熵，必须与写入时一致 |
+
+### 子会话与租约
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `enableChildSessions` | `true` | 建会话前调用一次 `WTSEnableChildSessions` |
+| `server` / `userName` / `domain` | `localhost` / 当前账户名 / 空 | 子会话的 RDP 登录名；密码由凭据提供，两者必须属于同一账户 |
+| `childClsid` | `{1DF7C823-…}` | mstscax 控件类；本机不可用时换 v10 |
+| `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。设置页可改；会话开着时改成具体尺寸会当场重设桌面 |
+| `windowParkX` / `windowParkY` | `-2400` / `-2400` | 停靠坐标回退值；`windowAutoPark` 打开时不使用 |
+| `windowAutoPark` | `true` | 按当前虚拟桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧 |
+| `keepSessionWhenClosed` | `false` | `close` 后是否保留子会话（调试用；保留会一直占着唯一的名额） |
+| `takeOverForeignChildSession` | `false` | 名额被别的程序（远程控制软件等）占着时是否强制注销它 |
+| `sessionLogoffWaitMs` | `15000` | 注销子会话后等名额真正空出来的最长时间 |
+| `serviceDelivery` | `auto` | 建会话投递通道：有凭据时只走服务 `launch`；`auto` 是兼容旧配置的别名，行为与 `launch` 相同 |
+| `sessionAttempts` | `2` | 同一路线最多试几次；只对 `session_unavailable` 重试，不重试 `child_session_occupied` |
+| `sessionRetryDelayMs` | `15000` | 第 n 次重试前等 `n × 该值` 毫秒 |
+| `idleCloseSeconds` | `900` | 宿主静默多久自动注销子会话；`0` 关掉这条兜底 |
+| `sessionCtlName` | `pcwork-session-ctl.exe` | 名额查询 / 注销工具，独立于会话服务进程 |
+| `childSessionFile` | `child-session.json` | 旧版会话记录；租约接管后只在 `open` 时读一次做迁移，随即删除 |
+| `slotLeaseStaleMs` | `30000` | 租约心跳过期多久算「持有者失联」 |
+| `slotHeartbeatMs` | `5000` | 续租心跳间隔 |
+| `slotWaitMs` | `15000` | `open` 默认愿意排多久的队；`0` 表示立刻报 `desktop_busy` |
+| `slotYieldIdleSeconds` | `60` | 有用户在排队、而持有这块桌面的会话已闲置这么久，就提前释放让位；`0` 关闭让位 |
+| `slotQueueMax` | `8` | 排队上限，超过直接报 `desktop_queue_full` |
+| `connectTimeoutMs` / `sessionWaitMs` | `60000` / `90000` | 会话服务就绪与子会话出现的最长等待 |
+
+### 画面与流
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `previewCapture` | `printwindow` | 抓帧后端：`printwindow`（可用）或 `bitblt`（本机实测全黑，仅作实验开关） |
+| `previewRoute` | `/pcwork/preview` | 挂在宿主 HTTP 上的预览路径前缀；WebSocket 固定在其下的 `stream.ws` |
+| `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
+| `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
+| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找，找不到时 `open` 仍成功、预览流报 `ffmpeg_missing` |
+| `streamCodec` | `auto` | 出流编码：`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；也可固定 `h264` / `hevc` / `av1` |
+| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，`0×0` 表示按采集尺寸；都大于 0 时编码前插 `-vf scale` |
+| `streamFps` / `streamBitrate` | `30` / `8000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
+| `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数 |
+| `streamWaitMs` | `4000` | 每个编码器等首帧的最长时间，超时就换下一个、进程一并收掉 |
+
+### 桌面服务与登录项
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `runValueName` | `PCWorkHelper` | `HKCU\…\Run` 下的值名 |
+| `helperPipePrefix` | `pcwork-helper` | 管道名前缀，每次打开追加随机后缀 |
+| `helperPipeFile` | `helper-pipe.txt` | 管道信息文件名，位于 `stateDir` 下，记录当前管道名 |
+| `helperOpenWaitMs` | `20000` | `open` 里等桌面服务连上的窗口，超时不算失败，后续调用会惰性接取 |
+| `firstFrameWaitMs` | `4000` | 控件连上后等首帧的最长时间，避免面板先看到 0×0 |
+| `helperAdoptTimeoutMs` | `3000` | 每次工具调用尝试接上已在跑的桌面服务的最长等待 |
+| `helperConnectTimeoutMs` | `90000` | 兼容旧配置保留，当前由上面两项分工 |
+| `helperIdleSeconds` | `1800` | 桌面服务空闲多久自行退出 |
+| `keepRunWhenClosed` | `false` | 关闭独立桌面时是否保留登录项（调试用） |
+| `useLogonTask` | `true` | 除 Run 项外再建一个登录计划任务注入桌面服务；`/TR` 指向状态目录里的包装脚本，绕开 schtasks 的 261 字符上限 |
+| `logonTaskPrefix` | `PCWorkHelper` | 登录任务名前缀，任务名 = 前缀 + 管道尾号（`PCWorkHelper-f702ccd39696`） |
+| `commandTimeoutMs` | `30000` | 单条管道命令超时 |
+| `execTimeoutMs` | `120000` | `pcwork_exec` 单条命令上限；到点按进程树 kill，返回 `timedOut: true` |
+| `execMaxBytes` | `65536` | stdout / stderr 各自保留的字节上限；超出继续 drain 但不落缓冲，返回 `truncated: true` |
+
+### 浏览器与主桌面
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测 |
+| `browserDebugPort` | `9333` | 调试端口的起始值，从这个口往后连续 10 个里挑第一个空闲的；只绑 `--remote-debugging-address=127.0.0.1` |
+| `browserProfileDir` | `stateDir/chrome-profile` | 独立桌面的浏览器 profile；主桌面用同名的 `-main` 后缀那一份 |
+| `cdpProbeTimeoutMs` | `30000` | open 里等 `/json/version` 就绪的上限 |
+| `mainDesktopHud` | `true` | 主桌面立租约时在屏幕右上角亮提示牌；`false` 关掉（`pcwork-desktop.exe` 起时带 `--hud 0`） |
+| `sessionHud` | `true` | 独立桌面里的常驻状态牌：归属、已开时长、空闲与自动注销倒计时、等待用户数，用户能在牌子上两步关闭独立桌面 |
+| `mainDesktopElevate` | `true` | 遇到高完整性窗口（任务管理器、管理员程序）时用 UAC 起一个提权代理；`false` 关掉，这类窗口直接回 `blocked` |
+| `uiTimeoutMs` | `10000` | `pcwork_ui` 单条命令超时（一棵大树可能要走几百毫秒） |
+| `probeCacheTtlMs` | `30000` | `pcwork_ui probe` 结果的复用窗口；`0` 关掉缓存 |
+
+### 埋点与工具开关
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `metricsEnabled` | `true` | 是否记录调用埋点 |
+| `metricsFile` | `metrics.jsonl` | 埋点文件；相对路径落在 `stateDir` 下 |
+| `metricsMaxBytes` | `4194304` | 埋点文件上限，超过滚成 `<文件名>.1`（只留一代） |
+| `exposeSessionTool` / `exposeSnapshotTool` / `exposeInputTool` / `exposeExecTool` / `exposeBrowserTool` / `exposeHandoffTool` / `exposeUiTool` / `exposeRouteTool` / `exposePreviewTool` / `exposeTaskTool` / `exposeGrantTool` | `true` | 逐个关闭工具；关掉 `exposeGrantTool` 之后子代理没有合法路径动主桌面 |
+
+</details>
+
+## HTTP API
+
+前缀由 `apiRoute` 决定（默认 `/pcwork/api`），方法不匹配回 405，未认证回 401 / 403。
+
+| 端点 | 作用 |
+| --- | --- |
+| `GET /pcwork/api` | 端点清单 |
+| `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`pipeName`、`previewUrl`、`sidecar`、`stream`、`helper`，外加路由与平台字段 |
+| `GET /pcwork/api/setup` | 重新预检凭据、会话服务、原生程序与子会话名额，返回 `setup` 状态 |
+| `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
+| `POST /pcwork/api/credential` | 采集并保存当前 Windows 账户凭据，返回 `setup` 状态 |
+| `GET /pcwork/api/watch` | 画中画可看的目标，只读状态，不推后空闲计时 |
+| `GET /pcwork/api/preview` | 预览页的可打开地址 `{ url }`；取不到地址回 503 `preview_unavailable` |
+| `POST /pcwork/api/open` | 打开独立桌面，返回与 `state` 同构的状态 |
+| `POST /pcwork/api/close` | 关闭独立桌面，返回 `{"open":false}` |
+| `POST /pcwork/api/stream` | 改出流参数 `{ codec, fps, width, height, bitrate }`，任一项可省；改完重启流进程，不持久化 |
+| `POST /pcwork/api/display` | 重设独立桌面尺寸 `{ width, height, scale }`，返回状态 |
+| `POST /pcwork/api/input` | 发送键鼠动作，请求体与 `pcwork_input` 同形 |
+| `POST /pcwork/api/snapshot` | 截取一帧落盘，返回 `{ path, width, height, sessionId, capturedAt, url }` |
+| `GET /pcwork/api/snapshot/latest` | 最近一次截取的画面（PNG，带 `x-pcwork-captured-at`），没截取过就 404 |
+
+失败一律是 `{"error":{"code":"…","message":"…"}}`。常见错误码：`unauthorized` / `forbidden`（认证）、`invalid_request`（400）、`method_not_allowed`（405）、`unknown_endpoint` / `snapshot_missing`（404）、`session_closed` / `helper_unavailable`（409）、`credential_unavailable` / `preview_unavailable`（503）、`platform_unsupported`（501）。
+
+## 生命周期
+
+1. `pcwork_session open`：建目录，取凭据，取桌面租约，预检名额，写 `HKCU\…\Run\PCWorkHelper` 与登录任务，起会话服务与 `pcwork-stream`。
+2. 会话服务通过 `ConnectToChildSession` 建子会话并等待登录。
+3. 子会话登录后，桌面服务通过 Run 项或 `ONLOGON` 任务连上命名管道。
+4. 工具调用走管道，预览走 `/pcwork/preview/stream.ws`。
+5. `pcwork_session close`：断管道，删登录项，停流进程，关会话服务，注销子会话，还租约。
+6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 900 秒）内没有宿主活动就自动执行第 5 步。
+
+全局只允许一个 active 子会话。只 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 owner 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
+
+## 埋点
+
+每次工具调用往 `metricsFile` 追加一行 JSON（`metricsEnabled: false` 关掉）。字段：`ts` / `tool` / `action` / `ok` / `ms`，失败时带 `error`（原因码）、`detail`（错误说明）、`details`（结构化上下文）与 `stack`；能确定的再加 `channel` / `app` / `mode`，`probe` 命中缓存时还有 `cached: true`。工具正常返回失败信封时也记 `ok: false`，不会记成成功。写完就返回，不拖慢调用；调用本身失败也照样记一行。
+
+<details>
+<summary>查询示例</summary>
+
+```bash
+# 哪类调用最贵（按平均耗时）
+cat ~/.dsh/pcwork/metrics.jsonl | jq -s 'group_by(.tool+"/"+.action)
+  | map({k: .[0].tool+"/"+.[0].action, n: length, avg: (map(.ms)|add/length|round), max: (map(.ms)|max)})
+  | sort_by(-.avg)'
+
+# probe 的缓存命中率
+cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .action=="probe")]
+  | {total: length, cached: (map(select(.cached))|length)}'
+```
+
+</details>
+
+## 画质与带宽
+
+面板按 `streamCodec` 选编码：`pcwork-stream` 在子会话里调 ffmpeg 硬件编码，宿主把 ffmpeg 的输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
+
+| 编码 | 条件 | 出帧 | 带宽 |
+| --- | --- | --- | --- |
+| `h264_nvenc` | 2560×1440、30 fps、8 Mbps | 26–28 fps | 7.1–7.2 Mbps |
+| `hevc_nvenc` | 1280×720、30 fps、8 Mbps | 9 fps（画面变化少） | 0.6–2.3 Mbps |
+| `av1_nvenc` | 1920×1080、60 fps、8 Mbps | 35–45 fps | 4–7 Mbps |
+
+`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。
+
+截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket，见上文。
+
+`POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。分辨率缩放在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
+
+采集优先用 WGC；子会话里拿不到图形捕获（`CreateForMonitor` 返回 `0x80070005`）时退回 GDI BitBlt，链路照样出流。GDI 读的是桌面 DC，抓不到 GPU 合成层，WebGL/Canvas 区域会退化成页面背景，只是保底路径。
+
+---
+
+返回 [README](../README.md)。

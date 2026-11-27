@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PCWork Desktop",
+    "description": "Give the agent a separate Windows desktop with its own session, clipboard, and browser. The agent uses real keyboard and mouse input there without affecting your desktop. Currently Windows only."
+  }
+}

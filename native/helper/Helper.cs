@@ -1,0 +1,1888 @@
+// PCWork 会话内 helper（spike 版）
+// 职责：运行在子会话内，通过命名管道接收命令并执行真实输入 / 抓帧。
+// 设计要点：
+//   1) 由子会话登录時の Run 项拉起，父进程是子会话自己的 explorer，因此天然拥有会话内权限；
+//   2) 启动即做会话守卫：只有当前进程会话 != console 会话时才继续，console 里启动直接退出；
+//   3) 协议为按行 JSON：请求 {"id":1,"cmd":"click","x":100,"y":200}，应答 {"id":1,"ok":true,...}。
+// 编译：csc /nologo /out:helper_stub.exe helper_stub.cs /r:System.Drawing.dll
+
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Automation;
+
+internal static class HelperStub
+{
+    // ---------- Win32 ----------
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentProcessId();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetCursorPos(out POINT p);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetOEMCP();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int count);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextLengthW(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, StringBuilder className, int count);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct INPUTUNION
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT { public uint type; public INPUTUNION u; }
+
+    private const uint INPUT_MOUSE = 0;
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const uint MOUSEEVENTF_WHEEL = 0x0800;
+    private const uint MOUSEEVENTF_HWHEEL = 0x01000;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_UNICODE = 0x0004;
+
+    private static string _logPath;
+    private static string _beaconPath;
+    /// <summary>单实例闸门：进程活着就一直占着，别让 GC 把它收走</summary>
+    private static Mutex _singleInstance;
+    private static string _framesDir;
+    // exec 的熔断参数：单条命令的硬超时与「回给宿主的文本」上限（缓冲区另算，见 OutputSink）
+    private const string BuildStamp = "2026-11-23T23:20+pointer";
+    private static readonly Dictionary<long, string> _passMeta = new Dictionary<long, string>();
+
+    private static int _execTimeoutMs = 120000;
+    private static int _execMaxBytes = 65536;
+
+    // 牌子的开关、按钮与自注销都写同一份日志，不要各写一份
+    internal static void Log(string message)
+    {
+        string line = DateTime.Now.ToString("HH:mm:ss.fff") + " " + message;
+        try { if (_logPath != null) File.AppendAllText(_logPath, line + Environment.NewLine, Encoding.UTF8); } catch { }
+        try { Console.WriteLine(line); } catch { }
+    }
+
+    private static void Beacon(string message)
+    {
+        try { if (_beaconPath != null) File.AppendAllText(_beaconPath, message + Environment.NewLine, Encoding.UTF8); } catch { }
+    }
+
+    private static int Main(string[] args)
+    {
+        string pipeName = Arg(args, "--pipe", null);
+        _framesDir = Arg(args, "--frames-dir", null);
+        _logPath = Arg(args, "--log", null);
+        _beaconPath = Arg(args, "--beacon", null);
+        bool force = Has(args, "--force");
+        bool badge = Arg(args, "--badge", "1") != "0";
+        int idleSeconds = int.Parse(Arg(args, "--idle", "600"));
+        int instances = int.Parse(Arg(args, "--instances", "2"));
+        _execTimeoutMs = int.Parse(Arg(args, "--exec-timeout-ms", "120000"));
+        _execMaxBytes = int.Parse(Arg(args, "--exec-max-bytes", "65536"));
+        if (string.IsNullOrEmpty(pipeName)) { Log("missing --pipe"); return 4; }
+
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+
+        uint sessionId = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), out sessionId);
+        uint consoleId = WTSGetActiveConsoleSessionId();
+        bool isMulti = sessionId != consoleId;
+
+        string info = string.Format("session={0} console={1} child={2} pid={3}",
+            sessionId, consoleId, isMulti, GetCurrentProcessId());
+        Log("helper start " + info);
+        Beacon(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " START " + info);
+
+        if (!isMulti && !force)
+        {
+            Log("session guard: running in console session, exit");
+            Beacon("GUARD-EXIT console session");
+            return 3;
+        }
+
+        // 一次登录里可能有两条注入通道各拉起一个 helper（登录项与服务直投）。
+        // 第二个实例连不上已经建立的管道，只会再挂一块收不到推送的状态牌，牌面永远停在「正在连接宿主…」。
+        bool fresh;
+        _singleInstance = new Mutex(true, @"Local\pcwork-helper-" + pipeName, out fresh);
+        if (!fresh)
+        {
+            Log("helper already running for " + pipeName + ", exit");
+            Beacon("DUP-EXIT " + info);
+            return 5;
+        }
+
+        // 状态牌只挂在真正的子会话里：console 里带 --force 起 helper 是调试路径，
+        // 那块桌面上亮一块能注销自己的牌子就太危险了
+        if (badge && isMulti)
+        {
+            SessionBadge.SelfClose = LogoffOwnSession;
+            SessionBadge.Start();
+        }
+
+        // 起一个线程做抓帧/输入服务，主线程保持存活
+        Thread worker = new Thread(delegate () { Serve(pipeName, idleSeconds, instances); });
+        worker.IsBackground = false;
+        worker.Start();
+        worker.Join();
+        Log("helper exit");
+        return 0;
+    }
+
+    /// <summary>进行中的客户端连接数：有连接时常驻，宁可留着也不按空闲踢掉。</summary>
+    private static int _activeClients;
+    private static volatile bool _stop;
+    private static long _lastActivityTicks = DateTime.UtcNow.Ticks;
+    private static int _served;
+
+    /// <summary>
+    /// 监听循环：起 <paramref name="instances"/> 个并发管道实例，各自阻塞在自己的线程上，
+    /// 所以面板、模型工具、外部测试脚本可以同时连。单实例时后来的连接会 ETIMEDOUT。
+    /// </summary>
+    private static void Serve(string pipeName, int idleSeconds, int instances)
+    {
+        Thread[] slots = new Thread[Math.Max(1, instances)];
+        for (int i = 0; i < slots.Length; i++)
+        {
+            Thread slot = new Thread(delegate () { PipeSlot(pipeName); });
+            slot.IsBackground = true;
+            slot.Name = "pipe-slot-" + i;
+            slot.Start();
+            slots[i] = slot;
+        }
+
+        while (!_stop)
+        {
+            Thread.Sleep(500);
+            if (Volatile.Read(ref _activeClients) > 0) continue;
+            DateTime last = new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc);
+            if ((DateTime.UtcNow - last).TotalSeconds < idleSeconds) continue;
+            _stop = true;
+            Log("idle timeout while waiting for client, requests served=" + Volatile.Read(ref _served));
+        }
+        Log("pipe server idle timeout");
+    }
+
+    /// <summary>一个管道实例的生命周期：建 server → 等连接 → 逐行服务 → 关掉，再重建。</summary>
+    private static void PipeSlot(string pipeName)
+    {
+        while (!_stop)
+        {
+            NamedPipeServerStream server = null;
+            try
+            {
+                server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 4,
+                    PipeTransmissionMode.Byte, PipeOptions.None);
+                Log("pipe server waiting: " + pipeName);
+                server.WaitForConnection();
+                Interlocked.Increment(ref _activeClients);
+                Log("pipe client connected");
+                using (StreamReader reader = new StreamReader(server, new UTF8Encoding(false)))
+                using (StreamWriter writer = new StreamWriter(server, new UTF8Encoding(false)))
+                {
+                    writer.AutoFlush = true;
+                    while (true)
+                    {
+                        string line = reader.ReadLine();
+                        if (line == null) { Log("pipe closed by client"); break; }
+                        if (line.Length == 0) continue;
+                        string reply = Handle(line);
+                        if (reply == null) break;
+                        writer.WriteLine(reply);
+                        Interlocked.Increment(ref _served);
+                        Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("pipe error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                try { if (server != null) { if (server.IsConnected) { } server.Dispose(); } } catch { }
+                if (server != null) Interlocked.Decrement(ref _activeClients);
+            }
+        }
+        Log("pipe slot stopping");
+    }
+
+    // 极简 JSON 读取：从 {"key":value} 里取字符串/数字，够 spike 用
+    private static string Field(string json, string key)
+    {
+        string token = "\"" + key + "\"";
+        int at = json.IndexOf(token, StringComparison.Ordinal);
+        if (at < 0) return null;
+        int colon = json.IndexOf(':', at + token.Length);
+        if (colon < 0) return null;
+        int i = colon + 1;
+        while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+        if (i >= json.Length) return null;
+        if (json[i] == '"')
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int end = i + 1; end < json.Length; end++)
+            {
+                char c = json[end];
+                if (c == '"') return sb.ToString();
+                if (c != '\\') { sb.Append(c); continue; }
+                if (end + 1 >= json.Length) break;
+                char esc = json[++end];
+                switch (esc)
+                {
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'u':
+                        int code;
+                        if (end + 4 < json.Length &&
+                            int.TryParse(json.Substring(end + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
+                        {
+                            sb.Append((char)code);
+                            end += 4;
+                        }
+                        break;
+                    default: sb.Append(esc); break;
+                }
+            }
+            return sb.ToString();
+        }
+        int stop = i;
+        while (stop < json.Length && json[stop] != ',' && json[stop] != '}') stop++;
+        return json.Substring(i, stop - i).Trim();
+    }
+
+    private static string Handle(string line)
+    {
+        string cmd = Field(line, "cmd");
+        string id = Field(line, "id");
+        if (id == null) id = "0";
+        try
+        {
+            if (cmd == "ping")
+                return Reply(id, true, "\"session\":" + CurrentSession() + ",\"pid\":" + GetCurrentProcessId());
+
+            if (cmd == "info")
+                return Reply(id, true, InfoJson());
+
+            if (cmd == "hud")
+            {
+                // 宿主每 3 秒推一次：牌面自己按秒走表，这里只校一次钟；
+                // 用户点了「确认关闭」就把 closeRequested 带回去，由宿主走正常收尾
+                SessionBadge.Update(
+                    Field(line, "owner") ?? "",
+                    ParseClamped(Field(line, "ageMs"), 0, 0, int.MaxValue),
+                    ParseClamped(Field(line, "idleMs"), 0, 0, int.MaxValue),
+                    (Field(line, "autoClose") ?? "true") == "true",
+                    ParseClamped(Field(line, "closeInMs"), 0, 0, int.MaxValue),
+                    ParseClamped(Field(line, "waiting"), 0, 0, 99),
+                    (Field(line, "closing") ?? "false") == "true");
+                return Reply(id, true, "\"mode\":\"" + SessionBadge.ModeName() + "\""
+                    + ",\"visible\":" + (SessionBadge.Visible() ? "true" : "false")
+                    + ",\"closeRequested\":" + (SessionBadge.CloseRequested() ? "true" : "false"));
+            }
+
+            if (cmd == "snapshot")
+            {
+                string path = ArgSnapshotPath(id);
+                SaveScreen(path);
+                return Reply(id, true, "\"path\":\"" + path.Replace("\\", "\\\\") + "\",\"width\":" + GetSystemMetrics(0) + ",\"height\":" + GetSystemMetrics(1));
+            }
+
+            if (cmd == "move")
+            {
+                int x = int.Parse(Field(line, "x") ?? "0");
+                int y = int.Parse(Field(line, "y") ?? "0");
+                bool ok = MoveTo(x, y);
+                return Reply(id, ok, "\"x\":" + x + ",\"y\":" + y);
+            }
+
+            if (cmd == "click")
+            {
+                int x = int.Parse(Field(line, "x") ?? "0");
+                int y = int.Parse(Field(line, "y") ?? "0");
+                string button = Field(line, "button") ?? "left";
+                MoveTo(x, y);
+                Thread.Sleep(60);
+                bool ok = Click(button);
+                return Reply(id, ok, "\"x\":" + x + ",\"y\":" + y + ",\"button\":\"" + button + "\"");
+            }
+
+            if (cmd == "type")
+            {
+                string text = Field(line, "text") ?? "";
+                TypeText(text);
+                return Reply(id, true, "\"length\":" + text.Length);
+            }
+
+            if (cmd == "key")
+            {
+                int vk = int.Parse(Field(line, "vk") ?? "0");
+                bool ok = TapKey(vk);
+                return Reply(id, ok, "\"vk\":" + vk);
+            }
+
+            if (cmd == "keydown" || cmd == "keyup")
+            {
+                int vk = int.Parse(Field(line, "vk") ?? "0");
+                bool ok = SendKeyInput(vk, cmd == "keyup");
+                return Reply(id, ok, "\"vk\":" + vk);
+            }
+
+            if (cmd == "moveRelative")
+            {
+                int dx = int.Parse(Field(line, "dx") ?? "0");
+                int dy = int.Parse(Field(line, "dy") ?? "0");
+                int steps = ParseClamped(Field(line, "steps"), 10, 1, 200);
+                bool clamped;
+                int corrections;
+                bool ok = MoveRelative(dx, dy, steps, out clamped, out corrections);
+                POINT cursor;
+                GetCursorPos(out cursor);
+                return Reply(id, ok, "\"dx\":" + dx + ",\"dy\":" + dy + ",\"steps\":" + steps
+                    + ",\"clamped\":" + (clamped ? "true" : "false")
+                    + ",\"corrected\":" + corrections
+                    + ",\"x\":" + cursor.X + ",\"y\":" + cursor.Y);
+            }
+
+            if (cmd == "mousedown" || cmd == "mouseup")
+            {
+                string button = Field(line, "button") ?? "left";
+                string sx = Field(line, "x"), sy = Field(line, "y");
+                int x = -1, y = -1;
+                if (sx != null && sy != null)
+                {
+                    x = int.Parse(sx);
+                    y = int.Parse(sy);
+                }
+                bool ok = PressButton(button, cmd == "mouseup", x, y);
+                return Reply(id, ok, "\"button\":\"" + button + "\",\"x\":" + x + ",\"y\":" + y);
+            }
+
+            if (cmd == "wheel")
+            {
+                int delta = int.Parse(Field(line, "delta") ?? "0");
+                bool horizontal = (Field(line, "horizontal") ?? "false") == "true";
+                // 滚轮用当前光标位置：带坐标的滚轮要先落光标，否则滚在上一处
+                string sx = Field(line, "x"), sy = Field(line, "y");
+                if (sx != null && sy != null && !MoveTo(int.Parse(sx), int.Parse(sy))) return Reply(id, false, "\"error\":\"move_failed\"");
+                bool ok = Wheel(delta, horizontal);
+                return Reply(id, ok, "\"delta\":" + delta + ",\"horizontal\":" + (horizontal ? "true" : "false"));
+            }
+
+            if (cmd == "drag")
+            {
+                int x1 = int.Parse(Field(line, "x1") ?? "0");
+                int y1 = int.Parse(Field(line, "y1") ?? "0");
+                int x2 = int.Parse(Field(line, "x2") ?? "0");
+                int y2 = int.Parse(Field(line, "y2") ?? "0");
+                int steps = ParseClamped(Field(line, "steps"), 12, 1, 200);
+                int holdMs = ParseClamped(Field(line, "holdMs"), 0, 0, 5000);
+                string stage = Drag(x1, y1, x2, y2, steps, holdMs);
+                string body = "\"x1\":" + x1 + ",\"y1\":" + y1 + ",\"x2\":" + x2 + ",\"y2\":" + y2
+                    + ",\"steps\":" + steps + ",\"holdMs\":" + holdMs;
+                if (stage != null) body += ",\"stage\":" + Str(stage);
+                return Reply(id, stage == null, body);
+            }
+
+            if (cmd == "chord")
+            {
+                int[] modifiers = ParseIntArray(line, "modifiers");
+                int vk = int.Parse(Field(line, "vk") ?? "0");
+                if (modifiers == null || modifiers.Length == 0) return Reply(id, false, "\"error\":\"modifiers_required\"");
+                bool ok = Chord(modifiers, vk);
+                return Reply(id, ok, "\"vk\":" + vk + ",\"modifiers\":" + IntArrayJson(modifiers));
+            }
+
+            if (cmd == "hold")
+            {
+                int x = int.Parse(Field(line, "x") ?? "0");
+                int y = int.Parse(Field(line, "y") ?? "0");
+                int ms = ParseClamped(Field(line, "ms"), 500, 1, 10000);
+                bool ok = Hold(x, y, ms);
+                return Reply(id, ok, "\"x\":" + x + ",\"y\":" + y + ",\"ms\":" + ms);
+            }
+
+            if (cmd == "launch")
+            {
+                string exe = Field(line, "exe") ?? "";
+                string argv = Field(line, "args") ?? "";
+                // 可直接执行的文件走 CreateProcess：子会话里没有 explorer 时 ShellExecute 会一直等下去
+                bool direct = System.IO.File.Exists(exe) && IsExecutableFile(exe);
+                var psi = new System.Diagnostics.ProcessStartInfo(exe, argv);
+                psi.UseShellExecute = !direct;
+                if (direct)
+                {
+                    string dir = System.IO.Path.GetDirectoryName(exe);
+                    if (!string.IsNullOrEmpty(dir)) psi.WorkingDirectory = dir;
+                }
+                Log("launch: " + exe + " direct=" + (direct ? "true" : "false"));
+                var before = SnapshotWindows();
+                var p = System.Diagnostics.Process.Start(psi);
+                int pid = p == null ? 0 : p.Id;
+                bool focused = WaitAndFocus(before, pid, exe, 5000);
+                Log("launch done pid=" + pid + " focused=" + (focused ? "true" : "false") + " ms=" + (direct ? "direct" : "shell"));
+                return Reply(id, true, "\"pid\":" + pid + ",\"focused\":" + (focused ? "true" : "false") + ",\"direct\":" + (direct ? "true" : "false"));
+            }
+
+            if (cmd == "exec")
+                return Exec(id, line);
+
+            if (cmd == "ui_probe")
+                return UiProbe(id, line);
+
+            if (cmd == "ui_tree")
+                return UiTree(id, line);
+            if (cmd == "ui_click")
+                return ReplyAct(id, UiClickBody(line));
+            if (cmd == "ui_value")
+                return ReplyAct(id, UiValueBody(line));
+
+            if (cmd == "logoff")
+            {
+                // 仅用于实验：把自己所在的子会话注销
+                bool ok = NativeLogoff(CurrentSession());
+                return Reply(id, ok, "\"session\":" + CurrentSession());
+            }
+
+            if (cmd == "exit")
+            {
+                Log("exit requested");
+                return null;
+            }
+
+            return Reply(id, false, "\"error\":\"unknown command " + (cmd ?? "null") + "\"");
+        }
+        catch (Exception ex)
+        {
+            Log("handler error: " + ex.GetType().Name + ": " + ex.Message);
+            return Reply(id, false, "\"error\":\"" + ex.GetType().Name + "\"");
+        }
+    }
+
+    private static string Reply(string id, bool ok, string body)
+    {
+        return "{\"id\":" + id + ",\"ok\":" + (ok ? "true" : "false") + (body.Length > 0 ? "," + body : "") + "}";
+    }
+
+    private static uint CurrentSession()
+    {
+        uint sid = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), out sid);
+        return sid;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetProcessWindowStation();
+
+    [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformationW(IntPtr handle, int index, StringBuilder buffer, int length, out int needed);
+
+    private static string DesktopNames()
+    {
+        // 会话里的桌面名不一定就是 Default：我们按它给启动器传，避免把 Medium 进程
+        // 投到另一个（空的）桌面上。那里 EnumWindows 一个窗口都没有。
+        string station = "?";
+        string desk = "?";
+        try
+        {
+            StringBuilder buffer = new StringBuilder(256);
+            int needed;
+            GetUserObjectInformationW(GetProcessWindowStation(), 2, buffer, 256 * 2, out needed);
+            station = buffer.ToString();
+            GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), 2, buffer, 256 * 2, out needed);
+            desk = buffer.ToString();
+        }
+        catch (Exception) { }
+        return "\"" + station + "\\\\" + desk + "\"";
+    }
+
+    private static string InfoJson()
+    {
+        uint sid = CurrentSession();
+        IntPtr fg = GetForegroundWindow();
+        StringBuilder title = new StringBuilder(256);
+        if (fg != IntPtr.Zero) GetWindowTextW(fg, title, 256);
+        POINT cursor; GetCursorPos(out cursor);
+        return "\"session\":" + sid
+            + ",\"console\":" + WTSGetActiveConsoleSessionId()
+            + ",\"pid\":" + GetCurrentProcessId()
+            + ",\"user\":\"" + Environment.UserName + "\""
+            + ",\"desktop\":\"" + GetSystemMetrics(0) + "x" + GetSystemMetrics(1) + "\""
+            + ",\"cursor\":[" + cursor.X + "," + cursor.Y + "]"
+            + ",\"foreground\":\"" + title.ToString().Replace("\\", "\\\\").Replace("\"", "'") + "\""
+            + ",\"workdir\":\"" + Environment.CurrentDirectory.Replace("\\", "\\\\") + "\""
+            + ",\"build\":\"" + BuildStamp + "\""
+            + ",\"badge\":" + SessionBadge.InfoJson()
+            + ",\"winDesktop\":" + DesktopNames();
+    }
+
+    private static string ArgSnapshotPath(string id)
+    {
+        string dir = _framesDir != null ? _framesDir : Path.Combine(Path.GetTempPath(), "pcwork-frames");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "shot_" + id + "_" + DateTime.Now.ToString("HHmmssfff") + ".png");
+    }
+
+    private static void SaveScreen(string path)
+    {
+        Rectangle bounds = new Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
+        using (Bitmap bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+            }
+            bmp.Save(path, ImageFormat.Png);
+        }
+        Log("snapshot saved: " + path);
+    }
+
+    // 命令执行：只做哑执行，语义（powershell 前缀之类）由宿主侧决定
+    private static string Exec(string id, string line)
+    {
+        string cmdline = Field(line, "cmdline");
+        if (string.IsNullOrEmpty(cmdline) || cmdline.Trim().Length == 0)
+            return Reply(id, false, "\"error\":\"empty cmdline\"");
+
+        int timeoutMs = _execTimeoutMs;
+        string rawTimeout = Field(line, "timeoutMs");
+        int parsedTimeout;
+        if (!string.IsNullOrEmpty(rawTimeout) && int.TryParse(rawTimeout, out parsedTimeout))
+            timeoutMs = Math.Max(1000, Math.Min(_execTimeoutMs, parsedTimeout));
+
+        string cwd = Field(line, "cwd");
+        string comspec = Environment.GetEnvironmentVariable("ComSpec");
+        if (string.IsNullOrEmpty(comspec)) comspec = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        Log("exec: " + (cmdline.Length > 200 ? cmdline.Substring(0, 200) + "..." : cmdline));
+
+        var psi = new System.Diagnostics.ProcessStartInfo(comspec, "/d /s /c \"" + cmdline + "\"");
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        // 调用方给 stdin 时才重定向：PowerShell 用 `-Command -` 从 stdin 读脚本，
+        // 这条路绕开 -EncodedCommand（本机实测该参数会挂住不返回）
+        string stdinText = Field(line, "stdin");
+        if (!string.IsNullOrEmpty(stdinText)) psi.RedirectStandardInput = true;
+        if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd)) psi.WorkingDirectory = cwd;
+
+        // 内存缓冲留 4 倍余量；真截断的部分只 drain 不入内存
+        int limit = Math.Max(1024, _execMaxBytes);
+        var stdout = new OutputSink(Math.Max(limit * 4, 65536));
+        var stderr = new OutputSink(Math.Max(limit * 4, 65536));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        System.Diagnostics.Process proc;
+        try { proc = System.Diagnostics.Process.Start(psi); }
+        catch (Exception ex)
+        {
+            Log("exec start failed: " + ex.GetType().Name + ": " + ex.Message);
+            return Reply(id, false, "\"error\":" + Str("启动失败：" + ex.Message));
+        }
+
+        try
+        {
+            if (!string.IsNullOrEmpty(stdinText))
+            {
+                try
+                {
+                    proc.StandardInput.Write(stdinText);
+                    proc.StandardInput.Close();
+                }
+                catch (Exception ex) { Log("exec stdin failed: " + ex.Message); }
+            }
+
+            Thread outThread = new Thread(delegate () { stdout.Pump(proc.StandardOutput.BaseStream); });
+            Thread errThread = new Thread(delegate () { stderr.Pump(proc.StandardError.BaseStream); });
+            outThread.IsBackground = true;
+            errThread.IsBackground = true;
+            outThread.Start();
+            errThread.Start();
+
+            bool exited = proc.WaitForExit(timeoutMs);
+            if (!exited)
+            {
+                Log("exec timeout " + timeoutMs + "ms, kill tree pid=" + proc.Id);
+                KillTree(proc.Id);
+                proc.WaitForExit(5000);
+            }
+            outThread.Join(2000);
+            errThread.Join(2000);
+
+            int exitCode = -1;
+            try { if (proc.HasExited) exitCode = proc.ExitCode; } catch { }
+
+            byte[] rawOut = stdout.Buffer.ToArray();
+            byte[] rawErr = stderr.Buffer.ToArray();
+            bool outClipped = rawOut.Length > limit;
+            bool errClipped = rawErr.Length > limit;
+            bool truncated = outClipped || errClipped || stdout.Total > rawOut.Length || stderr.Total > rawErr.Length;
+            string textOut = Decode(outClipped ? Slice(rawOut, limit) : rawOut, outClipped);
+            string textErr = Decode(errClipped ? Slice(rawErr, limit) : rawErr, errClipped);
+
+            string body = "\"exitCode\":" + exitCode
+                + ",\"timedOut\":" + (exited ? "false" : "true")
+                + ",\"truncated\":" + (truncated ? "true" : "false")
+                + ",\"durationMs\":" + watch.ElapsedMilliseconds
+                + ",\"stdoutBytes\":" + stdout.Total
+                + ",\"stderrBytes\":" + stderr.Total
+                + ",\"stdout\":" + Str(textOut)
+                + ",\"stderr\":" + Str(textErr);
+            Log("exec exit=" + exitCode + " ms=" + watch.ElapsedMilliseconds + " out=" + stdout.Total + " err=" + stderr.Total + (truncated ? " truncated" : ""));
+            return Reply(id, true, body);
+        }
+        finally
+        {
+            try { proc.Dispose(); } catch { }
+        }
+    }
+
+    // 超限后继续读走但不再入内存，避免子进程写满管道缓冲而卡死
+    private sealed class OutputSink
+    {
+        public readonly MemoryStream Buffer = new MemoryStream();
+        public long Total;
+        private readonly int _cap;
+
+        public OutputSink(int cap) { _cap = cap; }
+
+        public void Pump(Stream from)
+        {
+            byte[] chunk = new byte[8192];
+            try
+            {
+                while (true)
+                {
+                    int read = from.Read(chunk, 0, chunk.Length);
+                    if (read <= 0) break;
+                    Total += read;
+                    int room = _cap - (int)Buffer.Length;
+                    if (room > 0) Buffer.Write(chunk, 0, Math.Min(room, read));
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+
+    private static void KillTree(int pid)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("taskkill.exe", "/F /T /PID " + pid);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            System.Diagnostics.Process killer = System.Diagnostics.Process.Start(psi);
+            if (killer != null) { killer.WaitForExit(5000); killer.Dispose(); }
+        }
+        catch (Exception ex) { Log("taskkill failed: " + ex.Message); }
+    }
+
+    private static byte[] Slice(byte[] bytes, int limit)
+    {
+        if (bytes.Length <= limit) return bytes;
+        byte[] head = new byte[limit];
+        Array.Copy(bytes, head, limit);
+        return head;
+    }
+
+    // 控制台输出可能是 UTF-8 也可能是代码页编码，先按严格 UTF-8 解，失败再退系统代码页
+    private static string Decode(byte[] bytes, bool clipped)
+    {
+        if (bytes.Length == 0) return "";
+        int drop = 0;
+        for (int attempt = 0; attempt < 4 && bytes.Length - drop > 0; attempt++)
+        {
+            try { return new UTF8Encoding(false, true).GetString(bytes, 0, bytes.Length - drop); }
+            catch (DecoderFallbackException)
+            {
+                // 截断可能切在多字节字符中间：从尾部退几个字节再试，否则直接换代码页
+                if (!clipped) break;
+                drop++;
+            }
+        }
+        try { return Encoding.GetEncoding((int)GetOEMCP()).GetString(bytes); }
+        catch (Exception) { return Encoding.Default.GetString(bytes); }
+    }
+
+    private static string Str(string text) { return "\"" + JsonEscape(text ?? "") + "\""; }
+
+    private static string JsonEscape(string text)
+    {
+        StringBuilder sb = new StringBuilder(text.Length + 16);
+        foreach (char c in text)
+        {
+            switch (c)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                default:
+                    if (c < ' ') sb.Append("\\u").Append(((int)c).ToString("x4"));
+                    else sb.Append(c);
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    // ---------- UIA（可访问性树） ----------
+    // 快照号 -> { 节点序号 -> [x,y,w,h] }，供后续 ui_click 用 token 解析坐标
+    private sealed class SnapRef
+    {
+        public int[] Rect;
+        public AutomationElement Element;
+    }
+
+    private static readonly Dictionary<string, Dictionary<int, SnapRef>> _snapshots = new Dictionary<string, Dictionary<int, SnapRef>>();
+    private static int _snapshotSeq;
+    private const int MaxRetainedSnapshots = 4;
+
+    private sealed class UiNode
+    {
+        public int Index;
+        public int Depth;
+        public string Type;
+        public string Name;
+        public string AutomationId;
+        public int X;
+        public int Y;
+        public int W;
+        public int H;
+        public bool Enabled;
+        public string[] Patterns;
+        public AutomationElement Element;
+    }
+
+    private sealed class UiStats
+    {
+        public int Nodes;
+        public int Deepest;
+        public int AutomationIds;
+        public int Named;
+        public bool Truncated;
+        public bool BudgetHit;
+        public readonly Dictionary<string, int> Types = new Dictionary<string, int>();
+        public readonly List<string> Patterns = new List<string>();
+    }
+
+    private static int ParseClamped(string text, int fallback, int min, int max)
+    {
+        int value;
+        if (string.IsNullOrEmpty(text) || !int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            value = fallback;
+        if (value < min) value = min;
+        if (value > max) value = max;
+        return value;
+    }
+
+    private static IntPtr HwndOf(string text)
+    {
+        long raw;
+        if (string.IsNullOrEmpty(text) || !long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out raw))
+            return IntPtr.Zero;
+        return new IntPtr(raw);
+    }
+
+    private static string WindowClass(IntPtr hwnd)
+    {
+        StringBuilder sb = new StringBuilder(256);
+        GetClassNameW(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private static string WindowTitle(IntPtr hwnd)
+    {
+        StringBuilder sb = new StringBuilder(1024);
+        GetWindowTextW(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private static uint WindowPid(IntPtr hwnd)
+    {
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        return pid;
+    }
+
+    private static string ShortType(ControlType type)
+    {
+        string name = type == null ? "" : (type.ProgrammaticName ?? "");
+        const string prefix = "ControlType.";
+        if (name.StartsWith(prefix, StringComparison.Ordinal)) name = name.Substring(prefix.Length);
+        return name;
+    }
+
+    private static string ShortPattern(AutomationPattern pattern)
+    {
+        string name = pattern == null ? "" : (pattern.ProgrammaticName ?? "");
+        const string suffix = "PatternIdentifiers.Pattern";
+        int cut = name.IndexOf(suffix, StringComparison.Ordinal);
+        if (cut > 0) name = name.Substring(0, cut);
+        return name;
+    }
+
+    private static string TypeJson(UiStats stats)
+    {
+        var list = new List<KeyValuePair<string, int>>(stats.Types);
+        list.Sort(delegate(KeyValuePair<string, int> a, KeyValuePair<string, int> b) { return b.Value.CompareTo(a.Value); });
+        StringBuilder sb = new StringBuilder("{");
+        bool first = true;
+        foreach (KeyValuePair<string, int> pair in list)
+        {
+            if (!first) sb.Append(',');
+            first = false;
+            sb.Append(Str(pair.Key)).Append(':').Append(pair.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        return sb.Append('}').ToString();
+    }
+
+    private static string ListJson(List<string> items)
+    {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(Str(items[i]));
+        }
+        return sb.Append(']').ToString();
+    }
+
+    // 递归走树：节点数 / 深度 / 时间三重上限，任一触顶就停并标记
+    private static void Collect(AutomationElement element, int depth, int maxDepth, int maxNodes, int budgetMs,
+        System.Diagnostics.Stopwatch clock, List<UiNode> nodes, UiStats stats, bool withPatterns)
+    {
+        if (stats.Truncated || stats.BudgetHit) return;
+        if (nodes.Count >= maxNodes) { stats.Truncated = true; return; }
+        if (clock.ElapsedMilliseconds > budgetMs) { stats.BudgetHit = true; return; }
+
+        AutomationElement.AutomationElementInformation cur;
+        try { cur = element.Current; }
+        catch (Exception) { return; }
+
+        UiNode node = new UiNode();
+        node.Element = element;
+        node.Index = nodes.Count;
+        node.Depth = depth;
+        node.Name = cur.Name ?? "";
+        node.Type = ShortType(cur.ControlType);
+        node.AutomationId = cur.AutomationId ?? "";
+        System.Windows.Rect rect = cur.BoundingRectangle;
+        node.X = (int)Math.Round(rect.X);
+        node.Y = (int)Math.Round(rect.Y);
+        node.W = (int)Math.Round(rect.Width);
+        node.H = (int)Math.Round(rect.Height);
+        node.Enabled = cur.IsEnabled;
+        if (withPatterns && stats.Patterns.Count < 8)
+        {
+            try
+            {
+                AutomationPattern[] patterns = element.GetSupportedPatterns();
+                string[] names = new string[patterns.Length];
+                for (int i = 0; i < patterns.Length; i++) names[i] = ShortPattern(patterns[i]);
+                node.Patterns = names;
+            }
+            catch (Exception) { node.Patterns = new string[0]; }
+        }
+        nodes.Add(node);
+
+        stats.Nodes++;
+        if (depth > stats.Deepest) stats.Deepest = depth;
+        if (!stats.Types.ContainsKey(node.Type)) stats.Types[node.Type] = 0;
+        stats.Types[node.Type] = stats.Types[node.Type] + 1;
+        if (!string.IsNullOrEmpty(node.AutomationId)) stats.AutomationIds++;
+        if (!string.IsNullOrEmpty(node.Name)) stats.Named++;
+        if (node.Patterns != null)
+        {
+            foreach (string pattern in node.Patterns)
+                if (!stats.Patterns.Contains(pattern) && stats.Patterns.Count < 8) stats.Patterns.Add(pattern);
+        }
+
+        if (depth >= maxDepth) return;
+        TreeWalker walker = TreeWalker.RawViewWalker;
+        AutomationElement child;
+        try { child = walker.GetFirstChild(element); }
+        catch (Exception) { return; }
+        while (child != null)
+        {
+            Collect(child, depth + 1, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns);
+            if (stats.Truncated || stats.BudgetHit) return;
+            try { child = walker.GetNextSibling(child); }
+            catch (Exception) { child = null; }
+        }
+    }
+
+    private static string UiTreeBody(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, string query, bool withPatterns)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        AutomationElement root;
+        try { root = AutomationElement.FromHandle(hwnd); }
+        catch (Exception ex)
+        {
+            return "\"error\":\"from_handle_failed\",\"detail\":" + Str(ex.GetType().Name) + ",\"elapsedMs\":" + clock.ElapsedMilliseconds;
+        }
+
+        var nodes = new List<UiNode>();
+        var stats = new UiStats();
+        Collect(root, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns);
+        string elapsedMs = clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+
+        _snapshotSeq++;
+        string snapshotId = "s" + _snapshotSeq.ToString(CultureInfo.InvariantCulture);
+        var rects = new Dictionary<int, SnapRef>();
+        StringBuilder list = new StringBuilder();
+        StringBuilder text = new StringBuilder();
+        int emitted = 0;
+        foreach (UiNode node in nodes)
+        {
+            if (!string.IsNullOrEmpty(query) &&
+                node.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
+                node.Type.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
+                node.AutomationId.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                continue;
+            rects[node.Index] = new SnapRef { Rect = new int[] { node.X, node.Y, node.W, node.H }, Element = node.Element };
+            if (list.Length > 0) list.Append(',');
+            list.Append("{\"i\":").Append(node.Index.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"tok\":").Append(Str(snapshotId + ":" + node.Index.ToString(CultureInfo.InvariantCulture)))
+                .Append(",\"d\":").Append(node.Depth.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"t\":").Append(Str(node.Type))
+                .Append(",\"n\":").Append(Str(node.Name))
+                .Append(",\"r\":[").Append(node.X.ToString(CultureInfo.InvariantCulture)).Append(',')
+                .Append(node.Y.ToString(CultureInfo.InvariantCulture)).Append(',')
+                .Append(node.W.ToString(CultureInfo.InvariantCulture)).Append(',')
+                .Append(node.H.ToString(CultureInfo.InvariantCulture)).Append(']')
+                .Append(",\"en\":").Append(node.Enabled ? "true" : "false");
+            if (!string.IsNullOrEmpty(node.AutomationId)) list.Append(",\"aid\":").Append(Str(node.AutomationId));
+            if (node.Patterns != null && node.Patterns.Length > 0)
+            {
+                list.Append(",\"p\":[");
+                for (int i = 0; i < node.Patterns.Length; i++)
+                {
+                    if (i > 0) list.Append(',');
+                    list.Append(Str(node.Patterns[i]));
+                }
+                list.Append(']');
+            }
+            list.Append('}');
+
+            if (text.Length > 0) text.Append(' ');
+            text.Append(node.Type);
+            if (!string.IsNullOrEmpty(node.Name)) text.Append(' ').Append(node.Name);
+            if (!string.IsNullOrEmpty(node.AutomationId)) text.Append(" #").Append(node.AutomationId);
+            emitted++;
+        }
+        if (rects.Count > 0) RetainSnapshot(snapshotId, rects);
+
+        StringBuilder body = new StringBuilder();
+        body.Append("\"snapshot\":").Append(Str(snapshotId))
+            .Append(",\"hwnd\":").Append(hwnd.ToInt64().ToString(CultureInfo.InvariantCulture))
+            .Append(",\"pid\":").Append(WindowPid(hwnd).ToString(CultureInfo.InvariantCulture))
+            .Append(",\"class\":").Append(Str(WindowClass(hwnd)))
+            .Append(",\"title\":").Append(Str(WindowTitle(hwnd)))
+            .Append(",\"count\":").Append(nodes.Count.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"emitted\":").Append(emitted.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"deepest\":").Append(stats.Deepest.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"truncated\":").Append(stats.Truncated || stats.BudgetHit ? "true" : "false")
+            .Append(",\"budgetHit\":").Append(stats.BudgetHit ? "true" : "false")
+            .Append(",\"aids\":").Append(stats.AutomationIds.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"types\":").Append(TypeJson(stats))
+            .Append(",\"patterns\":").Append(ListJson(stats.Patterns))
+            .Append(",\"elapsedMs\":").Append(elapsedMs)
+            .Append(",\"nodes\":[").Append(list).Append(']')
+            .Append(",\"text\":").Append(Str(text.ToString()));
+        return body.ToString();
+    }
+
+    private static void RetainSnapshot(string snapshotId, Dictionary<int, SnapRef> map)
+    {
+        _snapshots[snapshotId] = map;
+        while (_snapshots.Count > MaxRetainedSnapshots)
+        {
+            string oldest = null;
+            int oldestSeq = int.MaxValue;
+            foreach (string key in _snapshots.Keys)
+            {
+                int seq;
+                if (key.Length < 2 || !int.TryParse(key.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out seq))
+                {
+                    oldest = key;
+                    break;
+                }
+                if (seq < oldestSeq) { oldestSeq = seq; oldest = key; }
+            }
+            if (oldest == null) break;
+            _snapshots.Remove(oldest);
+        }
+    }
+
+    private static SnapRef ResolveToken(string token, out string detail)
+    {
+        detail = null;
+        if (string.IsNullOrEmpty(token)) { detail = "token_required"; return null; }
+        int colon = token.LastIndexOf(':');
+        int index;
+        if (colon <= 0 || colon >= token.Length - 1 ||
+            !int.TryParse(token.Substring(colon + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out index))
+        {
+            detail = "token_malformed";
+            return null;
+        }
+        string snapshotId = token.Substring(0, colon);
+        Dictionary<int, SnapRef> map;
+        if (!_snapshots.TryGetValue(snapshotId, out map))
+        {
+            detail = "snapshot_expired";
+            return null;
+        }
+        SnapRef node;
+        if (!map.TryGetValue(index, out node))
+        {
+            detail = "index_missing";
+            return null;
+        }
+        return node;
+    }
+
+    private static string RectJson(int[] rect)
+    {
+        if (rect == null) return "null";
+        return "[" + rect[0].ToString(CultureInfo.InvariantCulture) + ","
+            + rect[1].ToString(CultureInfo.InvariantCulture) + ","
+            + rect[2].ToString(CultureInfo.InvariantCulture) + ","
+            + rect[3].ToString(CultureInfo.InvariantCulture) + "]";
+    }
+
+    private static bool TryPattern<T>(AutomationElement element, AutomationPattern pattern, out T typed) where T : class
+    {
+        typed = null;
+        try
+        {
+            object raw;
+            if (!element.TryGetCurrentPattern(pattern, out raw) || raw == null) return false;
+            typed = raw as T;
+            return typed != null;
+        }
+        catch (Exception) { return false; }
+    }
+
+    private static bool TryAct(SnapRef node, out string mode, out string problem)
+    {
+        mode = null;
+        problem = null;
+        AutomationElement element = node.Element;
+        if (element == null) { problem = "no_element"; return false; }
+
+        InvokePattern invoke;
+        try
+        {
+            if (TryPattern<InvokePattern>(element, InvokePattern.Pattern, out invoke))
+            {
+                invoke.Invoke();
+                mode = "invoke";
+                return true;
+            }
+        }
+        catch (Exception ex) { problem = "invoke:" + ex.GetType().Name; }
+
+        TogglePattern toggle;
+        try
+        {
+            if (TryPattern<TogglePattern>(element, TogglePattern.Pattern, out toggle))
+            {
+                toggle.Toggle();
+                mode = "toggle";
+                problem = null;
+                return true;
+            }
+        }
+        catch (Exception ex) { problem = Join(problem, "toggle:" + ex.GetType().Name); }
+
+        SelectionItemPattern select;
+        try
+        {
+            if (TryPattern<SelectionItemPattern>(element, SelectionItemPattern.Pattern, out select))
+            {
+                select.Select();
+                mode = "select";
+                problem = null;
+                return true;
+            }
+        }
+        catch (Exception ex) { problem = Join(problem, "select:" + ex.GetType().Name); }
+
+        ExpandCollapsePattern expand;
+        try
+        {
+            if (TryPattern<ExpandCollapsePattern>(element, ExpandCollapsePattern.Pattern, out expand))
+            {
+                if (expand.Current.ExpandCollapseState == ExpandCollapseState.Expanded) expand.Collapse();
+                else expand.Expand();
+                mode = "expand";
+                problem = null;
+                return true;
+            }
+        }
+        catch (Exception ex) { problem = Join(problem, "expand:" + ex.GetType().Name); }
+
+        if (problem == null) problem = "no_action_pattern";
+        return false;
+    }
+
+    private static string Join(string head, string tail)
+    {
+        return string.IsNullOrEmpty(head) ? tail : head + " " + tail;
+    }
+
+    private static string ClickPixel(int[] rect, string button)
+    {
+        if (rect == null || rect[2] <= 0 || rect[3] <= 0) return "no_rect";
+        int x = rect[0] + rect[2] / 2;
+        int y = rect[1] + rect[3] / 2;
+        if (!MoveTo(x, y)) return "cursor_failed";
+        System.Threading.Thread.Sleep(30);
+        if (!Click(string.IsNullOrEmpty(button) ? "left" : button)) return "send_input_failed";
+        return null;
+    }
+
+    private static string ReplyAct(string id, string body)
+    {
+        // body 自带 ok 字段：语义模式成功或者像素回退成功才算成功，不能一律回 true
+        // 语义结果放在 mode 里：unresolved / unavailable / failed 都是正常回包，
+        // 用 ok:false 会被客户端当成管道级失败抛异常，反而丢掉 hint
+        int cut = body.IndexOf("\"mode\"", StringComparison.Ordinal);
+        if (cut > 0) body = body.Substring(cut);
+        return Reply(id, true, body);
+    }
+
+    private static string UiClickBody(string line)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string token = Field(line, "token");
+        string button = Field(line, "button");
+        bool preferPixel = string.Equals(Field(line, "pixel"), "true", StringComparison.OrdinalIgnoreCase);
+        string detail;
+        SnapRef node = ResolveToken(token, out detail);
+        if (node == null)
+        {
+            int x, y;
+            if (!int.TryParse(Field(line, "x") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out x) ||
+                !int.TryParse(Field(line, "y") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out y))
+            {
+                return "\"ok\":false,\"mode\":\"unresolved\",\"detail\":" + Str(detail)
+                    + ",\"hint\":" + Str("重新 ui_tree 取新 token，或直接给 x/y")
+                    + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+            }
+            node = new SnapRef { Rect = new int[] { x, y, 1, 1 } };
+            preferPixel = true;
+        }
+
+        string mode = null;
+        string problem = null;
+        if (!preferPixel) TryAct(node, out mode, out problem);
+        if (mode == null)
+        {
+            string pixelProblem = ClickPixel(node.Rect, button);
+            if (pixelProblem == null) mode = "pixel";
+            else problem = Join(problem, pixelProblem);
+        }
+
+        StringBuilder body = new StringBuilder();
+        body.Append("\"ok\":").Append(mode == null ? "false" : "true")
+            .Append(",\"mode\":").Append(Str(mode ?? "failed"))
+            .Append(",\"token\":").Append(Str(token))
+            .Append(",\"rect\":").Append(RectJson(node.Rect))
+            .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+        if (problem != null) body.Append(",\"detail\":").Append(Str(problem));
+        Log("ui_click " + (token ?? "xy") + " mode=" + (mode ?? "failed"));
+        return body.ToString();
+    }
+
+    private static string UiValueBody(string line)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string token = Field(line, "token");
+        string value = Field(line, "value") ?? "";
+        string detail;
+        SnapRef node = ResolveToken(token, out detail);
+        if (node == null || node.Element == null)
+            return "\"ok\":false,\"mode\":\"unresolved\",\"detail\":" + Str(node == null ? detail : "no_element")
+                + ",\"hint\":" + Str("重新 ui_tree 取新 token")
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+
+        ValuePattern valuePattern;
+        if (!TryPattern<ValuePattern>(node.Element, ValuePattern.Pattern, out valuePattern))
+            return "\"ok\":false,\"mode\":\"unavailable\",\"detail\":" + Str("no_value_pattern")
+                + ",\"hint\":" + Str("该元素不接受写值，改用 ui_click 聚焦后 pcwork_input type")
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+
+        try { valuePattern.SetValue(value); }
+        catch (Exception ex)
+        {
+            return "\"ok\":false,\"mode\":\"failed\",\"detail\":" + Str(ex.GetType().Name)
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+        }
+
+        Log("ui_value " + token + " chars=" + value.Length.ToString(CultureInfo.InvariantCulture));
+        return "\"ok\":true,\"mode\":\"value\",\"token\":" + Str(token)
+            + ",\"chars\":" + value.Length.ToString(CultureInfo.InvariantCulture)
+            + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string ProbeEntry(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, bool withPatterns)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string stage = "from-handle";
+        try
+        {
+            AutomationElement element = AutomationElement.FromHandle(hwnd);
+            stage = "collect";
+            var nodes = new List<UiNode>();
+            var stats = new UiStats();
+            Collect(element, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns);
+            bool rich = stats.Patterns.Count > 0 || stats.AutomationIds > 0;
+            if (!rich)
+            {
+                foreach (string key in stats.Types.Keys)
+                {
+                    if (!string.IsNullOrEmpty(key) && key != "Pane") { rich = true; break; }
+                }
+            }
+            stage = "body";
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"hwnd\":").Append(hwnd.ToInt64().ToString(CultureInfo.InvariantCulture))
+                .Append(",\"pid\":").Append(WindowPid(hwnd).ToString(CultureInfo.InvariantCulture))
+                .Append(",\"class\":").Append(Str(WindowClass(hwnd)))
+                .Append(",\"title\":").Append(Str(WindowTitle(hwnd)))
+                .Append(",\"nodes\":").Append(stats.Nodes.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"deepest\":").Append(stats.Deepest.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"truncated\":").Append(stats.Truncated || stats.BudgetHit ? "true" : "false")
+                .Append(",\"types\":").Append(TypeJson(stats))
+                .Append(",\"patterns\":").Append(ListJson(stats.Patterns))
+                .Append(",\"aids\":").Append(stats.AutomationIds.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"named\":").Append(stats.Named.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"rich\":").Append(rich ? "true" : "false")
+                .Append(",\"walkMs\":").Append(clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+            return sb.Append('}').ToString();
+        }
+        catch (Exception ex)
+        {
+            Log("ui_probe entry failed at " + stage + " hwnd=" + hwnd.ToInt64().ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+            string meta;
+            if (_passMeta.TryGetValue(hwnd.ToInt64(), out meta))
+            {
+                // UIA 建不出元素（打包应用的 ApplicationFrameWindow 会在探测途中被销毁），
+                // 但 EnumWindows 那一眼看到的 pid/class/title/矩形仍然有效：降级成
+                // uia=false 的条目，调用方还能按 rect 中心坐标点。
+                return "{\"hwnd\":" + hwnd.ToInt64().ToString(CultureInfo.InvariantCulture) + ",\"uia\":false," + meta.Substring(1, meta.Length - 2) +
+                       ",\"nodes\":0,\"rich\":false,\"degraded\":" + Str(stage + ": " + ex.GetType().Name + ": " + ex.Message) + "}";
+            }
+            return "{\"hwnd\":" + hwnd.ToInt64().ToString(CultureInfo.InvariantCulture) +
+                   ",\"pid\":0,\"class\":\"\",\"title\":\"\",\"stage\":" + Str(stage) +
+                   ",\"error\":" + Str(ex.GetType().Name + ": " + ex.Message) + "}";
+        }
+    }
+
+    // 能力探测：不传 hwnd 就枚举顶层窗口；给 hwnd / pid 就只测目标
+    private static string UiProbe(string id, string line)
+    {
+        string stage = "parse";
+        try
+        {
+            int maxNodes = ParseClamped(Field(line, "maxNodes"), 250, 1, 5000);
+            int maxDepth = ParseClamped(Field(line, "depth"), 10, 0, 50);
+            int budgetMs = ParseClamped(Field(line, "budgetMs"), 800, 50, 5000);
+            int maxWindows = ParseClamped(Field(line, "maxWindows"), 15, 1, 100);
+            bool withPatterns = (Field(line, "withPatterns") ?? "true") == "true";
+            IntPtr single = HwndOf(Field(line, "hwnd"));
+            uint pidFilter = 0;
+            string pidText = Field(line, "pid");
+            if (!string.IsNullOrEmpty(pidText)) uint.TryParse(pidText, NumberStyles.Integer, CultureInfo.InvariantCulture, out pidFilter);
+
+            var targets = new List<IntPtr>();
+            if (single != IntPtr.Zero)
+            {
+                targets.Add(single);
+            }
+            else
+            {
+                stage = "root";
+                AutomationElement root;
+                try { root = AutomationElement.RootElement; }
+                catch (Exception ex)
+                {
+                    return Reply(id, false, "\"error\":\"uia_unavailable\",\"detail\":" + Str(ex.GetType().Name + ": " + ex.Message));
+                }
+                stage = "find";
+                AutomationElementCollection all;
+                try { all = root.FindAll(TreeScope.Children, Condition.TrueCondition); }
+                catch (Exception ex)
+                {
+                    return Reply(id, false, "\"error\":\"find_failed\",\"detail\":" + Str(ex.GetType().Name + ": " + ex.Message));
+                }
+                stage = "enumerate";
+                for (int i = 0; i < all.Count && targets.Count < maxWindows; i++)
+                {
+                    int handle = 0;
+                    int pid = 0;
+                    bool offscreen = true;
+                    try
+                    {
+                        AutomationElement.AutomationElementInformation cur = all[i].Current;
+                        handle = cur.NativeWindowHandle;
+                        pid = cur.ProcessId;
+                        offscreen = cur.IsOffscreen;
+                    }
+                    catch (Exception) { continue; }
+                    if (handle == 0 || offscreen) continue;
+                    if (pidFilter != 0 && (uint)pid != pidFilter) continue;
+                    // 没有窗口类名 / 没有进程的是隐藏宿主窗口（输入法、托盘幽灵窗口），读了也是白读
+                    if (pid == 0 || string.IsNullOrEmpty(WindowClass(new IntPtr(handle)))) continue;
+                    targets.Add(new IntPtr(handle));
+                }
+            }
+
+            // UIA 的 RootElement 有时根本列不出打包应用的窗口（实测：计算器是
+            // ApplicationFrameWindow，标题「计算器」、可见，但不在 Children 里）。
+            // 用 EnumWindows 补一遍真实窗口，按 hwnd 走 FromHandle 再探一次。
+            if (single == IntPtr.Zero && (Field(line, "includeHwnd") ?? "true") == "true")
+            {
+                uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                _passMeta.Clear();
+                var seen = new HashSet<IntPtr>(targets);
+                EnumWindows(delegate(IntPtr handle, IntPtr data)
+                {
+                    if (targets.Count >= maxWindows) return false;
+                    if (!IsWindowVisible(handle) || seen.Contains(handle)) return true;
+                    uint pid = WindowPid(handle);
+                    if (pid == 0 || pid == self) return true;
+                    if (pidFilter != 0 && pid != pidFilter) return true;
+                    if (string.IsNullOrEmpty(WindowClass(handle))) return true;
+                    if (string.IsNullOrEmpty(WindowTitle(handle))) return true;
+                    RECT rect;
+                    GetWindowRect(handle, out rect);
+                    _passMeta[handle.ToInt64()] = "{\"pid\":" + WindowPid(handle).ToString(CultureInfo.InvariantCulture)
+                        + ",\"class\":" + Str(WindowClass(handle))
+                        + ",\"title\":" + Str(WindowTitle(handle))
+                        + ",\"rect\":[" + rect.Left.ToString(CultureInfo.InvariantCulture) + "," + rect.Top.ToString(CultureInfo.InvariantCulture)
+                        + "," + (rect.Right - rect.Left).ToString(CultureInfo.InvariantCulture) + "," + (rect.Bottom - rect.Top).ToString(CultureInfo.InvariantCulture) + "]}";
+                    targets.Add(handle);
+                    seen.Add(handle);
+                    return true;
+                }, IntPtr.Zero);
+            }
+
+            stage = "probe";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            StringBuilder body = new StringBuilder("\"windows\":[");
+            for (int i = 0; i < targets.Count; i++)
+            {
+                if (i > 0) body.Append(',');
+                body.Append(ProbeEntry(targets[i], maxNodes, maxDepth, budgetMs, withPatterns));
+            }
+            body.Append("],\"count\":").Append(targets.Count.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+            return Reply(id, true, body.ToString());
+        }
+        catch (Exception ex)
+        {
+            Log("ui_probe failed at " + stage + ": " + ex.GetType().Name + ": " + ex.Message);
+            return Reply(id, false, "\"error\":\"uia_failed\",\"stage\":" + Str(stage) + ",\"detail\":" + Str(ex.GetType().Name + ": " + ex.Message));
+        }
+    }
+
+    private static string UiTree(string id, string line)
+    {
+        IntPtr hwnd = HwndOf(Field(line, "hwnd"));
+        if (hwnd == IntPtr.Zero) return Reply(id, false, "\"error\":\"hwnd_required\"");
+        int maxNodes = ParseClamped(Field(line, "maxNodes"), 250, 1, 5000);
+        int maxDepth = ParseClamped(Field(line, "depth"), 25, 0, 50);
+        int budgetMs = ParseClamped(Field(line, "budgetMs"), 1500, 100, 5000);
+        bool withPatterns = (Field(line, "withPatterns") ?? "true") == "true";
+        return Reply(id, true, UiTreeBody(hwnd, maxNodes, maxDepth, budgetMs, Field(line, "query"), withPatterns));
+    }
+
+    private static bool MoveTo(int x, int y)
+    {
+        SessionBadge.NoteSyntheticInput();
+        bool ok = SetCursorPos(x, y);
+        if (!ok) Log("SetCursorPos failed err=" + Marshal.GetLastWin32Error());
+        return ok;
+    }
+
+    private static bool Click(string button)
+    {
+        SessionBadge.NoteSyntheticInput();
+        uint down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
+        if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
+        INPUT[] inputs = new INPUT[2];
+        inputs[0].type = INPUT_MOUSE;
+        inputs[0].u.mi.dwFlags = down;
+        inputs[1].type = INPUT_MOUSE;
+        inputs[1].u.mi.dwFlags = up;
+        uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+        if (sent != 2) Log("SendInput click failed sent=" + sent + " err=" + Marshal.GetLastWin32Error());
+        return sent == 2;
+    }
+
+    private static bool TapKey(int vk)
+    {
+        INPUT[] inputs = new INPUT[2];
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].u.ki.wVk = (ushort)vk;
+        inputs[1].type = INPUT_KEYBOARD;
+        inputs[1].u.ki.wVk = (ushort)vk;
+        inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
+        uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+        return sent == 2;
+    }
+
+    private static void TypeText(string text)
+    {
+        foreach (char c in text)
+        {
+            INPUT[] inputs = new INPUT[2];
+            inputs[0].type = INPUT_KEYBOARD;
+            inputs[0].u.ki.wScan = c;
+            inputs[0].u.ki.dwFlags = KEYEVENTF_UNICODE;
+            inputs[1].type = INPUT_KEYBOARD;
+            inputs[1].u.ki.wScan = c;
+            inputs[1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+            Thread.Sleep(8);
+        }
+    }
+
+    // 单条 INPUT 投递：相对移动、滚轮、按下抬起都走这里，避免每处各写一遍结构体
+    private static bool SendMouseInput(uint flags, int dx, int dy, int data)
+    {
+        // 合成输入全部从这三处下手；牌子按这个时间戳丢弃刚发生的按钮点击
+        SessionBadge.NoteSyntheticInput();
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = INPUT_MOUSE;
+        inputs[0].u.mi.dx = dx;
+        inputs[0].u.mi.dy = dy;
+        inputs[0].u.mi.mouseData = unchecked((uint)data);
+        inputs[0].u.mi.dwFlags = flags;
+        uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+        if (sent != 1)
+        {
+            Log("SendInput mouse flags=0x" + flags.ToString("X4", CultureInfo.InvariantCulture) + " failed err=" + Marshal.GetLastWin32Error());
+            return false;
+        }
+        return true;
+    }
+
+    // 鼠标按键的按下/抬起分开两条命令：接手页的拖拽是「按下 → 多次移动 → 抬起」，
+    // drag/hold 是把整段路径压成一个请求，表达不了用户在中途改变方向。
+    private static uint ButtonFlag(string button, bool up)
+    {
+        if (button == "right") return up ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_RIGHTDOWN;
+        if (button == "middle") return up ? MOUSEEVENTF_MIDDLEUP : MOUSEEVENTF_MIDDLEDOWN;
+        return up ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN;
+    }
+
+    private static bool SendKeyInput(int vk, bool up)
+    {
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].u.ki.wVk = (ushort)vk;
+        inputs[0].u.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+        uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+        if (sent != 1)
+        {
+            Log("SendInput key vk=" + vk.ToString(CultureInfo.InvariantCulture) + " up=" + (up ? "true" : "false") + " failed err=" + Marshal.GetLastWin32Error());
+            return false;
+        }
+        return true;
+    }
+
+    // 先在目标点落光标再投递按下/抬起：按下发生在别处会让拖拽起点错位，
+    // 抬起前不落光标则内容停在半路（SetCursorPos 会补齐中间的移动消息）。
+    private static bool PressButton(string button, bool up, int x, int y)
+    {
+        if (x >= 0 && y >= 0 && !MoveTo(x, y)) return false;
+        return SendMouseInput(ButtonFlag(button, up), 0, 0, 0);
+    }
+
+    // 相对移动：不带 ABSOLUTE 的 MOUSEEVENTF_MOVE 会过指针球度，位移未必等于数值，
+    // 所以每步按虚拟屏边界判一次，出界就把光标钳到边界（clamped），后续步数照常投递。
+    // 走相对位移：指针球度会把这个位移放大（实测 1.4~3.5 倍，取决于每步大小），
+    // 所以每一步都读回光标，偏了就用 SetCursorPos 拉回名义点，终点才和 dx/dy 对得上
+    private static bool MoveRelative(int dx, int dy, int steps, out bool clamped, out int corrections)
+    {
+        clamped = false;
+        corrections = 0;
+        if (steps < 1) steps = 1;
+        int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1;
+        int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1;
+        POINT start;
+        if (!GetCursorPos(out start)) return false;
+        int doneX = 0, doneY = 0;
+        for (int i = 0; i < steps; i++)
+        {
+            // 名义路径按整步累加，余数落在最后的步上
+            int nominalX = start.X + (int)((long)dx * (i + 1) / steps);
+            int nominalY = start.Y + (int)((long)dy * (i + 1) / steps);
+            int wantX = nominalX < left ? left : (nominalX > right ? right : nominalX);
+            int wantY = nominalY < top ? top : (nominalY > bottom ? bottom : nominalY);
+            if (wantX != nominalX || wantY != nominalY) clamped = true;
+            int stepX = wantX - start.X - doneX;
+            int stepY = wantY - start.Y - doneY;
+            doneX += stepX;
+            doneY += stepY;
+            if (stepX != 0 || stepY != 0)
+            {
+                if (!SendMouseInput(MOUSEEVENTF_MOVE, stepX, stepY, 0)) return false;
+                POINT after;
+                if (!GetCursorPos(out after)) return false;
+                if (after.X != wantX || after.Y != wantY)
+                {
+                    corrections++;
+                    if (!MoveTo(wantX, wantY)) return false;
+                }
+            }
+            Thread.Sleep(4);
+        }
+        return true;
+    }
+
+    // mouseData 有符号：垂直滚轮正数向上，水平轮正数向右
+    private static bool Wheel(int delta, bool horizontal)
+    {
+        return SendMouseInput(horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, 0, 0, delta);
+    }
+
+    // 返回卡在哪一步，null 表示整段成功；任何退出路径都要松开左键，否则会话里残留按下状态
+    private static string Drag(int x1, int y1, int x2, int y2, int steps, int holdMs)
+    {
+        if (!MoveTo(x1, y1)) return "cursor_failed";
+        Thread.Sleep(30);
+        if (!SendMouseInput(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)) return "press_failed";
+        string stage = null;
+        try
+        {
+            if (holdMs > 0) Thread.Sleep(holdMs);
+            for (int i = 1; i <= steps; i++)
+            {
+                int x = x1 + (x2 - x1) * i / steps;
+                int y = y1 + (y2 - y1) * i / steps;
+                if (!MoveTo(x, y)) { stage = "move_failed"; break; }
+                Thread.Sleep(8);
+            }
+        }
+        finally
+        {
+            if (!SendMouseInput(MOUSEEVENTF_LEFTUP, 0, 0, 0) && stage == null) stage = "release_failed";
+        }
+        return stage;
+    }
+
+    // 修饰键正序按下 → 主键按下抬起 → 修饰键逆序抬起；中途失败也要把已按下的抬起，免得 Ctrl 粘住
+    private static bool Chord(int[] modifiers, int vk)
+    {
+        bool ok = true;
+        int pressed = 0;
+        for (int i = 0; i < modifiers.Length; i++)
+        {
+            if (!SendKeyInput(modifiers[i], false)) { ok = false; break; }
+            pressed++;
+        }
+        if (ok)
+        {
+            if (!SendKeyInput(vk, false)) ok = false;
+            else
+            {
+                Thread.Sleep(20);
+                if (!SendKeyInput(vk, true)) ok = false;
+            }
+        }
+        for (int i = pressed - 1; i >= 0; i--)
+        {
+            if (!SendKeyInput(modifiers[i], true)) ok = false;
+        }
+        return ok;
+    }
+
+    private static bool Hold(int x, int y, int ms)
+    {
+        if (!MoveTo(x, y)) return false;
+        Thread.Sleep(30);
+        if (!SendMouseInput(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)) return false;
+        bool released = false;
+        try
+        {
+            Thread.Sleep(ms);
+        }
+        finally
+        {
+            released = SendMouseInput(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+        }
+        return released;
+    }
+
+    // Field 只取到第一个逗号，数组字段要单独切；接受 [1,2] 与 "1,2" 两种写法
+    private static int[] ParseIntArray(string json, string key)
+    {
+        string token = "\"" + key + "\"";
+        int at = json.IndexOf(token, StringComparison.Ordinal);
+        if (at < 0) return null;
+        int colon = json.IndexOf(':', at + token.Length);
+        if (colon < 0) return null;
+        int i = colon + 1;
+        while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+        if (i >= json.Length) return null;
+        string body;
+        if (json[i] == '[')
+        {
+            int close = json.IndexOf(']', i);
+            if (close < 0) return null;
+            body = json.Substring(i + 1, close - i - 1);
+        }
+        else if (json[i] == '"')
+        {
+            body = Field(json, key);
+            if (body == null) return null;
+        }
+        else
+        {
+            int stop = i;
+            while (stop < json.Length && json[stop] != ',' && json[stop] != '}') stop++;
+            body = json.Substring(i, stop - i);
+        }
+        var list = new List<int>();
+        string[] parts = body.Split(',');
+        for (int p = 0; p < parts.Length; p++)
+        {
+            int value;
+            if (int.TryParse(parts[p].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value) && value > 0 && value < 256)
+                list.Add(value);
+        }
+        return list.ToArray();
+    }
+
+    private static string IntArrayJson(int[] values)
+    {
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(values[i].ToString(CultureInfo.InvariantCulture));
+        }
+        return sb.Append(']').ToString();
+    }
+
+    // 新进程默认不是当前窗口，后续的真实键盘输入会落到 Start 搜索上，
+    // 因此在会话内（拥有前台权）把它的主窗口拉到前台。
+    // 打包应用（Win11 记事本就是）经 shell 启动后，返回的 Process 往往只是桩进程，
+    // 真正的窗口属于同映像的另一个进程。所以用「启动前窗口集合」做差集找新窗口，
+    // 再用映像名做优先匹配，最后把候选拉到前台。
+    private static HashSet<IntPtr> SnapshotWindows()
+    {
+        var set = new HashSet<IntPtr>();
+        EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+        {
+            if (IsWindowVisible(hWnd)) set.Add(hWnd);
+            return true;
+        }, IntPtr.Zero);
+        return set;
+    }
+
+    private static string ProcessImageName(uint pid)
+    {
+        try
+        {
+            using (var proc = System.Diagnostics.Process.GetProcessById((int)pid))
+                return proc.ProcessName;
+        }
+        catch (Exception) { return ""; }
+    }
+
+    private static bool WaitAndFocus(HashSet<IntPtr> before, int pid, string exe, int timeoutMs)
+    {
+        string want = "";
+        try { want = System.IO.Path.GetFileNameWithoutExtension(exe); }
+        catch (Exception) { want = ""; }
+
+        int waited = 0;
+        IntPtr fallback = IntPtr.Zero;
+        while (waited < timeoutMs)
+        {
+            IntPtr best = IntPtr.Zero;
+            EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+            {
+                if (before.Contains(hWnd)) return true;
+                if (!IsWindowVisible(hWnd)) return true;
+                if (GetWindowTextLengthW(hWnd) == 0) return true;
+                uint owner;
+                GetWindowThreadProcessId(hWnd, out owner);
+                string image = ProcessImageName(owner);
+                bool imageMatch = want.Length > 0 && string.Equals(image, want, StringComparison.OrdinalIgnoreCase);
+                bool pidMatch = owner == (uint)pid;
+                if (imageMatch) { best = hWnd; return false; }
+                if (pidMatch && fallback == IntPtr.Zero) fallback = hWnd;
+                if (fallback == IntPtr.Zero) fallback = hWnd;
+                return true;
+            }, IntPtr.Zero);
+
+            if (best != IntPtr.Zero) return BringToFront(best);
+            Thread.Sleep(100);
+            waited += 100;
+        }
+
+        if (fallback != IntPtr.Zero)
+        {
+            Log("launch: image match failed for " + exe + ", using new window " + fallback);
+            return BringToFront(fallback);
+        }
+        Log("launch: no new top-level window for " + exe + " (pid " + pid + ") within " + timeoutMs + "ms");
+        return false;
+    }
+
+    private static bool BringToFront(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        const int SW_RESTORE = 9;
+        ShowWindow(hwnd, SW_RESTORE);
+
+        uint ignored;
+        IntPtr fg = GetForegroundWindow();
+        uint ourThread = GetCurrentThreadId();
+        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out ignored);
+        if (fgThread != 0 && fgThread != ourThread) AttachThreadInput(ourThread, fgThread, true);
+        bool ok = SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        if (fgThread != 0 && fgThread != ourThread) AttachThreadInput(ourThread, fgThread, false);
+
+        Thread.Sleep(60);
+        IntPtr now = GetForegroundWindow();
+        Log("bring to front hwnd=" + hwnd + " ok=" + ok + " foreground=" + now + " match=" + (now == hwnd));
+        return now == hwnd || ok;
+    }
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSLogoffSession(IntPtr hServer, uint sessionId, bool bWait);
+
+    private static bool NativeLogoff(uint sessionId)
+    {
+        Log("logoff session " + sessionId);
+        return WTSLogoffSession(IntPtr.Zero, sessionId, false);
+    }
+
+    /// <summary>注销本进程所在的会话：logoff 命令与牌子上「确认关闭」的兜底共用。</summary>
+    internal static void LogoffOwnSession()
+    {
+        NativeLogoff(CurrentSession());
+    }
+
+    private static bool IsExecutableFile(string path)
+    {
+        string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+        return ext == ".exe" || ext == ".com" || ext == ".cmd" || ext == ".bat";
+    }
+
+    private static bool Has(string[] args, string name)
+    {
+        return Array.IndexOf(args, name) >= 0;
+    }
+
+    private static string Arg(string[] args, string name, string fallback)
+    {
+        for (int i = 0; i < args.Length - 1; i++) if (args[i] == name) return args[i + 1];
+        return fallback;
+    }
+}
