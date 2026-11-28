@@ -62,6 +62,10 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 `pcwork_exec` 在独立桌面里起一个进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "powershell"` 改用 `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
 
+本机的 `powershell -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "powershell"` 走 stdin，不要改用 `-EncodedCommand`。
+
+`launch` 对可直接执行的文件（`.exe` / `.cmd` / `.bat`）走 `CreateProcess`，只有 `shell:AppsFolder\…` 这类 shell 目标才走 `ShellExecute`。子会话里没有可用的 shell 时 `ShellExecute` 会一直等下去。
+
 ### 后台任务
 
 `run_in_background: true` 立即返回 `kind: "background"` 与 `jobId`，`stdout`、`stderr` 为空，命令继续运行。输出用宿主 `job_output` 按 `jobId` 读取，结束用 `job_kill`；日志写在 `stateDir/exec/<id>/out.log` 与 `err.log`，回包同时带 `stdoutLogPath`、`stderrLogPath`。宿主没有 jobs 服务时退回前台执行，`note` 说明原因。
@@ -131,7 +135,11 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 | 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
 | 4 | 截图 + 坐标 | 画布、自绘界面、老程序，以及上面三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
 
-CDP 的用法：`pcwork_browser` 返回调试端口后，`playwright-cli attach --cdp=http://127.0.0.1:9333`（端口以回包为准，用户自己的 Chrome 常常占着 9333），再用 `run-code` 把整段流程一次跑完。UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token 与矩形，按 token `click` / `set`。
+CDP 的用法：`pcwork_browser` 返回调试端口后，`playwright-cli attach --cdp=http://127.0.0.1:9333`（端口以回包为准，用户自己的 Chrome 常常占着 9333），再用 `run-code` 把整段流程一次跑完。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
+
+UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token 与矩形，按 token `click` / `set`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
+
+UIA 语义点击走元素引用，窗口挪位置也不影响；但它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用的是快照当时记下的矩形，界面重排就会点偏，`mode` 一定要看：`invoke` / `value` 可靠，`pixel` 只当兜底。
 
 `pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表。
 

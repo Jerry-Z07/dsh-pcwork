@@ -1,4 +1,4 @@
-// pointer_probe —— 合成指针（pen / touch）注入可行性探针
+// pointer_probe：合成指针（pen / touch）注入可行性探针
 //
 // 回答一个问题：InjectSyntheticPointerInput 投出的点击，目标应用是否当成真实点击处理，
 // 以及注入进程的完整性级别、目标窗口是否在前台、窗口类（Win32 / Chromium / Electron）是否影响结果。

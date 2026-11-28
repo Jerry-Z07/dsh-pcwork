@@ -12,34 +12,55 @@ PCWork 在 Web GUI 右侧提供面板、画中画、接手页与状态牌。
 - 信息最多两行：第一行是会话号、帧率、分辨率；第二行只在桌面服务断开或有人排队时出现。
 - 操作：打开独立桌面、关闭独立桌面、截取画面、打开预览页、显示画中画。请求进行中按钮禁用，关闭前会确认。
 - 桌面是整机一份，面板按当前对话判断归属。别的对话开着时，灯转琥珀、屏上写「另一个对话正在使用独立桌面」并带上那个对话的标题，打开、关闭、截取、预览、画中画全部禁用；那个对话关掉之后自动恢复。
-- 预览走 `<previewRoute>/stream.ws`，H.264 / HEVC / AV1 由浏览器 WebCodecs 解码。断线自动重连 5 次，仍失败时显示原因与「重试预览」。
+- 预览断线会自动重连 5 次，仍失败时显示原因与「重试预览」。
+
+<details>
+<summary>技术细节</summary>
+
+- 预览走 `<previewRoute>/stream.ws`，H.264 / HEVC / AV1 由浏览器 WebCodecs 解码。
 - 面板每 2 秒轮询一次状态；tab 隐藏或面板卸载时断开预览流并释放解码器。面板不直连会话服务端口，只走宿主同源路由。
+
+</details>
 
 ## 画中画
 
-独立桌面和无头浏览器没有可看的窗口时，Web GUI 在页面右下角浮出一块只读画面。画中画每 2 秒问一次 `GET /pcwork/api/watch`：
+独立桌面和无头浏览器没有可看的窗口时，Web GUI 在页面右下角浮出一块只读画面。画中画每 2 秒检查一次有没有可看的画面：
 
-- 独立桌面显示 `stream.ws?pip=1`，复用会话服务的 H.264 / HEVC / AV1 码流。
-- 无头浏览器显示 `browser.ws?desktop=…`，帧来自 CDP screencast 的 JPEG。
+- 独立桌面显示实时画面。
+- 无头浏览器显示浏览器画面。
 - 可见的主桌面浏览器不出现，用户已经能在屏幕上看它。
 
 画中画可拖动、缩放、收起，画面按流分辨率的宽高比等比缩放。关掉之后不再自动出现，侧栏的「显示画中画」随时把它叫回来；设置页把「画中画」改成「手动」则只在点过这个按钮之后出现。
 
 浏览器支持 Document Picture-in-Picture 时，标题栏的「弹出」可以把它变成置顶窗口；窗口拉大时按窗口大小重画画面，比例不同处留黑边。画面只读，要操作走接手页。
 
+<details>
+<summary>技术细节</summary>
+
+- 画中画轮询 `GET /pcwork/api/watch`；独立桌面显示 `stream.ws?pip=1`，复用会话服务的 H.264 / HEVC / AV1 码流。
+- 无头浏览器显示 `browser.ws?desktop=…`，帧来自 CDP screencast 的 JPEG。
+
+</details>
+
 ## 接手页
 
-网页把用户挡在门外时，`pcwork_browser { action: "handoff" }` 把控制权交还给用户。主桌面且窗口可见时，它撤掉租约、把窗口摆到最上层并让任务栏闪一下；无头实例或独立桌面上的实例回 `viewer.url`，用户在自己的浏览器里打开接手页。
+网页要求登录、验证码或别的操作时，agent 会把页面交给用户接手。主桌面且窗口可见时，窗口会到最上层并闪一下任务栏；无头实例或独立桌面上的实例会返回一个接手页链接，用户在自己的浏览器里打开。
 
 - 接手页显示页面视口，鼠标、滚轮、键盘与中文输入都发到页面。右下「完成」交回控制权，旁边有「刷新画面」与「粘贴」。
-- 票据由这次 handoff 签发，绑定会话，默认 10 分钟有效；同一时刻只接受一个用户，断开后留 10 秒重连。
+- 链接默认 10 分钟有效；同一时刻只接受一个用户，断开后留 10 秒重连。
 - 地址栏、标签页、文件选择器、WebAuthn 与证书选择不在画面里，做不了。
-- `resume` 读页面直到障碍消失，默认 `timeoutMs` 120 秒；用户没连上回 `pending: true`，页面仍有障碍回 `handoff_still_blocked`，用户关页面 10 秒宽限后回 `handoff_cancelled`。
+- 整块独立桌面也可以交给用户接手，看到的是桌面画面，开始菜单、任务栏与系统对话框都在里面。高完整性窗口点不动，UAC 提示只能由用户处理。
+
+<details>
+<summary>agent 侧行为</summary>
+
+- 浏览器用 `pcwork_browser { action: "handoff" }`，整块桌面用 `pcwork_handoff { action: "handoff", desktop: "virtual" }`。主桌面且窗口可见时撤掉租约、把窗口摆到最上层；否则回 `viewer.url`。
+- `resume` 读页面直到障碍消失，默认 `timeoutMs` 120 秒；用户没连上回 `pending: true`，页面仍有障碍回 `handoff_still_blocked`，用户关页面 10 秒宽限后回 `handoff_cancelled`。整块桌面的 `resume` 默认等 300 秒，`viewer.recommendedTimeoutMs` 是这个建议值。
+- 交接期间 `pcwork_input` 与 `pcwork_ui` 回 `awaiting_user`，`snapshot` 与 `wait` 照常；`pcwork_exec` 不挡，但可能落到用户正在用的窗口上。
 - 接手页与预览页共用 DSH 登录态。Web 形态下浏览器里已经登进 Web GUI，预览页就能直接开；没有 cookie 会拿到 401。桌面端不要手拼地址，工具返回的链接会先走 DSH 的 launch token 入口换 cookie，再跳到目标页。
+- 地址只作证据不作判据。过完墙之后地址常常还是 `/login`，要看密码框、登录字样、验证码或拦截字样这类实体信号。
 
-整块独立桌面另走 `pcwork_handoff { action: "handoff", desktop: "virtual" }`，看到的是桌面画面，开始菜单、任务栏与系统对话框都在里面。高完整性窗口点不动，UAC 提示只能由用户处理。交接期间 `pcwork_input` 与 `pcwork_ui` 回 `awaiting_user`，`snapshot` 与 `wait` 照常；`pcwork_exec` 不挡，但可能落到用户正在用的窗口上。整块桌面的 `resume` 默认等 300 秒，`viewer.recommendedTimeoutMs` 就是这个建议值。
-
-地址只作证据不作判据。过完墙之后地址常常还是 `/login`，要看密码框、登录字样、验证码或拦截字样这类实体信号。
+</details>
 
 ## 状态牌
 
@@ -53,9 +74,14 @@ PCWork 在 Web GUI 右侧提供面板、画中画、接手页与状态牌。
 
 桌面端把 Web GUI 放在 `dsh-app://app` 下，宿主仍是同一个 DSH Host 进程，插件按 Web 客户端加载。
 
+<details>
+<summary>桌面端技术说明</summary>
+
 - 面板、画中画、预览页与接手页的 WebSocket 先取 `globalThis.__DSH_TRANSPORT__.streamBaseUrl` 当 base，再换成 `ws://127.0.0.1:<port>/...`；没有注入时退回页面 origin。
 - `pcwork_preview` 与接手页返回的 `url` 在桌面端包装成 DSH 根入口：先带 `?token=` 换登录 cookie，再由客户端按 `#pcwork-open=` 跳到同源目标。
 - 插件装在 profile 里，Web 形态用 `web`，桌面端用 `desktop`，两边各装一次。桌面 profile 只由应用管理，`dsh plugin --profile desktop` 会被 CLI 拒绝。
+
+</details>
 
 ---
 

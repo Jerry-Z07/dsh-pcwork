@@ -11,4 +11,5 @@ durable contracts：短、可执行；放「下次必须遵守的边界」。
 | [plugin-settings.md](./plugin-settings.md) | 设置页的槽位与命名空间、volatile 字段的读写、流与桌面尺寸的应用入口、画中画出现时机的入口、成对字段提交 | 改设置页、七个出流/桌面/画中画字段，或给插件再接一张配置页时 |
 | [terminology.md](./terminology.md) | 界面与文档用词：角色、桌面资源、工具动作、固定文案、状态原因码与必须保留的代码标识 | 改任何用户可见文案、工具描述、README 或错误消息之前 |
 | [content-policy.md](./content-policy.md) | 内容范围：只描述本项目自身的行为、接口与平台约束；不写无关产品名称、功能对比与宣传性描述 | 写文档、注释、提交信息，或新增文件名、变量名、环境变量之前 |
+| [maintainer-gate.md](./maintainer-gate.md) | 提交闸门：文档、UI/UX、注释的硬标准，自动检查，停止条件与交付证据 | 改任何用户可见文案、文档、注释、交互，或判断一次改动能否交付之前 |
 | [tool-envelope.md](./tool-envelope.md) | 工具回包的硬规则：不带 `undefined` 键、render 先说失败原因、失败信封也过 schema、被闸门拦下不写埋点 | 新增或修改任何 `pcwork_*` 工具的 output / render / 埋点之前 |

@@ -3,18 +3,17 @@
 .tmp/
 # playwright-cli 的会话状态与 aria 快照落在 cwd 下
 .playwright-cli/
-
 # 编译中间件
 *.obj
 *.ilk
 *.pdb
 
-# 构建产物：由 native/ 下源码 + .tmp/build-cl.sh / csc 重新生成
+# 构建产物：由 native/ 下源码 + npm run build:native 重新生成
 native/out/
 native/bin/
 native/logs/
 
-# C++/WinRT 投影（约 79 MB，用 cppwinrt.exe 生成，命令见 README「构建」一节）
+# C++/WinRT 投影（约 79 MB，由 npm run build:native 生成）
 native/winrt/generated/
 
 # 依赖
