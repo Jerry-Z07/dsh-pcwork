@@ -99,6 +99,7 @@ cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /D_SILENCE_EXPERIMENTAL_COROUTINE_DEP
 
 - 只能有一个子会话：同一个用户无法并行开第二个。`close` 会注销自己开的那个。中途被杀时，下次 `open` 会按租约认出自己的残留先注销，再重新登录。
 - 多个 agent 或多个宿主共用一个桌面时靠租约排队。同一个宿主里的多个 agent 共用一份 `SessionManager`，动作总线上还有归属检查：桌面归开它的那个 agent，别的 agent 做 `act` / `exec` / `close` 会拿到 `desktop_not_owner`。侧栏面板点开的桌面没有 agent 身份，第一个动手的 agent 直接认领它。
+- 租约同时记下是哪个对话开的（`hostSessionId`，面板会顺带写 `hostSessionTitle`），`pcwork_session status` 的 `slot` 在任何进程里都读得出占用方。面板据 `slot.mine` 与 `slot.hostSessionId` 区分「自己的」「同宿主别的对话」「别的宿主」，后两种显示为占用并禁用操作；`POST /close` 带上 `?session=`，与持有对话不同则回 409 `desktop_busy`。
 - `WTSGetChildSessionId` 指向的会话不一定属于我们。名额被远程控制软件之类占用时，`open` 直接报 `child_session_occupied`；`child_session_ghost` 是会话表里查不到但名额仍未释放，只有重启机器能清。`takeOverForeignChildSession=true` 时才强制注销对方。
 - 启动项在子会话里是否执行取决于系统状态，不能当契约。注入桌面服务因此走两条通道：Run 项与 `ONLOGON` 登录任务。
 - 远程控制软件会把子会话当成一台新登录的电脑。子会话存在期间从主控端连进来，画面会落到独立桌面；要还回主桌面只能注销子会话，也就是 `close`。

@@ -173,6 +173,34 @@ test('token 对不上就报 lost / reopened，绝不误放其他 agent 的租约
   await assert.rejects(() => b.touch({ token: byOther.token }), { code: 'desktop_lost' })
 })
 
+test('租约记得住是哪个对话开的，转手后跟着换', async (t) => {
+  const dir = await workspace(t)
+  const a = lease(dir, hostIdOf('a'))
+  const b = lease(dir, hostIdOf('b'))
+  const held = await a.take({ owner: 'host', hostSessionId: 'conv-a' })
+  assert.equal((await a.snapshot()).holder.hostSessionId, 'conv-a')
+
+  // 面板开的桌面被 agent 认领：对话号跟着认领方走
+  await a.touch({ token: held.token, owner: 'agent-a', ownerName: 'agent-a/reviewer', hostSessionId: 'conv-b' })
+  let snapshot = await a.snapshot()
+  assert.equal(snapshot.holder.owner, 'agent-a')
+  assert.equal(snapshot.holder.ownerName, 'agent-a/reviewer')
+  assert.equal(snapshot.holder.hostSessionId, 'conv-b')
+
+  // 换状态与子会话号不能把这些字段洗掉
+  await a.promote({ token: held.token, sessionId: 7, pipeName: 'pcwork-7' })
+  snapshot = await a.snapshot()
+  assert.equal(snapshot.holder.hostSessionId, 'conv-b')
+  assert.equal(snapshot.holder.sessionId, 7)
+
+  // 别的宿主撞上来时，报错里带得出是哪个对话占着
+  await ageHeartbeat(dir, 60000)
+  const error = await b.take({ owner: 'agent-b' }).catch((thrown) => thrown)
+  assert.equal(error.code, 'desktop_busy')
+  assert.equal(error.details.holder.hostSessionId, 'conv-b')
+  assert.equal(error.details.holder.ownerName, 'agent-a/reviewer')
+})
+
 test('状态文件半截时按空表处理，不会被一份坏文件卡死', async (t) => {
   const dir = await workspace(t)
   await mkdir(dir, { recursive: true })

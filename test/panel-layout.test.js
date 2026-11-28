@@ -11,7 +11,7 @@ import vm from 'node:vm'
  * useState 按调用顺序吃 provided 里的初值（顺序：state、pollError、actionError、busy、
  * streamError、streamNonce、streamNote、snapshot），effect 不执行，因此不会发请求。
  */
-function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' } } = {}) {
+function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, sessionId, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' } } = {}) {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   const box = { loaded: null }
   const context = vm.createContext({
@@ -52,7 +52,7 @@ function renderPanel({ state = null, busy = null, opens = [], requests = [], blo
     if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
     throw new Error(`unexpected require: ${name}`)
   })
-  return render(client.__testing.PcworkPanel({ visible: true }))
+  return render(client.__testing.PcworkPanel({ visible: true, sessionId }))
 }
 
 /** 把元素树压成 { type, props, children }，函数组件就地展开。 */
@@ -100,6 +100,8 @@ function textOf(node) {
 }
 
 const byClass = (name) => (node) => String(node.props.className ?? '').split(/\s+/).includes(name)
+const buttonNamed = (tree, label) =>
+  findAll(tree, (node) => node.type === 'button').find((node) => textOf(node) === label)
 const lamps = (tree) => findAll(tree, byClass('pcw-lamp-light'))
 const lampState = (tree) => lamps(tree)[0]?.props['data-state']
 const lampText = (tree) => textOf(findAll(tree, byClass('pcw-sr'))[0] ?? null)
@@ -178,6 +180,59 @@ test('非 Windows 只剩电视与一行说明，不摆按钮', () => {
 test('五个操作按钮还在', () => {
   const labels = findAll(renderPanel({ state: OPEN_STATE }), (node) => node.type === 'button').map(textOf)
   assert.deepEqual(labels, ['打开独立桌面', '关闭独立桌面', '截取画面', '打开预览页', '显示画中画'])
+})
+
+/** 同一个宿主里，另一个对话开着的桌面：status.open 为真，但归属不是当前面板 */
+const OTHER_CONVERSATION = {
+  owner: 'host',
+  hostId: 'this-host:17080:1',
+  hostSessionId: 'conv-b',
+  hostSessionTitle: '修登录',
+  state: 'open',
+  sessionId: 7,
+  ageMs: 120000,
+  alive: true,
+  mine: true,
+  waiting: 0,
+  waitingFor: [],
+}
+
+test('另一个对话开着的桌面：说得出是谁，五个按钮全部让开', () => {
+  const tree = renderPanel({
+    state: { ...OPEN_STATE, slot: OTHER_CONVERSATION },
+    sessionId: 'conv-a',
+  })
+  assert.equal(lampState(tree), 'busy')
+  assert.equal(lampText(tree), '其他对话占用')
+  assert.equal(
+    textOf(findAll(tree, byClass('pcw-tv-off'))[0]),
+    '另一个对话正在使用独立桌面（修登录）。等它关闭后再打开。',
+  )
+  assert.equal(findAll(tree, byClass('pcw-info-line')).length, 0, '不是自己的桌面，不写会话信息')
+  assert.equal(findAll(tree, byClass('pcw-details')).length, 0, '也不是自己的桌面，不展开详细信息')
+  for (const label of ['打开独立桌面', '关闭独立桌面', '截取画面', '打开预览页', '显示画中画']) {
+    assert.equal(buttonNamed(tree, label).props.disabled, true, label)
+  }
+})
+
+test('别的宿主开着桌面时取不到标题，只说被占用', () => {
+  const tree = renderPanel({
+    state: { open: false, supported: true, slot: { ...OTHER_CONVERSATION, mine: false, hostSessionTitle: undefined } },
+    sessionId: 'conv-a',
+  })
+  assert.equal(lampText(tree), '其他对话占用')
+  assert.equal(textOf(findAll(tree, byClass('pcw-tv-off'))[0]), '另一个对话正在使用独立桌面。等它关闭后再打开。')
+})
+
+test('自己的桌面照常显示，不算被占用', () => {
+  const tree = renderPanel({
+    state: { ...OPEN_STATE, slot: { ...OTHER_CONVERSATION, hostSessionId: 'conv-a' } },
+    sessionId: 'conv-a',
+  })
+  assert.equal(lampState(tree), 'open')
+  assert.equal(lampText(tree), '已打开')
+  assert.equal(textOf(findAll(tree, byClass('pcw-info-line'))[0]), '#dc-42 · 30 fps · 1280×800')
+  assert.equal(buttonNamed(tree, '关闭独立桌面').props.disabled, false)
 })
 
 test('显示画中画先问一次 /watch，再让浮窗出现', async () => {

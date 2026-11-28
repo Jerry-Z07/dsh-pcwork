@@ -181,8 +181,16 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
     desktop: { width: 1280, height: 800 },
     slot: {
       owner: 'host',
-      token: 'ab12',
+      ownerName: 'host',
+      hostId: 'this-host:17080:1',
+      hostSessionId: 'session-7328e8d1-efe8-443e-9b61-a106080ef8b3',
+      hostSessionTitle: '修登录',
+      state: 'open',
       sessionId: 3,
+      ageMs: 120000,
+      alive: true,
+      mine: true,
+      token: 'ab12',
       waiting: 2,
       waitingFor: ['agent-a', 'session-7328e8d1-efe8-443e-9b61-a106080ef8b3'],
     },
@@ -190,6 +198,27 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
     slotLost: { code: 'desktop_lost', message: '租约已经不属于本进程', details: { generation: 7 } },
   }
   assert.deepEqual(validateJsonSchemaValue(tool.output.schema, lost, 'value'), [])
+
+  // 别的对话占着：状态是「没打开」，但 slot 里带着占用方，且不给令牌
+  const occupied = {
+    open: false,
+    previewRoute: '/pcwork/preview',
+    desktop: { width: 1280, height: 800 },
+    stream: { alive: false, settings: {} },
+    slot: {
+      owner: 'reviewer',
+      ownerName: 'reviewer/checker',
+      hostId: 'another-host:4242:1',
+      hostSessionId: 'session-0d1f',
+      state: 'open',
+      sessionId: 7,
+      ageMs: 3000,
+      mine: false,
+      waiting: 0,
+      waitingFor: [],
+    },
+  }
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, occupied, 'value'), [])
 })
 
 test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {

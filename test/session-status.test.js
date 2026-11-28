@@ -1,0 +1,77 @@
+// 桌面归属：没有本地会话的宿主也要看得出这块桌面被谁占着、是不是本对话的。
+// 真机桌面由 test:live 覆盖，这里只验状态怎么拼。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Config } from '../lib/index.js'
+import { resolveOptions } from '../lib/options.js'
+import { SessionManager } from '../lib/session.js'
+import { DesktopLease } from '../lib/lease.js'
+import { packageRoot } from '../test-support/harness.js'
+
+process.env.PCWORK_NO_STAGE = '1'
+
+/** 只认得 `known` 里的会话号：别的宿主的对话在本宿主的会话表里查不到，标题也就取不到 */
+function stubCtx(known = []) {
+  const ids = new Set(known)
+  return {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    sessions: { get: (id) => (ids.has(id) ? { id } : undefined) },
+    get: (name) => (name === 'sessionTitle' ? { get: (session) => ({ title: `对话 ${session.id}` }) } : undefined),
+  }
+}
+
+async function makeSessions(t, known) {
+  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-session-status-'))
+  const options = resolveOptions(new Config({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordMode: 'dpapi',
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'status-test',
+  }))
+  const sessions = new SessionManager(stubCtx(known), options)
+  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  return { sessions, options }
+}
+
+test('没人在用时 slot 只报排队，mine 为 false', async (t) => {
+  const { sessions } = await makeSessions(t)
+  const status = await sessions.status({ touch: false })
+  assert.equal(status.open, false)
+  assert.deepEqual(status.slot, { mine: false, waiting: 0, waitingFor: [] })
+})
+
+test('同一个宿主的另一个对话开着时，slot 说得对是哪个对话', async (t) => {
+  const { sessions, options } = await makeSessions(t, ['conv-a'])
+  // 同进程的第二个租约对象拿到的是同一个 hostId，正是「一个宿主、两个对话」的形状
+  const holder = new DesktopLease({ dir: options.leaseDir })
+  await holder.take({ owner: 'host', hostSessionId: 'conv-a' })
+
+  const status = await sessions.status({ touch: false })
+  assert.equal(status.open, false)
+  assert.equal(status.slot.mine, true)
+  assert.equal(status.slot.owner, 'host')
+  assert.equal(status.slot.hostSessionId, 'conv-a')
+  assert.equal(status.slot.hostSessionTitle, '对话 conv-a')
+  assert.equal(status.slot.alive, true)
+  assert.equal(status.slot.state, 'claiming')
+  assert.equal(typeof status.slot.token, 'string')
+})
+
+test('另一个宿主开着时 mine 为 false，令牌不外泄，标题也取不到', async (t) => {
+  const { sessions, options } = await makeSessions(t, ['conv-a'])
+  const holder = new DesktopLease({ dir: options.leaseDir, hostId: 'other-machine:4242:1' })
+  await holder.take({ owner: 'reviewer', ownerName: 'reviewer/checker', hostSessionId: 'conv-b' })
+
+  const status = await sessions.status({ touch: false })
+  assert.equal(status.open, false)
+  assert.equal(status.slot.mine, false)
+  assert.equal(status.slot.owner, 'reviewer')
+  assert.equal(status.slot.ownerName, 'reviewer/checker')
+  assert.equal(status.slot.hostSessionId, 'conv-b')
+  assert.equal(status.slot.hostSessionTitle, undefined)
+  assert.equal(status.slot.token, undefined)
+})

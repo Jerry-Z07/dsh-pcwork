@@ -11,10 +11,18 @@ const options = {
 }
 
 /** 起一个只挂 API 的临时服务，返回基址与调用记录 */
-async function serve(calls, statusCalls = [], platform, watchCalls = [], previewOpenUrl) {
+async function serve(calls, statusCalls = [], platform, watchCalls = [], previewOpenUrl, desktopCalls = []) {
   const sessions = {
     status: async (statusOptions) => {
       statusCalls.push(statusOptions)
+      return { open: false }
+    },
+    openSession: async (request) => {
+      desktopCalls.push({ action: 'open', request })
+      return { open: true }
+    },
+    closeSession: async (actor, request) => {
+      desktopCalls.push({ action: 'close', actor, request })
       return { open: false }
     },
     watchState: async () => {
@@ -229,5 +237,64 @@ test('非 Windows 宿主：/state 报平台不可用，动作端点回 platform_
     assert.deepEqual(calls, [])
   } finally {
     await close()
+  }
+})
+
+test('POST /open 把面板所属对话交给会话层，没带就发一个空请求', async () => {
+  const desktopCalls = []
+  const { base, close } = await serve([], [], undefined, [], undefined, desktopCalls)
+  try {
+    const withSession = await fetch(`${base}/pcwork/api/open?session=conv-a`, { method: 'POST' })
+    assert.equal(withSession.status, 200)
+    const bare = await fetch(`${base}/pcwork/api/open`, { method: 'POST' })
+    assert.equal(bare.status, 200)
+    assert.deepEqual(desktopCalls, [
+      { action: 'open', request: { sessionId: 'conv-a' } },
+      { action: 'open', request: {} },
+    ])
+  } finally {
+    await close()
+  }
+})
+
+test('POST /close 把面板所属对话交给会话层', async () => {
+  const desktopCalls = []
+  const { base, close } = await serve([], [], undefined, [], undefined, desktopCalls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/close?session=conv-b`, { method: 'POST' })
+    assert.equal(response.status, 200)
+    assert.deepEqual(desktopCalls, [{ action: 'close', actor: undefined, request: { sessionId: 'conv-b' } }])
+  } finally {
+    await close()
+  }
+})
+
+test('关别人的桌面时回 409，不落到 500', async () => {
+  const handler = createApiHandler({
+    sessions: {
+      status: async () => ({ open: true }),
+      closeSession: async () => {
+        const error = new Error('这块桌面是另一个对话开的，不能从这里关闭')
+        error.code = 'desktop_busy'
+        throw error
+      },
+    },
+    options,
+    connection: { requestRejection: () => undefined },
+    logger: undefined,
+    platform: 'win32',
+  })
+  const server = createServer((request, response) => {
+    void handler(request, response)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/pcwork/api/close?session=conv-b`, {
+      method: 'POST',
+    })
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).error.code, 'desktop_busy')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
   }
 })
