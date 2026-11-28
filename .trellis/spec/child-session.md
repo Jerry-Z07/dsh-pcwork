@@ -29,6 +29,9 @@
    那个令牌可能来自受限/短命进程，`CreateProcessAsUser` 解析 `winsta0\default` 时返回
    267（目录名称无效）。现已改成先 `WTSQueryUserToken`、失败才退回扫描，两条路都实测通过，
    但客户端仍应优先借会话内 `explorer.exe` 的 pid（`#sessionProcesses` + 最多 3 个候选）。
+   登录没完时一个可借令牌的进程都没有，这跟 367 一样是暂时的，`#launchInSession` 会在预算内重试；
+   `open` 那次投递仍可能落空，`#ensureHelper` 接不上时会补投一次（5 秒节流），不要凭一次
+   `open` 的 `helperError` 断定这个会话没有输入通道。
 
 5. **名额只有重启能清。**
    残留子会话（含别的程序占着的）会让 `logoff --any` 返回 `win32Error=5`（Medium 下缺 SeTcbPrivilege）。
@@ -59,6 +62,9 @@
    避免再挂一块收不到宿主推送、永远停在「正在连接宿主…」的状态牌。
 
 9. **后台命令的生命周期绑在桌面上。**
+   `exec` 在 helper 的工作线程里跑，不占管道槽：槽线程一旦被占住，同一管道上的 `hud`
+   与截取画面会一起排队，牌面就会误报「已断开」。延迟命令计数（`_deferred`）期间空闲检查
+   也不得注销桌面，否则连接先断、子进程跟着被杀。
    `exec-detach` 只负责在子会话里起进程并立即回 `pid`，输出由 helper 写到
    `stateDir/exec/<id>/{out.log,err.log,status.json}`；进程结束由 waiter 线程写 `status.json`。
    活跃命令期间空闲检查不得自动注销桌面；`closeSession` 必须先 `exec-kill` 收尾再断 helper 管道，

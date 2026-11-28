@@ -4,7 +4,7 @@ durable contracts：短、可执行；放「下次必须遵守的边界」。
 
 | Spec | 内容 | 何时读 |
 | --- | --- | --- |
-| [child-session.md](./child-session.md) | 子会话建立的硬规则（Medium-only、必须经启动器服务投递、映像目录 Low 标签、名额只有重启能清）与判读表 | 改 sidecar / session / launcher / helper 投递，或排查 `session_unavailable` 之前 |
+| [child-session.md](./child-session.md) | 子会话建立的硬规则（Medium-only、必须经启动器服务投递、映像目录 Low 标签、名额只有重启能清、长命令不占管道槽、投递失败可补投）与判读表 | 改 sidecar / session / launcher / helper 投递，或排查 `session_unavailable` 之前 |
 | [first-run.md](./first-run.md) | 首次启用的四项前置检查、安装与凭据只走面板、启动器从包内复制到 `%TEMP%` 提权、2055 的含义 | 改 `readiness` / `setup` / `setup-install` / `/install` `/credential` 端点，或排查装完打不开独立桌面时 |
 | [main-desktop-grants.md](./main-desktop-grants.md) | 子代理动主桌面的临时令牌：签发点、绑定项、守卫位置、退款与不覆盖的路径 | 新增接主桌面的工具、改 `guardMain` 或令牌绑定时 |
 | [browser-handoff.md](./browser-handoff.md) | 接手的通用契约：控制面选择、票据与鉴权、观看页协议、resume 语义、两套适配器（浏览器 / 整块桌面）与归属门 | 改 `pcwork_browser` 的 handoff / resume、`pcwork_handoff`、接手页、帧源与输入汇时 |
