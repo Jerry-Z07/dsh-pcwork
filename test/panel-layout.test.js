@@ -175,9 +175,18 @@ test('非 Windows 只剩电视与一行说明，不摆按钮', () => {
   assert.equal(findAll(tree, (node) => node.type === 'button').length, 0)
 })
 
-test('四个操作按钮还在', () => {
+test('五个操作按钮还在', () => {
   const labels = findAll(renderPanel({ state: OPEN_STATE }), (node) => node.type === 'button').map(textOf)
-  assert.deepEqual(labels, ['打开独立桌面', '关闭独立桌面', '截取画面', '打开预览页'])
+  assert.deepEqual(labels, ['打开独立桌面', '关闭独立桌面', '截取画面', '打开预览页', '显示画中画'])
+})
+
+test('显示画中画先问一次 /watch，再让浮窗出现', async () => {
+  const requests = []
+  const button = findAll(renderPanel({ state: OPEN_STATE, requests }), (node) => node.type === 'button')
+    .find((node) => textOf(node) === '显示画中画')
+  assert.ok(button, '显示画中画按钮要在')
+  await button.props.onClick()
+  assert.deepEqual(requests, ['/pcwork/api/watch'], '有没有画面由服务端说了算')
 })
 
 test('打开预览页另开一页，地址由面板 API 给出', async () => {
@@ -244,4 +253,36 @@ test('准备卡只说面板那句，不搬工具用语和状态枚举', () => {
 test('没有面板说法时退回 setup.message', () => {
   const tree = renderPanel({ state: { ...SETUP_STATE, setup: { ...SETUP_STATE.setup, hint: undefined } } })
   assert.equal(textOf(findAll(tree, byClass('pcw-empty'))[0]), SETUP_STATE.setup.message)
+})
+
+test('启动器需要更新时按钮写「更新启动器」', () => {
+  const tree = renderPanel({
+    state: {
+      ...SETUP_STATE,
+      setup: {
+        state: 'launcher_outdated',
+        next: ['install'],
+        message: '启动器版本与插件包不一致：在 PCWork 面板点「更新启动器」升级（一次 UAC）',
+      },
+    },
+  })
+  const labels = findAll(tree, (node) => node.type === 'button').map(textOf)
+  assert.ok(labels.includes('更新启动器'))
+  assert.equal(labels.includes('安装并开启'), false)
+})
+
+test('启动器缺失时仍写「安装并开启」', () => {
+  const tree = renderPanel({
+    state: {
+      ...SETUP_STATE,
+      setup: {
+        state: 'launcher_missing',
+        next: ['install'],
+        message: '启动器服务未安装：在 PCWork 面板点「安装并开启」从插件包内安装（一次 UAC）',
+      },
+    },
+  })
+  const labels = findAll(tree, (node) => node.type === 'button').map(textOf)
+  assert.ok(labels.includes('安装并开启'))
+  assert.equal(labels.includes('更新启动器'), false)
 })

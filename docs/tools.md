@@ -8,7 +8,7 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
 | `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
 | `pcwork_wait` | 把主桌面交还给用户，等待「继续」或「收工」。 |
-| `pcwork_exec` | 在独立桌面执行命令行，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与 `truncated`。 |
+| `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_browser` | 打开、关闭、查看或交接浏览器。默认在独立桌面，`desktop: "main"` 在宿主会话里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写。 |
@@ -57,6 +57,33 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 五六步以上的界面任务 | `pcwork_task`，管理步数预算、历史与完成证据 |
 
 `pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
+
+## 命令行
+
+`pcwork_exec` 在独立桌面里起一个进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "powershell"` 改用 `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
+
+### 后台任务
+
+`run_in_background: true` 立即返回 `kind: "background"` 与 `jobId`，`stdout`、`stderr` 为空，命令继续运行。输出用宿主 `job_output` 按 `jobId` 读取，结束用 `job_kill`；日志写在 `stateDir/exec/<id>/out.log` 与 `err.log`，回包同时带 `stdoutLogPath`、`stderrLogPath`。宿主没有 jobs 服务时退回前台执行，`note` 说明原因。
+
+前台命令到 `timeoutMs` 仍在运行时，`execPromoteOnTimeout` 为真（默认）且宿主有 jobs 的话，进程不杀，工具返回 `kind: "promoted"` 与 `jobId`，之后的输出从命令开头完整可读。关掉 `execPromoteOnTimeout` 则维持旧行为：按进程树结束，回 `timedOut: true`。
+
+### 截断与 spill
+
+`execMaxBytes` 限制回包里每路保留的字节数；超出的部分继续读走以免管道堵塞，但不再进回包。`stdoutTruncated`、`stderrTruncated` 分别表示两路是否被裁，`truncated` 是两者之或。被裁掉的尾部写到 `stateDir/exec/<id>.out.spill` 与 `.err.spill`，真的写出文件时回包带 `stdoutSpillPath`、`stderrSpillPath`；spill 按 `execSpillKeep` 条数保留。
+
+### 与 ops_bash 的字段对照
+
+| `pcwork_exec` | `ops_bash` |
+| --- | --- |
+| `stdout` | `stdout.text` |
+| `stderr` | `stderr.text` |
+| `stdoutBytes` | `stdout.bytes` |
+| `stdoutTruncated` | `stdout.truncated` |
+| `stdoutSpillPath` | `stdout.spillPath` |
+| `exitCode` | `exitCode` |
+
+`ops_bash` 的 `status`、`permission`、`restriction` 描述宿主进程的沙箱与审批结果。PCWork 的命令跑在独立桌面里，成败由 `exitCode` 与 `timedOut` 表达，不另设 `status`。
 
 ## 主桌面
 

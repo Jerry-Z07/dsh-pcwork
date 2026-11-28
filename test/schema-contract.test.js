@@ -43,12 +43,15 @@ const samples = {
     exitCode: 0,
     timedOut: false,
     truncated: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
     durationMs: 12,
     stdout: 'ok\n',
     stderr: '',
     stdoutBytes: 3,
     stderrBytes: 0,
     channel: 'cmd',
+    kind: 'terminal',
     ms: 12,
   },
   pcwork_browser: {
@@ -187,6 +190,30 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
     slotLost: { code: 'desktop_lost', message: '租约已经不属于本进程', details: { generation: 7 } },
   }
   assert.deepEqual(validateJsonSchemaValue(tool.output.schema, lost, 'value'), [])
+})
+
+test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {
+  const tool = tools.get('pcwork_exec')
+  assert.equal(tool.parameters.properties.run_in_background.type, 'boolean')
+  assert.deepEqual([...tool.output.schema.properties.kind.enum].sort(), ['background', 'promoted', 'terminal'])
+  const promoted = {
+    exitCode: -1,
+    timedOut: false,
+    truncated: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    durationMs: 120000,
+    stdout: '',
+    stderr: '',
+    stdoutBytes: 0,
+    stderrBytes: 0,
+    channel: 'powershell',
+    kind: 'promoted',
+    jobId: 'job-7f3a',
+    stdoutLogPath: 'C:\\\\tmp\\\\exec\\\\exec-1\\\\out.log',
+    stderrLogPath: 'C:\\\\tmp\\\\exec\\\\exec-1\\\\err.log',
+  }
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, promoted, 'value'), [])
 })
 
 test('serviceDelivery 只接受 auto 与 launch', () => {
@@ -337,7 +364,7 @@ test('pcwork_task 走过一条任务的始终，不需要先开会话', async ()
   await assert.rejects(tool.execute({ action: 'read', taskId: created.taskId }, undefined), (error) => error.code === 'task_not_found')
 })
 
-test('设置页改的六个字段是 volatile 的，其余字段不随设置页变化', () => {
+test('设置页改的七个字段是 volatile 的，其余字段不随设置页变化', () => {
   const volatile = Object.entries(Config.dict)
     .filter(([, schema]) => schema?.meta?.volatile === true)
     .map(([key]) => key)
@@ -345,6 +372,7 @@ test('设置页改的六个字段是 volatile 的，其余字段不随设置页�
   assert.deepEqual(volatile, [
     'desktopHeight',
     'desktopWidth',
+    'pipMode',
     'streamCodec',
     'streamFps',
     'streamHeight',
@@ -361,6 +389,7 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
     streamFps: 45,
     desktopWidth: 1600,
     desktopHeight: 900,
+    pipMode: 'manual',
   })
 
   // 校验后的 Config 把 volatile 字段包成引用：消费者要 .get()，不能直接当数字用
@@ -371,6 +400,7 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
   assert.equal(options.streamFps, 45)
   assert.equal(options.desktopWidth, 1600)
   assert.equal(options.desktopHeight, 900)
+  assert.equal(options.pipMode, 'manual')
 })
 
 test('pcwork_grant 只给主 agent 用，问不到用户就不发令牌', async () => {

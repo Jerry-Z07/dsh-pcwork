@@ -157,6 +157,46 @@ test('checkLauncher 把缺少 spawn 的旧服务判为不可用', async () => {
   }
 })
 
+test('checkLauncher 用哈希识别包内与已安装启动器是否一致', async () => {
+  const sourceDir = await mkdtemp(join(tmpdir(), 'pcwork-launcher-source-'))
+  const installedDir = await mkdtemp(join(tmpdir(), 'pcwork-launcher-installed-'))
+  const installedExe = join(installedDir, 'pcwork-launch.exe')
+  try {
+    await writeFile(join(sourceDir, 'pcwork-launch.exe'), 'new build')
+    await writeFile(installedExe, 'old build')
+    const status = async () => ({
+      installed: true,
+      usable: true,
+      serviceState: 'RUNNING',
+      exe: `${installedExe} (present)`,
+    })
+    const outdated = await checkLauncher({ nativeDir: sourceDir }, { status })
+    assert.equal(outdated.outdated, true)
+    assert.equal(outdated.ok, false)
+    assert.notEqual(outdated.sourceHash, outdated.installedHash)
+
+    await writeFile(installedExe, 'new build')
+    const current = await checkLauncher({ nativeDir: sourceDir }, { status })
+    assert.equal(current.outdated, false)
+    assert.equal(current.ok, true)
+    assert.equal(current.sourceHash, current.installedHash)
+  } finally {
+    await rm(sourceDir, { recursive: true, force: true })
+    await rm(installedDir, { recursive: true, force: true })
+  }
+})
+
+test('启动器与插件包版本不同时给更新入口', () => {
+  const setup = describeReadiness({
+    binaries: { ok: true, missing: [] },
+    credential: { ok: true, mode: 'dpapi' },
+    launcher: { ok: false, installed: true, usable: true, outdated: true },
+  })
+  assert.equal(setup.state, SETUP_STATE.launcher_outdated)
+  assert.deepEqual(setup.next, ['install'])
+  assert.match(setup.message, /更新启动器/)
+})
+
 test('启动器缺 spawn 时给升级提示，而不是笼统的服务不可用', () => {
   const setup = describeReadiness({
     binaries: { ok: true, missing: [] },

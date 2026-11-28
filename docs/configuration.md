@@ -65,6 +65,7 @@
 | --- | --- | --- |
 | `previewCapture` | `printwindow` | 抓帧后端：`printwindow`（可用）或 `bitblt`（本机实测全黑，仅作实验开关） |
 | `previewRoute` | `/pcwork/preview` | 挂在宿主 HTTP 上的预览路径前缀；WebSocket 固定在其下的 `stream.ws` |
+| `pipMode` | `auto` | 画中画出现时机：`auto` 有新画面就出现，`manual` 只在侧栏点「显示画中画」之后出现 |
 | `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
 | `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找，找不到时 `open` 仍成功、预览流报 `ffmpeg_missing` |
@@ -90,8 +91,13 @@
 | `useLogonTask` | `true` | 除 Run 项外再建一个登录计划任务注入桌面服务；`/TR` 指向状态目录里的包装脚本，绕开 schtasks 的 261 字符上限 |
 | `logonTaskPrefix` | `PCWorkHelper` | 登录任务名前缀，任务名 = 前缀 + 管道尾号（`PCWorkHelper-f702ccd39696`） |
 | `commandTimeoutMs` | `30000` | 单条管道命令超时 |
-| `execTimeoutMs` | `120000` | `pcwork_exec` 单条命令上限；到点按进程树 kill，返回 `timedOut: true` |
+| `execTimeoutMs` | `120000` | `pcwork_exec` 单条命令上限；到点按 `execPromoteOnTimeout` 处理：转入后台，或结束进程树并返回 `timedOut: true` |
 | `execMaxBytes` | `65536` | stdout / stderr 各自保留的字节上限；超出继续 drain 但不落缓冲，返回 `truncated: true` |
+| `execPromoteOnTimeout` | `true` | 前台命令到 `execTimeoutMs` 仍在运行时转入后台任务；关掉则按进程树结束并回 `timedOut: true` |
+| `execLogMaxBytes` | `33554432` | 后台与转入后台的命令，单路日志最多写多少字节；超出部分不落盘，`job_output` 会标日志截断 |
+| `execSpillKeep` | `8` | 前台截断写下的 spill 文件保留条数，按时间淘汰 |
+| `execJobPollMs` | `500` | 后台任务 `status.json` 的轮询间隔 |
+| `execKillWaitMs` | `10000` | 结束命令时等 native 杀进程树与回包的上限，也用作请求超时余量 |
 
 ### 浏览器与主桌面
 
@@ -129,7 +135,7 @@
 | `GET /pcwork/api/setup` | 重新预检凭据、会话服务、原生程序与子会话名额，返回 `setup` 状态 |
 | `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
 | `POST /pcwork/api/credential` | 采集并保存当前 Windows 账户凭据，返回 `setup` 状态 |
-| `GET /pcwork/api/watch` | 画中画可看的目标，只读状态，不推后空闲计时 |
+| `GET /pcwork/api/watch` | 画中画可看的目标与出现时机（`mode`），只读状态，不推后空闲计时 |
 | `GET /pcwork/api/preview` | 预览页的可打开地址 `{ url }`；取不到地址回 503 `preview_unavailable` |
 | `POST /pcwork/api/open` | 打开独立桌面，返回与 `state` 同构的状态 |
 | `POST /pcwork/api/close` | 关闭独立桌面，返回 `{"open":false}` |

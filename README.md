@@ -37,7 +37,7 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。桌面�
 - [工具](#工具)
 - [界面](#界面)
 - [配置与运维](#配置与运维)
-- [构建](#构建)
+- [常见问题](docs/faq.md)
 - [限制与注意](#限制与注意)
 - [许可证](#许可证)
 
@@ -52,26 +52,17 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。桌面�
 | Node.js | `^22.19.0` 或 `>=24.0.0` |
 | 首次安装 | 一次 UAC，一次当前 Windows 账户的密码输入 |
 
-非 Windows 宿主上插件照常加载，但不注册 `pcwork_*` 工具，右侧面板写明原因，`GET /pcwork/api/state` 回 `supported: false`，动作端点回 `platform_unsupported`。
+### 三步开始
 
-### 四步开始
-
-1. 安装插件。bundle 自带的 `cordis.patch.yml` 会插入插件条目 `pcwork`。
+1. 安装插件。
 
    ```bash
-   # 从本地仓库安装
-   dsh plugin --profile web add /path/to/PCWork
-   # 发布后从 npm 安装
    dsh plugin --profile web add dsh-pcwork
    ```
 
-2. 准备原生程序。发布包已经带 `native/out`；从源码运行时，先按[构建](#构建)生成可执行文件。
-   缺文件时 `pcwork_session { action: "status" }` 的 `setup.state` 为 `binaries_missing`，`setup.checks.binaries.missing` 会列出缺哪几个。
+2. 在 DSH 侧边栏打开 PCWork，按面板提示完成「设置登录密码」「安装并开启」或「更新启动器」。按钮只在对应项缺失时出现，全部就绪时没有这一步。
 
-3. 在右侧 PCWork 面板点「设置登录密码」和「安装并开启」。这两步必须用户本人在场。
-   「安装并开启」会把启动器装到 `%ProgramData%\PCWork\bin`，把 `TermService` 设为自动启动，并写 `fDenyTSConnections=0` 打开本机远程桌面服务。Windows 防火墙默认仍拦外部 3389。
-
-4. 检查并打开。
+3. 检查并打开。
 
    ```text
    pcwork_session { action: "status" }   # setup.state 为 ready 才算全绿
@@ -80,17 +71,9 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。桌面�
 
    `setup.state` 不是 `ready` 时，看 `setup.message` 与 `setup.checks` 里是哪一项不满足。
 
-安装与凭据只在首次启用时做一次。面板背后是 `POST /pcwork/api/install` 与 `POST /pcwork/api/credential`。手工安装等价于把 `native/out/pcwork-launch.exe` 复制到 `%TEMP%` 再运行 `--install`，不能从仓库根直接运行。
-
 ### 凭据
 
-子会话登录需要一次当前 Windows 账户的密码。密码只以 DPAPI 密文保存在 `%USERPROFILE%\.dsh\pcwork\credential.dpapi`，推荐用面板的「设置登录密码」。命令行等价：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File native\credential\store-credential.ps1
-```
-
-不想用 DPAPI 时，把 `passwordMode` 设为 `env`，插件从 `passwordEnvVar` 指向的环境变量读取密码，并通过 stdin 交给会话服务，明文不会出现在进程命令行里。
+子会话登录需要一次当前 Windows 账户的密码。密码只以 DPAPI 密文保存在 `%USERPROFILE%\.dsh\pcwork\credential.dpapi`，推荐在 PCWork 面板点「设置登录密码」。其他凭据模式见 [配置与运维](docs/configuration.md#目录与凭据)。
 
 ## 快速开始
 
@@ -113,7 +96,7 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。
 | `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
 | `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
 | `pcwork_wait` | 把主桌面交还给用户，等待「继续」或「收工」。 |
-| `pcwork_exec` | 在独立桌面执行命令行，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与 `truncated`。 |
+| `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_browser` | 打开、关闭、查看或交接浏览器。默认在独立桌面，`desktop: "main"` 在宿主会话里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写。 |
@@ -130,7 +113,7 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。
 PCWork 在 Web GUI 右侧提供侧栏面板、画中画、接手页和状态牌。
 
 - 侧栏面板：预览、状态与开关，预览走 `<previewRoute>/stream.ws`。
-- 画中画：独立桌面和无头浏览器的只读浮窗。
+- 画中画：独立桌面和无头浏览器的只读画面。
 - 接手页：网页登录、验证码或整块桌面交给用户操作。
 - 状态牌：独立桌面右上角显示归属、时长、空闲倒计时与等待队列。
 
@@ -138,13 +121,10 @@ PCWork 在 Web GUI 右侧提供侧栏面板、画中画、接手页和状态牌�
 
 ## 配置与运维
 
-- 设置菜单（默认快捷键 `Ctrl+Alt+,`）可改画面编码、帧率、画面尺寸与桌面尺寸。
+- 设置菜单（默认快捷键 `Ctrl+Alt+,`）可改画面编码、帧率、画面尺寸、桌面尺寸与画中画出现时机。
 - 配置项、HTTP API、生命周期、埋点与画质见 [配置与运维](docs/configuration.md)。
-- 测试、启动器服务与建会话排障见 [运维与限制](docs/operations.md)。
-
-## 构建
-
-仓库不含编译产物。首次克隆后按 [构建](docs/operations.md#构建) 生成 `native/out`；发布包不走这一步。
+- 常见问题见 [常见问题](docs/faq.md)。
+- 测试、启动器服务、建会话排障与从源码构建见 [运维与限制](docs/operations.md)。
 
 ## 限制与注意
 

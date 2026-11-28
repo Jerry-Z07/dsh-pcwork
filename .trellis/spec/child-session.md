@@ -58,6 +58,13 @@
    `Local\pcwork-helper-<pipeName>` 命名互斥占位，第二个实例写 `DUP-EXIT` 后以 5 退出，
    避免再挂一块收不到宿主推送、永远停在「正在连接宿主…」的状态牌。
 
+9. **后台命令的生命周期绑在桌面上。**
+   `exec-detach` 只负责在子会话里起进程并立即回 `pid`，输出由 helper 写到
+   `stateDir/exec/<id>/{out.log,err.log,status.json}`；进程结束由 waiter 线程写 `status.json`。
+   活跃命令期间空闲检查不得自动注销桌面；`closeSession` 必须先 `exec-kill` 收尾再断 helper 管道，
+   否则进程会留在已经注销的会话里。宿主没有 `jobs` 服务时 `run_in_background` 退回前台执行，
+   不能假装任务已经在后台。
+
 ## 症状 → 判读
 
 | 观察 | 含义 |

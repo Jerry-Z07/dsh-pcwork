@@ -53,6 +53,7 @@ test('服务停着时能从 --status 文本里读出状态与退出码', () => {
   const status = parseStatus(STOPPED_STATUS)
   assert.equal(status.usable, false)
   assert.equal(status.installed, true)
+  assert.equal(status.version, '1.1.0')
   assert.equal(status.serviceState, 'STATE : 1 STOPPED')
   assert.equal(status.exitCode, 1067)
 })

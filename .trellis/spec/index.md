@@ -8,7 +8,7 @@ durable contracts：短、可执行；放「下次必须遵守的边界」。
 | [first-run.md](./first-run.md) | 首次启用的四项前置检查、安装与凭据只走面板、启动器从包内复制到 `%TEMP%` 提权、2055 的含义 | 改 `readiness` / `setup` / `setup-install` / `/install` `/credential` 端点，或排查装完打不开独立桌面时 |
 | [main-desktop-grants.md](./main-desktop-grants.md) | 子代理动主桌面的临时令牌：签发点、绑定项、守卫位置、退款与不覆盖的路径 | 新增接主桌面的工具、改 `guardMain` 或令牌绑定时 |
 | [browser-handoff.md](./browser-handoff.md) | 接手的通用契约：控制面选择、票据与鉴权、观看页协议、resume 语义、两套适配器（浏览器 / 整块桌面）与归属门 | 改 `pcwork_browser` 的 handoff / resume、`pcwork_handoff`、接手页、帧源与输入汇时 |
-| [plugin-settings.md](./plugin-settings.md) | 设置页的槽位与命名空间、volatile 字段的读写、流与桌面尺寸的应用入口、成对字段提交 | 改设置页、六个出流/桌面字段，或给插件再接一张配置页时 |
+| [plugin-settings.md](./plugin-settings.md) | 设置页的槽位与命名空间、volatile 字段的读写、流与桌面尺寸的应用入口、画中画出现时机的入口、成对字段提交 | 改设置页、七个出流/桌面/画中画字段，或给插件再接一张配置页时 |
 | [terminology.md](./terminology.md) | 界面与文档用词：角色、桌面资源、工具动作、固定文案、状态原因码与必须保留的代码标识 | 改任何用户可见文案、工具描述、README 或错误消息之前 |
 | [content-policy.md](./content-policy.md) | 内容范围：只描述本项目自身的行为、接口与平台约束；不写无关产品名称、功能对比与宣传性描述 | 写文档、注释、提交信息，或新增文件名、变量名、环境变量之前 |
 | [tool-envelope.md](./tool-envelope.md) | 工具回包的硬规则：不带 `undefined` 键、render 先说失败原因、失败信封也过 schema、被闸门拦下不写埋点 | 新增或修改任何 `pcwork_*` 工具的 output / render / 埋点之前 |

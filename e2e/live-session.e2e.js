@@ -6,7 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -43,16 +43,31 @@ async function waitFor(predicate, timeoutMs, label) {
   throw new Error(`等待超时：${label}`)
 }
 
+// 真机测试不启动完整 dsh-jobs，只用最小注册表验证 detach、结算与取消这条链路
+function createJobsStub() {
+  const list = []
+  return {
+    list,
+    start(spec) {
+      const id = `e2e-job-${list.length + 1}`
+      const hooks = spec.run({ id, append() {}, updateProgress() {} })
+      list.push({ id, spec, hooks })
+      return id
+    },
+  }
+}
+
 test('PCWork 真机端到端（含宿主 output.schema 校验）', { skip }, async (t) => {
   delete process.env.PCWORK_NO_STAGE
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-e2e-'))
+  const jobsStub = createJobsStub()
   const config = makeConfig({
     nativeDir,
     stateDir,
     passwordBlobPath,
     userName: process.env.USERNAME ?? 'e2e',
   })
-  const { tools, dispose } = collectTools(config)
+  const { tools, dispose } = collectTools(config, { jobs: jobsStub })
   // apply() 里的 sessions.init() 是 fire-and-forget：等它清完上次残留的 Run/登录任务再动手
   await delay(1500)
 
@@ -99,6 +114,37 @@ test('PCWork 真机端到端（含宿主 output.schema 校验）', { skip }, asy
   assert.equal(ps.exitCode, 0)
   assert.match(ps.stdout, /ps-ok/)
 
+  // 后台任务：detach 立即回 jobId，命令结束后 job 结算，日志文件可读
+  const bg = await call('pcwork_exec', { command: 'ping -n 6 127.0.0.1', run_in_background: true })
+  assert.equal(bg.kind, 'background')
+  assert.ok(bg.jobId)
+  const bgJob = jobsStub.list.find((item) => item.id === bg.jobId)
+  assert.ok(bgJob, `找不到后台 job ${bg.jobId}`)
+  assert.equal((await bgJob.hooks.done).status, 'completed')
+  assert.match(await readFile(bg.stdoutLogPath, 'utf8'), /127\.0\.0\.1/)
+
+  // 超时转后台：进程不杀，回 kind=promoted；取消后 job 结算为 killed
+  const promoted = await call('pcwork_exec', { command: 'ping -n 10 127.0.0.1', timeoutMs: 1000 })
+  assert.equal(promoted.kind, 'promoted')
+  assert.ok(promoted.jobId)
+  const promotedJob = jobsStub.list.find((item) => item.id === promoted.jobId)
+  assert.ok(promotedJob, `找不到转入后台的 job ${promoted.jobId}`)
+  promotedJob.hooks.cancel('e2e 结束')
+  assert.equal((await promotedJob.hooks.done).status, 'killed')
+
+  // 截断：超过 execMaxBytes 的尾部落到 spill 文件，回包带路径
+  const spilled = await call('pcwork_exec', {
+    command: 'for /L %i in (1,1,4000) do @echo 0123456789012345678901234567890123456789',
+  })
+  assert.equal(spilled.stdoutTruncated, true)
+  assert.ok(spilled.stdoutSpillPath)
+  assert.ok((await readFile(spilled.stdoutSpillPath)).length > 0)
+
+  // 关桌面时仍在跑的后台命令必须被结束
+  const long = await call('pcwork_exec', { command: 'ping -n 120 127.0.0.1', run_in_background: true })
+  const longJob = jobsStub.list.find((item) => item.id === long.jobId)
+  assert.ok(longJob, `找不到长任务 job ${long.jobId}`)
+
   const probe = await call('pcwork_ui', { action: 'probe' })
   assert.ok(Array.isArray(probe.windows))
 
@@ -126,6 +172,7 @@ test('PCWork 真机端到端（含宿主 output.schema 校验）', { skip }, asy
   const closed = await call('pcwork_session', { action: 'close' })
   opened = false
   assert.equal(closed.open, false)
+  assert.equal((await longJob.hooks.done).status, 'killed')
 
   await waitFor(async () => {
     const status = await ctl.status()

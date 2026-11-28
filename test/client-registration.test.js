@@ -394,7 +394,7 @@ test('Web 页面：没有 streamBaseUrl 时退回 location.origin', () => {
   )
 })
 
-test('设置页：四组预设值，改桌面尺寸一次写宽高两个字段', () => {
+test('设置页：五组预设值，改桌面尺寸一次写宽高两个字段', () => {
   const client = loadClient()
   const shell = fakeShell()
   const { ctx } = fakeContext({
@@ -416,6 +416,7 @@ test('设置页：四组预设值，改桌面尺寸一次写宽高两个字段',
     streamHeight: field(),
     desktopWidth: field(),
     desktopHeight: field(),
+    pipMode: { text: 'auto', overridden: false, invalid: false },
   }
   const edits = []
   const props = {
@@ -439,6 +440,7 @@ test('设置页：四组预设值，改桌面尺寸一次写宽高两个字段',
     'pcwork-settings-fps',
     'pcwork-settings-output',
     'pcwork-settings-desktop',
+    'pcwork-settings-pip',
   ])
 
   // 选项组是组件，渲染器才会把它展开；这里直接调一次拿到它的 DOM 描述
@@ -449,4 +451,20 @@ test('设置页：四组预设值，改桌面尺寸一次写宽高两个字段',
   assert.equal(control(children[3]).props.value, '0x0')
   control(children[3]).props.onChange('1920x1080')
   assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080']])
+
+  assert.equal(control(children[4]).props.value, 'auto')
+  control(children[4]).props.onChange('manual')
+  assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080'], ['pipMode', 'manual']])
+})
+
+test('画中画目标：手动模式只在用户点过显示之后出现', () => {
+  const { pipVisibleTargets } = loadClient().__testing
+  const desktop = { id: 'desktop', since: '2026-01-01T00:00:00.000Z' }
+  const browser = { id: 'browser:main', since: '2026-01-01T00:00:01.000Z' }
+  const closed = new Set(['desktop@2026-01-01T00:00:00.000Z'])
+
+  // vm 里返回的数组原型不同，先摊平成本域的数组再比
+  assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'manual', false, closed)), [], '手动模式下没人点过就不出现')
+  assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'manual', true, closed)), [browser], '点过显示也要跳过已经关掉的')
+  assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'auto', false, closed)), [browser], '自动模式按关掉的记录过滤')
 })

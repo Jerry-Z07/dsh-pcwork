@@ -28,3 +28,7 @@
 4. **被闸门拦下的调用不写埋点。**
    守卫在 `timed()` 之前 `return`，`metrics.jsonl` 里就没有这条记录。排查时不能按「埋点里没有」
    判定「没调用过」；要判真假，看回包原文或 `lease/desktop.json` 里的租约动作数。
+
+5. **回包字段只增不改。**
+   老字段的语义与必填性保持不变，新信息用新字段表达。`pcwork_exec` 拆出
+   `stdoutTruncated` / `stderrTruncated` 时，`truncated` 仍保留为两者之或，老调用方不用改。
