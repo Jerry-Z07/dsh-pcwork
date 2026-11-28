@@ -146,11 +146,17 @@ internal static class HelperStub
     private static readonly object _execJobsLock = new object();
     private static readonly Dictionary<int, ExecJob> _execJobs = new Dictionary<int, ExecJob>();
 
-    // 牌子的开关、按钮与自注销都写同一份日志，不要各写一份
+    // 牌子的开关、按钮与自注销都写同一份日志，不要各写一份。
+    // 两个管道槽会同时写：AppendAllText 各自开句柄，抢同一个文件时会整行丢掉
+    private static readonly object _logLock = new object();
+
     internal static void Log(string message)
     {
         string line = DateTime.Now.ToString("HH:mm:ss.fff") + " " + message;
-        try { if (_logPath != null) File.AppendAllText(_logPath, line + Environment.NewLine, Encoding.UTF8); } catch { }
+        lock (_logLock)
+        {
+            try { if (_logPath != null) File.AppendAllText(_logPath, line + Environment.NewLine, Encoding.UTF8); } catch { }
+        }
         try { Console.WriteLine(line); } catch { }
     }
 
@@ -223,6 +229,8 @@ internal static class HelperStub
 
     /// <summary>进行中的客户端连接数：有连接时常驻，宁可留着也不按空闲踢掉。</summary>
     private static int _activeClients;
+    /// <summary>还在跑的延迟命令数：连接断了也不能按空闲把 helper 收掉，那会连带杀掉子进程。</summary>
+    private static int _deferred;
     private static volatile bool _stop;
     private static long _lastActivityTicks = DateTime.UtcNow.Ticks;
     private static int _served;
@@ -236,7 +244,8 @@ internal static class HelperStub
         Thread[] slots = new Thread[Math.Max(1, instances)];
         for (int i = 0; i < slots.Length; i++)
         {
-            Thread slot = new Thread(delegate () { PipeSlot(pipeName); });
+            int index = i;
+            Thread slot = new Thread(delegate () { PipeSlot(pipeName, index); });
             slot.IsBackground = true;
             slot.Name = "pipe-slot-" + i;
             slot.Start();
@@ -246,7 +255,7 @@ internal static class HelperStub
         while (!_stop)
         {
             Thread.Sleep(500);
-            if (Volatile.Read(ref _activeClients) > 0) continue;
+            if (Volatile.Read(ref _activeClients) > 0 || Volatile.Read(ref _deferred) > 0) continue;
             DateTime last = new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc);
             if ((DateTime.UtcNow - last).TotalSeconds < idleSeconds) continue;
             _stop = true;
@@ -256,7 +265,7 @@ internal static class HelperStub
     }
 
     /// <summary>一个管道实例的生命周期：建 server → 等连接 → 逐行服务 → 关掉，再重建。</summary>
-    private static void PipeSlot(string pipeName)
+    private static void PipeSlot(string pipeName, int index)
     {
         while (!_stop)
         {
@@ -265,22 +274,51 @@ internal static class HelperStub
             {
                 server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 4,
                     PipeTransmissionMode.Byte, PipeOptions.None);
-                Log("pipe server waiting: " + pipeName);
+                Log("pipe server waiting: " + pipeName + " slot=" + index);
                 server.WaitForConnection();
                 Interlocked.Increment(ref _activeClients);
-                Log("pipe client connected");
+                Log("pipe client connected slot=" + index + " active=" + Volatile.Read(ref _activeClients));
                 using (StreamReader reader = new StreamReader(server, new UTF8Encoding(false)))
                 using (StreamWriter writer = new StreamWriter(server, new UTF8Encoding(false)))
                 {
                     writer.AutoFlush = true;
+                    // 延迟命令的应答由工作线程写，和槽线程的应答共用同一个 writer
+                    object writeLock = new object();
+                    Action<string> send = delegate (string reply)
+                    {
+                        lock (writeLock)
+                        {
+                            try { if (server.IsConnected) writer.WriteLine(reply); } catch { }
+                        }
+                    };
                     while (true)
                     {
                         string line = reader.ReadLine();
-                        if (line == null) { Log("pipe closed by client"); break; }
+                        if (line == null) { Log("pipe closed by client slot=" + index); break; }
                         if (line.Length == 0) continue;
+                        // exec 可能跑几十秒：占着槽线程会让同一条管道上的 hud、截取画面一起排队
+                        if (Field(line, "cmd") == "exec")
+                        {
+                            string captured = line;
+                            Thread work = new Thread(delegate ()
+                            {
+                                Interlocked.Increment(ref _deferred);
+                                try
+                                {
+                                    string deferred = Handle(captured);
+                                    if (deferred != null) send(deferred);
+                                    Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+                                }
+                                finally { Interlocked.Decrement(ref _deferred); }
+                            });
+                            work.IsBackground = true;
+                            work.Name = "exec-slot-" + index;
+                            work.Start();
+                            continue;
+                        }
                         string reply = Handle(line);
                         if (reply == null) break;
-                        writer.WriteLine(reply);
+                        send(reply);
                         Interlocked.Increment(ref _served);
                         Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
                     }
@@ -370,7 +408,8 @@ internal static class HelperStub
                     (Field(line, "autoClose") ?? "true") == "true",
                     ParseClamped(Field(line, "closeInMs"), 0, 0, int.MaxValue),
                     ParseClamped(Field(line, "waiting"), 0, 0, 99),
-                    (Field(line, "closing") ?? "false") == "true");
+                    (Field(line, "closing") ?? "false") == "true",
+                    (Field(line, "busy") ?? "false") == "true");
                 return Reply(id, true, "\"mode\":\"" + SessionBadge.ModeName() + "\""
                     + ",\"visible\":" + (SessionBadge.Visible() ? "true" : "false")
                     + ",\"closeRequested\":" + (SessionBadge.CloseRequested() ? "true" : "false"));

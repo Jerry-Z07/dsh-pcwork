@@ -85,6 +85,7 @@ internal static class SessionBadge
     private static bool _autoClose = true;
     private static int _closeInMs;
     private static int _waiting;
+    private static bool _busy;
     private static long _lastPushTicks;
     private static long _startedTicks;
     private static long _confirmUntilTicks;
@@ -517,11 +518,12 @@ internal static class SessionBadge
         }
         if (silent)
         {
-            title += " · PCWork 已断开";
+            // 推不上去时宿主可能只是在跑长命令：说「正在执行」比说「已断开」准
+            title += _busy ? " · 正在执行" : " · PCWork 已断开";
             note = _owner.Length > 0
                 ? _owner + " · 已开 " + Duration(_ageMs + (now - _lastPushTicks) / TimeSpan.TicksPerMillisecond)
-                : "PCWork 连接已断开";
-            hint = "可以点「关闭」关闭这块独立桌面";
+                : _busy ? "宿主正在执行命令" : "PCWork 连接已断开";
+            hint = _busy ? "执行结束后会刷新" : "可以点「关闭」关闭这块独立桌面";
             return;
         }
 
@@ -796,7 +798,7 @@ internal static class SessionBadge
     }
 
     /// <summary>宿主推来的状态：每 3 秒一次，牌面自己按秒走表。</summary>
-    internal static void Update(string owner, int ageMs, int idleMs, bool autoClose, int closeInMs, int waiting, bool closing)
+    internal static void Update(string owner, int ageMs, int idleMs, bool autoClose, int closeInMs, int waiting, bool closing, bool busy)
     {
         long now = DateTime.UtcNow.Ticks;
         bool relayout = false;
@@ -808,6 +810,7 @@ internal static class SessionBadge
             _autoClose = autoClose;
             _closeInMs = closeInMs < 0 ? 0 : closeInMs;
             _waiting = waiting < 0 ? 0 : waiting;
+            _busy = busy;
             _lastPushTicks = now;
             if (closing)
             {
