@@ -69,9 +69,9 @@
 | `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
 | `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找，找不到时 `open` 仍成功、预览流报 `ffmpeg_missing` |
-| `streamCodec` | `auto` | 出流编码：`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；也可固定 `h264` / `hevc` / `av1` |
-| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，`0×0` 表示按采集尺寸；都大于 0 时编码前插 `-vf scale` |
-| `streamFps` / `streamBitrate` | `30` / `8000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
+| `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；也可固定 `hevc` / `av1` |
+| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前插 `-vf scale` |
+| `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
 | `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数 |
 | `streamWaitMs` | `4000` | 每个编码器等首帧的最长时间，超时就换下一个、进程一并收掉 |
 

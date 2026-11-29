@@ -46,6 +46,23 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
     setup: async () => ({ state: 'ready', available: true, next: ['open'], message: '可以开' }),
     install: async () => ({ changed: false, setup: { state: 'ready' } }),
     credential: async () => ({ ok: true, setup: { state: 'ready' } }),
+    controlState: () => ({ ok: true, active: false, control: { holder: 'agent', epoch: 0, lastInputAt: 0 } }),
+    openHandoffWindow: async () => {
+      calls.push({ window: 'open' })
+      return { ok: true, reused: false, state: 'awaiting_user', viewer: { url: 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' } }
+    },
+    beginControl: async (body) => {
+      calls.push({ control: 'begin', body })
+      return { ok: true, active: true }
+    },
+    releaseControl: async () => {
+      calls.push({ control: 'release' })
+      return { ok: true, active: true }
+    },
+    endControl: async () => {
+      calls.push({ control: 'end' })
+      return { ok: true, active: false }
+    },
     setStream: async (patch) => {
       calls.push(patch)
       return { open: true, stream: { alive: true, settings: patch } }
@@ -149,6 +166,53 @@ test('GET /state 不把轮询算作活动', async () => {
     await close()
   }
 })
+test('GET /control 与 POST /control 接到会话层', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const state = await fetch(`${base}/pcwork/api/control`)
+    assert.equal(state.status, 200)
+    assert.deepEqual(await state.json(), {
+      ok: true,
+      active: false,
+      control: { holder: 'agent', epoch: 0, lastInputAt: 0 },
+    })
+    for (const action of ['begin', 'release', 'end']) {
+      const response = await fetch(`${base}/pcwork/api/control`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      assert.equal(response.status, 200, action)
+    }
+    assert.deepEqual(calls, [
+      { control: 'begin', body: { action: 'begin' } },
+      { control: 'release' },
+      { control: 'end' },
+    ])
+  } finally {
+    await close()
+  }
+})
+
+test('POST /window 返回接管窗口地址并复用已有窗口', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/window`, { method: 'POST' })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      ok: true,
+      reused: false,
+      url: 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t',
+      state: 'awaiting_user',
+    })
+    assert.deepEqual(calls, [{ window: 'open' }])
+  } finally {
+    await close()
+  }
+})
+
 test('GET /watch 返回可看目标，不触碰空闲计时', async () => {
   const calls = []
   const statusCalls = []

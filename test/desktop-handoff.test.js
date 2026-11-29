@@ -338,6 +338,7 @@ function fakeDesktopViewer(t, { settled = Promise.resolve({ reason: 'done' }) } 
   return {
     desktop: 'virtual',
     target: { desktop: 'virtual', kind: 'desktop' },
+    control: { holder: 'user', epoch: 1, lastInputAt: 0 },
     ticket: 'ticket-desktop',
     state: 'active',
     settled,
@@ -347,6 +348,52 @@ function fakeDesktopViewer(t, { settled = Promise.resolve({ reason: 'done' }) } 
     end: async () => {},
   }
 }
+
+function fakeCaptureViewer() {
+  return {
+    desktop: 'virtual',
+    target: { desktop: 'virtual', kind: 'desktop', mode: 'capture' },
+    control: { holder: 'user', epoch: 1, lastInputAt: 0 },
+    ticket: 'ticket-capture',
+    state: 'active',
+    inputOnly: true,
+    settled: Promise.resolve({ reason: 'done' }),
+    expiresAt: Date.now() + 600_000,
+    viewerUrl: (origin, route) => `${origin}${route}/viewer/?ticket=ticket-capture`,
+    authenticate: () => true,
+    beginControl() { return this.control },
+    releaseControl() { return { holder: 'agent', epoch: 2, lastInputAt: 0 } },
+    end: async () => {},
+  }
+}
+
+test('面板捕获：controlState 给出票据，用户持有期间 exec 不执行', async (t) => {
+  const sessions = await makeSessions(t)
+  assert.equal(sessions.controlState().active, false)
+  sessions.registerViewer(fakeCaptureViewer())
+  const state = sessions.controlState()
+  assert.equal(state.active, true)
+  assert.equal(state.viewer.ticket, 'ticket-capture')
+  assert.equal(state.control.holder, 'user')
+  const result = await sessions.exec({ command: 'echo hi' })
+  assert.equal(result.kind, 'terminal')
+  assert.equal(result.exitCode, 1)
+  assert.match(result.note, /用户操作/)
+})
+
+test('面板捕获不参与整块接手的 resume / cancel，整块接手也避让', async (t) => {
+  const sessions = await makeSessions(t)
+  sessions.registerViewer(fakeCaptureViewer())
+  const resumed = await sessions.resumeHandoff({ desktop: 'virtual' })
+  assert.equal(resumed.reason, 'handoff_not_ready')
+  const cancelled = await sessions.cancelHandoffDesktop({ desktop: 'virtual' })
+  assert.equal(cancelled.state, 'idle')
+  assert.equal(sessions.controlState().active, true)
+  const handoff = await sessions.handoffDesktop({ desktop: 'virtual' })
+  assert.equal(handoff.ok, false)
+  assert.equal(handoff.reason, 'handoff_busy')
+  assert.match(handoff.detail, /面板/)
+})
 
 test('主桌面不走桌面接手：回 handoff_unsupported 并指向 pcwork_wait', async (t) => {
   const sessions = await makeSessions(t)

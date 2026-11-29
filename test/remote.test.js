@@ -38,10 +38,12 @@ function fakeSink() {
   const calls = []
   return {
     calls,
+    released: 0,
     pointer(value) { calls.push(['pointer', value]) },
     wheel(value) { calls.push(['wheel', value]) },
     key(value) { calls.push(['key', value]) },
     text(value) { calls.push(['text', value]) },
+    release() { this.released += 1 },
   }
 }
 
@@ -77,13 +79,15 @@ function fakeViewer() {
 }
 
 function makeSession(overrides = {}) {
-  const source = overrides.source ?? fakeSource()
+  const source = overrides.inputOnly === true ? undefined : (overrides.source ?? fakeSource())
   const sink = overrides.sink ?? fakeSink()
   const session = new RemoteSession({
     desktop: overrides.desktop ?? 'virtual',
     target: overrides.target ?? 'page-1',
     source,
     sink,
+    inputOnly: overrides.inputOnly === true,
+    initialMeta: overrides.initialMeta,
     probe: overrides.probe ?? (async () => ({ url: 'https://example.test', passwordInputs: 0 })),
     ticketTtlMs: overrides.ticketTtlMs ?? 60_000,
     reconnectGraceMs: overrides.reconnectGraceMs ?? 10_000,
@@ -233,6 +237,21 @@ test('归一化坐标钳到边界，pointer / wheel / key / text 都落到 sink'
   assert.deepEqual(session.inputCount, { pointer: 2, wheel: 1, key: 1, text: 1, dropped: 0 })
 })
 
+test('DOM 数字 button 映射为 left / middle / right', (t) => {
+  const { session, source, sink } = makeSession()
+  t.after(() => session.dispose())
+  const viewer = fakeViewer()
+  session.attachViewer(viewer)
+  source.meta(100, 50)
+  viewer.deliver({ type: 'ready' })
+  viewer.deliver({ type: 'pointer', action: 'down', u: 0.5, v: 0.5, button: 2, buttons: 2 })
+  viewer.deliver({ type: 'pointer', action: 'up', u: 0.5, v: 0.5, button: 2, buttons: 0 })
+  viewer.deliver({ type: 'pointer', action: 'down', u: 0.5, v: 0.5, button: 1, buttons: 4 })
+  assert.equal(sink.calls[0][1].button, 'right')
+  assert.equal(sink.calls[1][1].button, 'right')
+  assert.equal(sink.calls[2][1].button, 'middle')
+})
+
 test('meta 之前输入一律丢弃，不猜尺寸', (t) => {
   const { session, sink } = makeSession()
   t.after(() => session.dispose())
@@ -302,4 +321,37 @@ test('结束后的会话拒绝新观看者', async (t) => {
   t.after(() => session.dispose())
   await session.end('cancelled')
   assert.throws(() => session.attachViewer(fakeViewer()), (error) => error.status === 410)
+})
+
+test('inputOnly：不建帧源，hello 声明输入通道，用户输入与释放切换控制权', async (t) => {
+  const { session, sink } = makeSession({
+    inputOnly: true,
+    initialMeta: { width: 1280, height: 800 },
+  })
+  t.after(() => session.dispose())
+  assert.equal(session.inputOnly, true)
+  const viewer = fakeViewer()
+  session.attachViewer(viewer)
+  const hello = viewer.messages()[0]
+  assert.equal(hello.type, 'hello')
+  assert.equal(hello.codec, 'none')
+  assert.equal(hello.capabilities.inputOnly, true)
+  assert.equal(hello.control.holder, 'user')
+  viewer.deliver({ type: 'ready' })
+  viewer.deliver({
+    type: 'pointer', action: 'down', u: 0.25, v: 0.5, button: 'left', buttons: 1,
+  })
+  assert.deepEqual(sink.calls[0], ['pointer', {
+    action: 'down', x: 320, y: 400, button: 'left', buttons: 1, clickCount: 1, modifiers: 0,
+  }])
+
+  const released = session.releaseControl()
+  assert.equal(released.holder, 'agent')
+  assert.equal(released.epoch, 2)
+  assert.equal(sink.released, 1)
+  const recaptured = session.beginControl()
+  assert.equal(recaptured.holder, 'user')
+  assert.equal(recaptured.epoch, 3)
+  assert.equal(viewer.messages().at(-1).type, 'control')
+  assert.equal(viewer.messages().at(-1).holder, 'user')
 })

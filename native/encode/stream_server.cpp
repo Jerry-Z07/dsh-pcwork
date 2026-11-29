@@ -105,7 +105,9 @@ public:
 
         SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
         HANDLE childStdinRead = nullptr, childStdoutWrite = nullptr;
-        if (!CreatePipe(&childStdinRead, &hWrite_, &sa, 1 << 20)) return false;
+        // 一帧 2560×1440 BGRA 约 14MB，管道缓冲小于一帧时 WriteFile 会被 ffmpeg 的读取节奏拖住，
+        // 直接表现为鼠标移动后画面迟迟不更新；给足一帧的缓冲，让采集线程先返回。
+        if (!CreatePipe(&childStdinRead, &hWrite_, &sa, 16 << 20)) return false;
         if (!CreatePipe(&childStdoutRead_, &childStdoutWrite, &sa, 1 << 20)) return false;
         SetHandleInformation(hWrite_, HANDLE_FLAG_INHERIT, 0);
         SetHandleInformation(childStdoutRead_, HANDLE_FLAG_INHERIT, 0);
@@ -420,6 +422,7 @@ int main(int argc, char **argv)
     {
         pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(winrtDevice, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, item.Size());
         session = pool.CreateCaptureSession(item);
+        // 光标由接手页在本地绘制；不把它合成进视频，避免视频延迟在画面上留下重影。
         try { session.IsCursorCaptureEnabled(false); } catch (...) {}
         // 关黄框要先征得同意：没问过用户，IsBorderRequired(false) 会「成功」但被忽略
         try

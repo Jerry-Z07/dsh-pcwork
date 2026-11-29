@@ -41,6 +41,7 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `blocked` | 看 `detail`，换通道或重试 |
 | `needs_confirmation` | 让用户确认后按提示重试，附 `risk.category` |
 | `desktop_unsupported` | 该桌面不支持这个动作 |
+| `awaiting_user` | 用户正在画面里操作，等用户脱离或交还后再执行 |
 | `preempted` | 用户接手了桌面，重新观测 |
 | `user_timeout` | 用户没有回来，继续等待或取消 |
 | `token_rejected` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、过期或次数用尽，重新签发 |

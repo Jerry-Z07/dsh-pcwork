@@ -195,6 +195,31 @@ test('PreviewStream 的订阅者先收 config 与最近关键帧，之后按增�
   }
 })
 
+test('参数集变化后不把旧分辨率关键帧补发给新订阅者', async () => {
+  const fake = await openFakeStream()
+  const first = []
+  fake.stream.subscribe({ sendBinary: (buffer) => first.push(buffer[0]) })
+  try {
+    await tick(40)
+    assert.deepEqual(first, [0x01])
+    // 改 SPS 的 level 字节，模拟编码器切分辨率或档位后发来的新参数集
+    const alt = Buffer.from(AU_KEY)
+    alt[7] = 0x29
+    fake.write(0x01, alt)
+    await tick(40)
+    const later = []
+    fake.stream.subscribe({ sendBinary: (buffer) => later.push(buffer[0]) })
+    await tick(40)
+    // 旧关键帧属于上一套参数集，不能再补发
+    assert.deepEqual(later, [])
+    fake.write(0x01, AU_KEY)
+    await tick(40)
+    assert.deepEqual(later, [0x01])
+  } finally {
+    await fake.close()
+  }
+})
+
 test('缓存的关键帧已经落后时，订阅者补到静帧但不放行增量，等下一个关键帧', async () => {
   const fake = await openFakeStream()
   const kinds = []
