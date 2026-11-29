@@ -3,6 +3,7 @@
 // 鉴权与 WebSocket 桥接交给宿主侧插件（Node）。
 // 帧格式：每个访问单元 = [1 字节 flags][4 字节 BE 长度][Annex-B 数据]，flags bit0 = 关键帧。
 // 用法：pcwork-stream --ffmpeg <path> --encoder h264_nvenc --bitrate 8000000 --fps 30 --port 17800 [--log <path>]
+//      pcwork-stream --probe 打印适配器与编码后端能力，不进入抓帧，也不需要 --ffmpeg。
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winsock2.h>
@@ -316,7 +317,7 @@ static std::atomic<long long> g_gpuEncUs{ 0 }, g_gpuConvertUs{ 0 }, g_gpuInputUs
 static std::atomic<long long> g_gpuCopyUs{ 0 }, g_gpuQueueUs{ 0 };
 static std::atomic<long long> g_gpuFrames{ 0 }, g_gpuDrops{ 0 };
 
-static void BroadcastH264(const BYTE *data, size_t size, double encMs);
+static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint);
 
 static winrt::com_ptr<IMFMediaType> MakeVideoType(const GUID &subtype, UINT32 width, UINT32 height, UINT32 fps, UINT32 bitrate)
 {
@@ -332,16 +333,32 @@ static winrt::com_ptr<IMFMediaType> MakeVideoType(const GUID &subtype, UINT32 wi
     return type;
 }
 
+// NVENC 三个 codec 共用同一套会话与预设，只有 GUID 和码流配置字段不同。
+static const GUID &NvEncCodecGuid(Codec codec)
+{
+    if (codec == Codec::Hevc) return NV_ENC_CODEC_HEVC_GUID;
+    if (codec == Codec::Av1) return NV_ENC_CODEC_AV1_GUID;
+    return NV_ENC_CODEC_H264_GUID;
+}
+
+static const char *CodecTag(Codec codec)
+{
+    if (codec == Codec::Hevc) return "hevc";
+    if (codec == Codec::Av1) return "av1";
+    return "h264";
+}
+
 // NVENC 直连编码：NVENC 自己的 D3D11 输入纹理与 VideoProcessor 输出复用同一张
 // NV12 纹理，省掉 MFT 的 ProcessInput/ProcessOutput 事件往返。只加载
-// nvEncodeAPI64.dll，不依赖 nvEncodeAPI.lib；驱动不支持时由调用方回退 MFT。
-class NvEncH264
+// nvEncodeAPI64.dll，不依赖 nvEncodeAPI.lib；驱动不支持时由调用方回退 MFT 或 ffmpeg。
+class NvEncEncoder
 {
 public:
-    ~NvEncH264() { Stop(); }
+    ~NvEncEncoder() { Stop(); }
 
-    bool Start(ID3D11Device *device, int width, int height, int fps, int bitrate)
+    bool Start(ID3D11Device *device, int width, int height, int fps, int bitrate, Codec codec)
     {
+        codec_ = codec;
         module_ = LoadLibraryW(L"nvEncodeAPI64.dll");
         if (!module_) return Fail("nvEncodeAPI64.dll unavailable");
         auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(GetProcAddress(module_, "NvEncodeAPICreateInstance"));
@@ -360,7 +377,7 @@ public:
         NV_ENC_PRESET_CONFIG preset = {};
         preset.version = NV_ENC_PRESET_CONFIG_VER;
         preset.presetCfg.version = NV_ENC_CONFIG_VER;
-        if (functions_.nvEncGetEncodePresetConfigEx(encoder_, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P4_GUID,
+        if (functions_.nvEncGetEncodePresetConfigEx(encoder_, NvEncCodecGuid(codec_), NV_ENC_PRESET_P4_GUID,
                                                     NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS)
             return Fail("nvEncGetEncodePresetConfigEx failed");
 
@@ -375,12 +392,27 @@ public:
         config.rcParams.vbvInitialDelay = config.rcParams.vbvBufferSize;
         config.rcParams.enableLookahead = 0;
         config.rcParams.lookaheadDepth = 0;
-        config.encodeCodecConfig.h264Config.idrPeriod = (uint32_t)(fps * 2);
-        config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+        // 每个关键帧都重发参数集，新观看端不必等下一次 IDR 之外的东西。
+        if (codec_ == Codec::H264)
+        {
+            config.encodeCodecConfig.h264Config.idrPeriod = (uint32_t)(fps * 2);
+            config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+        }
+        else if (codec_ == Codec::Hevc)
+        {
+            config.encodeCodecConfig.hevcConfig.idrPeriod = (uint32_t)(fps * 2);
+            config.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
+        }
+        else
+        {
+            config.encodeCodecConfig.av1Config.idrPeriod = (uint32_t)(fps * 2);
+            config.encodeCodecConfig.av1Config.repeatSeqHdr = 1;
+            config.encodeCodecConfig.av1Config.chromaFormatIDC = 1;
+        }
 
         NV_ENC_INITIALIZE_PARAMS init = {};
         init.version = NV_ENC_INITIALIZE_PARAMS_VER;
-        init.encodeGUID = NV_ENC_CODEC_H264_GUID;
+        init.encodeGUID = NvEncCodecGuid(codec_);
         init.presetGUID = NV_ENC_PRESET_P4_GUID;
         init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
         init.encodeWidth = (uint32_t)width;
@@ -448,7 +480,8 @@ public:
         return true;
     }
 
-    bool Encode(NV_ENC_REGISTERED_PTR registered, std::vector<BYTE> &packet, long long &mapUs, long long &encodeUs, long long &lockUs)
+    // keyframe 由驱动给出：AV1 的 OBU 流没法像 Annex-B 那样扫 NAL 类型，统一用 pictureType。
+    bool Encode(NV_ENC_REGISTERED_PTR registered, std::vector<BYTE> &packet, bool &keyframe, long long &mapUs, long long &encodeUs, long long &lockUs)
     {
         double t0 = NowMs();
         NV_ENC_MAP_INPUT_RESOURCE map = {};
@@ -482,6 +515,7 @@ public:
             return Fail("nvEncLockBitstream failed");
         }
         double t3 = NowMs();
+        keyframe = lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I;
         packet.assign((const BYTE *)lock.bitstreamBufferPtr, (const BYTE *)lock.bitstreamBufferPtr + lock.bitstreamSizeInBytes);
         functions_.nvEncUnlockBitstream(encoder_, bitstream_);
         functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
@@ -506,6 +540,7 @@ private:
     NV_ENCODE_API_FUNCTION_LIST functions_ = {};
     void *encoder_ = nullptr;
     NV_ENC_OUTPUT_PTR bitstream_ = nullptr;
+    Codec codec_ = Codec::H264;
     std::vector<std::pair<ID3D11Texture2D *, NV_ENC_REGISTERED_PTR>> registered_;
     int width_ = 0;
     int height_ = 0;
@@ -514,14 +549,15 @@ private:
     char lastError_[256] = {};
 };
 
-class GpuH264Encoder
+class GpuEncoder
 {
 public:
-    ~GpuH264Encoder() { Stop(); }
+    ~GpuEncoder() { Stop(); }
 
     bool Start(ID3D11Device *device, ID3D11DeviceContext *context, int captureWidth, int captureHeight,
-               int outWidth, int outHeight, int fps, int bitrate)
+               int outWidth, int outHeight, int fps, int bitrate, Codec codec)
     {
+        codec_ = codec;
         device_ = device;
         context_ = context;
         inWidth_ = captureWidth;
@@ -542,7 +578,7 @@ public:
         if (!CreateSlots()) return false;
 
         // NVENC 直连优先：输入纹理就是 VideoProcessor 的 NV12 输出，省掉 MFT 事件往返。
-        if (nvEnc_.Start(device_, width_, height_, fps_, bitrate))
+        if (nvEnc_.Start(device_, width_, height_, fps_, bitrate, codec_))
         {
             bool registered = true;
             for (int i = 0; i < kSlots; i++)
@@ -556,6 +592,8 @@ public:
             if (registered) useNvEnc_ = true;
             else nvEnc_.Stop();
         }
+        // MFT 只有 H.264 编码器；HEVC/AV1 在 NVENC 失败时交给调用方回退 ffmpeg。
+        if (!useNvEnc_ && codec_ != Codec::H264) return Fail("nvenc unavailable and no MFT for this codec");
         if (!useNvEnc_ && !CreateMft(bitrate)) return false;
 
         if (!useNvEnc_)
@@ -566,7 +604,7 @@ public:
         }
 
         running_ = true;
-        thread_ = std::thread(&GpuH264Encoder::ThreadMain, this);
+        thread_ = std::thread(&GpuEncoder::ThreadMain, this);
         return true;
     }
 
@@ -620,7 +658,8 @@ public:
 private:
     static constexpr int kSlots = 3;
 
-    NvEncH264 nvEnc_;
+    NvEncEncoder nvEnc_;
+    Codec codec_ = Codec::H264;
     bool useNvEnc_ = false;
 
     struct Slot
@@ -889,14 +928,15 @@ private:
             g_gpuConvertUs += (long long)((nvConvertEnd - nvConvertStart) * 1000);
 
             std::vector<BYTE> packet;
+            bool keyframe = false;
             long long mapUs = 0, encodeUs = 0, lockUs = 0;
-            if (!nvEnc_.Encode(slots_[slot].nvencResource, packet, mapUs, encodeUs, lockUs)) return false;
+            if (!nvEnc_.Encode(slots_[slot].nvencResource, packet, keyframe, mapUs, encodeUs, lockUs)) return false;
             g_gpuInputUs += mapUs + encodeUs;
             g_gpuOutputUs += lockUs;
             g_gpuFrames++;
             double nvEncMs = NowMs() - slots_[slot].submittedAt;
             g_gpuEncUs += (long long)(nvEncMs * 1000);
-            if (!packet.empty()) BroadcastH264(packet.data(), packet.size(), nvEncMs);
+            if (!packet.empty()) BroadcastAccessUnit(packet.data(), packet.size(), nvEncMs, codec_, keyframe);
             return true;
         }
 
@@ -1017,7 +1057,7 @@ private:
                 if (SUCCEEDED(contiguous->Lock(&data, &maxLength, &currentLength)) && currentLength > 0)
                 {
                     double encMs = NowMs() - slots_[slot].submittedAt;
-                    BroadcastH264(data, currentLength, encMs);
+                    BroadcastAccessUnit(data, currentLength, encMs, Codec::H264, -1);
                 }
                 if (data) contiguous->Unlock();
             }
@@ -1060,20 +1100,250 @@ private:
     char lastError_[256] = "unknown";
 };
 
-// H.264 MFT 输出 Annex-B；按现有协议切出访问单元后广播。
-static void BroadcastH264(const BYTE *data, size_t size, double encMs)
+// Annex-B 输出按现有协议切出访问单元；AV1 是 OBU 流，NVENC 每次 lock 就是一帧，整包发。
+// keyHint 为 -1 时靠 NAL 类型判断关键帧，0/1 表示编码器已经给出答案。
+static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint)
 {
     std::vector<BYTE> buffer(data, data + size);
-    auto spans = SplitNals(buffer, Codec::H264);
-    if (spans.empty()) return;
-    size_t usable = spans.back().end;
-    if (!IsVcl(Codec::H264, spans.back().type)) usable = spans.back().begin;
-    if (usable == 0) return;
-    bool key = false;
-    for (auto &span : spans) if (IsKeyNal(Codec::H264, span.type)) { key = true; break; }
+    size_t usable = size;
+    bool key = keyHint == 1;
+    if (codec != Codec::Av1)
+    {
+        auto spans = SplitNals(buffer, codec);
+        if (spans.empty()) return;
+        usable = spans.back().end;
+        if (!IsVcl(codec, spans.back().type)) usable = spans.back().begin;
+        if (usable == 0) return;
+        if (keyHint < 0)
+        {
+            key = false;
+            for (auto &span : spans) if (IsKeyNal(codec, span.type)) { key = true; break; }
+        }
+    }
     long long seq = g_outSeq++;
-    if (seq < 5 || (seq % 30) == 0) Log("out seq=%lld enc_ms=%.1f key=%d size=%zu gpu=1", seq, encMs, (int)key, usable);
+    if (seq < 5 || (seq % 30) == 0)
+        Log("out seq=%lld enc_ms=%.1f key=%d size=%zu codec=%s gpu=1", seq, encMs, (int)key, usable, CodecTag(codec));
     Broadcast(buffer.data(), (int)usable, key);
+}
+
+// ---------------------------------------------------------------- 能力探测
+// --probe 只读枚举：DXGI 适配器、NVENC 真正支持的编码器与上限、其它后端运行时是否在位。
+// 不进入抓帧与出流，因此可以单独跑在任何会话里，也允许省略 --ffmpeg。
+static std::string Narrow(const wchar_t *text)
+{
+    int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (size <= 1) return std::string();
+    std::string out((size_t)size - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
+    return out;
+}
+
+static std::string JsonString(const std::string &text)
+{
+    std::string out = "\"";
+    for (char ch : text)
+    {
+        if (ch == '"' || ch == '\\') { out += '\\'; out += ch; }
+        else if ((unsigned char)ch < 0x20) { char buffer[8]; snprintf(buffer, sizeof(buffer), "\\u%04x", (unsigned char)ch); out += buffer; }
+        else out += ch;
+    }
+    out += '"';
+    return out;
+}
+
+// 只在系统目录里找运行时：GetModuleFileName 对 LOAD_LIBRARY_AS_DATAFILE 载入的模块返回失败，
+// 按路径查文件才不会把「在位」误判成「缺失」。
+static std::string ModulePathIfPresent(const wchar_t *name)
+{
+    wchar_t root[MAX_PATH] = {};
+    if (GetSystemDirectoryW(root, MAX_PATH) == 0) return std::string();
+    std::wstring base(root);
+    // GetSystemDirectory 给的是 System32；32 位运行时同名的副本放在 SysWOW64。
+    base.resize(base.find_last_of(L'\\'));
+    const wchar_t *directories[] = { L"System32", L"SysWOW64" };
+    for (const wchar_t *directory : directories)
+    {
+        std::wstring path = base + L"\\" + directory + L"\\" + name;
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return Narrow(path.c_str());
+    }
+    return std::string();
+}
+
+struct ProbeCodec
+{
+    const char *id;
+    const GUID *guid;
+};
+
+static int QueryNvencCaps(void *encoder, const NV_ENCODE_API_FUNCTION_LIST *functions,
+                          const GUID &codec, NV_ENC_CAPS caps)
+{
+    NV_ENC_CAPS_PARAM param = {};
+    param.version = NV_ENC_CAPS_PARAM_VER;
+    param.capsToQuery = caps;
+    int value = 0;
+    if (functions->nvEncGetEncodeCaps(encoder, codec, &param, &value) != NV_ENC_SUCCESS) return -1;
+    return value;
+}
+
+static std::string ProbeNvencCodecs(ID3D11Device *device, std::string &apiVersion, int &apiVersionRaw, std::string &reason)
+{
+    HMODULE module = LoadLibraryW(L"nvEncodeAPI64.dll");
+    if (!module) { reason = "runtime-missing"; return "[]"; }
+    auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(GetProcAddress(module, "NvEncodeAPICreateInstance"));
+    auto maxVersion = reinterpret_cast<NVENCSTATUS(NVENCAPI *)(uint32_t *)>(GetProcAddress(module, "NvEncodeAPIGetMaxSupportedVersion"));
+    if (!create) { reason = "entrypoint-missing"; FreeLibrary(module); return "[]"; }
+    uint32_t supported = 0;
+    // 驱动按 0x0XY 编码返回：高半字节主版本，低半字节次版本。
+    if (maxVersion && maxVersion(&supported) == NV_ENC_SUCCESS)
+    {
+        apiVersion = std::to_string((supported >> 4) & 0xF) + "." + std::to_string(supported & 0xF);
+        apiVersionRaw = (int)supported;
+    }
+    if (device == nullptr) { reason = "no-direct3d-device"; FreeLibrary(module); return "[]"; }
+
+    NV_ENCODE_API_FUNCTION_LIST functions = {};
+    functions.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+    if (create(&functions) != NV_ENC_SUCCESS) { reason = "create-instance-failed"; FreeLibrary(module); return "[]"; }
+
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open = {};
+    open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+    open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+    open.device = device;
+    open.apiVersion = NVENCAPI_VERSION;
+    void *encoder = nullptr;
+    NVENCSTATUS status = functions.nvEncOpenEncodeSessionEx(&open, &encoder);
+    if (status != NV_ENC_SUCCESS) { reason = "open-session-failed"; FreeLibrary(module); return "[]"; }
+
+    uint32_t count = 0;
+    std::string codecs = "[";
+    if (functions.nvEncGetEncodeGUIDCount(encoder, &count) == NV_ENC_SUCCESS && count > 0)
+    {
+        std::vector<GUID> guids(count);
+        uint32_t filled = 0;
+        if (functions.nvEncGetEncodeGUIDs(encoder, guids.data(), count, &filled) == NV_ENC_SUCCESS)
+        {
+            const ProbeCodec known[] = {
+                { "h264", &NV_ENC_CODEC_H264_GUID },
+                { "hevc", &NV_ENC_CODEC_HEVC_GUID },
+                { "av1", &NV_ENC_CODEC_AV1_GUID },
+            };
+            bool first = true;
+            for (uint32_t index = 0; index < filled; ++index)
+            {
+                for (const ProbeCodec &entry : known)
+                {
+                    if (!IsEqualGUID(guids[index], *entry.guid)) continue;
+                    if (!first) codecs += ",";
+                    first = false;
+                    codecs += std::string("{\"id\":") + JsonString(entry.id) +
+                        ",\"maxWidth\":" + std::to_string(QueryNvencCaps(encoder, &functions, guids[index], NV_ENC_CAPS_WIDTH_MAX)) +
+                        ",\"maxHeight\":" + std::to_string(QueryNvencCaps(encoder, &functions, guids[index], NV_ENC_CAPS_HEIGHT_MAX)) +
+                        ",\"tenBit\":" + std::to_string(QueryNvencCaps(encoder, &functions, guids[index], NV_ENC_CAPS_SUPPORT_10BIT_ENCODE)) +
+                        ",\"yuv444\":" + std::to_string(QueryNvencCaps(encoder, &functions, guids[index], NV_ENC_CAPS_SUPPORT_YUV444_ENCODE)) +
+                        ",\"lookahead\":" + std::to_string(QueryNvencCaps(encoder, &functions, guids[index], NV_ENC_CAPS_SUPPORT_LOOKAHEAD)) +
+                        "}";
+                }
+            }
+        }
+    }
+    codecs += "]";
+    functions.nvEncDestroyEncoder(encoder);
+    FreeLibrary(module);
+    return codecs;
+}
+
+static int PrintProbe()
+{
+    std::string adapters = "[";
+    IDXGIFactory1 *factory = nullptr;
+    IDXGIAdapter1 *chosen = nullptr;
+    std::string chosenName;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))))
+    {
+        IDXGIAdapter1 *adapter = nullptr;
+        for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index)
+        {
+            DXGI_ADAPTER_DESC1 desc = {};
+            if (FAILED(adapter->GetDesc1(&desc))) { adapter->Release(); continue; }
+            std::string name = Narrow(desc.Description);
+            if (index > 0) adapters += ",";
+            char luid[32];
+            snprintf(luid, sizeof(luid), "%08lx%08lx", (unsigned long)desc.AdapterLuid.HighPart, (unsigned long)desc.AdapterLuid.LowPart);
+            adapters += std::string("{\"index\":") + std::to_string(index) +
+                ",\"name\":" + JsonString(name) +
+                ",\"vendorId\":" + std::to_string(desc.VendorId) +
+                ",\"luid\":" + JsonString(luid) +
+                ",\"dedicatedVideoMemory\":" + std::to_string((unsigned long long)desc.DedicatedVideoMemory) +
+                ",\"software\":" + ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? "true" : "false") +
+                "}";
+            // NVENC 只挂在 NVIDIA 适配器上，探测用它建设备；没有就退第一个非软件适配器。
+            bool nvidia = desc.VendorId == 0x10DE && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0;
+            if (chosen == nullptr || nvidia)
+            {
+                if (chosen != nullptr) chosen->Release();
+                chosen = adapter;
+                chosen->AddRef();
+                chosenName = name;
+                if (nvidia) { adapter->Release(); break; }
+            }
+            adapter->Release();
+        }
+        factory->Release();
+    }
+    adapters += "]";
+
+    std::string d3d11 = "{\"device\":false}";
+    ID3D11Device *device = nullptr;
+    if (chosen != nullptr)
+    {
+        const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+        D3D_FEATURE_LEVEL reached = D3D_FEATURE_LEVEL_11_0;
+        HRESULT hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                                       levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &device, &reached, nullptr);
+        char featureLevel[16];
+        snprintf(featureLevel, sizeof(featureLevel), "0x%04X", (unsigned)reached);
+        d3d11 = std::string("{\"device\":") + (SUCCEEDED(hr) ? "true" : "false") +
+            ",\"hr\":" + JsonString([hr] { char text[16]; snprintf(text, sizeof(text), "0x%08lX", (unsigned long)hr); return std::string(text); }()) +
+            ",\"featureLevel\":" + JsonString(SUCCEEDED(hr) ? featureLevel : "") +
+            ",\"adapter\":" + JsonString(chosenName) + "}";
+        chosen->Release();
+    }
+
+    std::string nvencReason;
+    std::string nvencApi;
+    int nvencApiRaw = 0;
+    std::string nvencCodecs = ProbeNvencCodecs(device, nvencApi, nvencApiRaw, nvencReason);
+    if (device != nullptr) device->Release();
+
+    bool nvencAvailable = nvencCodecs != "[]";
+    std::string vplPath = ModulePathIfPresent(L"libvpl.dll");
+    std::string amfPath = ModulePathIfPresent(L"amfrt64.dll");
+
+    std::string backends = "[";
+    backends += std::string("{\"id\":\"nvenc\",\"runtime\":\"nvEncodeAPI64.dll\",\"available\":") +
+        (nvencAvailable ? "true" : "false") +
+        ",\"apiVersion\":" + JsonString(nvencApi) +
+        ",\"apiVersionRaw\":" + std::to_string(nvencApiRaw) +
+        ",\"codecs\":" + nvencCodecs +
+        ",\"reason\":" + (nvencAvailable ? std::string("null") : JsonString(nvencReason)) + "}";
+    // oneVPL 与 AMF 的编码器枚举要各自 SDK 的头文件，阶段 1 引入时再补齐；这里只报运行时在位情况。
+    backends += std::string(",{\"id\":\"onevpl\",\"runtime\":\"libvpl.dll\",\"available\":") +
+        (vplPath.empty() ? "false" : "true") + ",\"path\":" + JsonString(vplPath) +
+        ",\"codecs\":[],\"reason\":" + (vplPath.empty() ? std::string("\"runtime-missing\"") : std::string("\"headers-not-vendored\"")) + "}";
+    backends += std::string(",{\"id\":\"amf\",\"runtime\":\"amfrt64.dll\",\"available\":") +
+        (amfPath.empty() ? "false" : "true") + ",\"path\":" + JsonString(amfPath) +
+        ",\"codecs\":[],\"reason\":" + (amfPath.empty() ? std::string("\"runtime-missing\"") : std::string("\"headers-not-vendored\"")) + "}";
+    backends += "]";
+
+    std::string selected = nvencAvailable
+        ? std::string("{\"backend\":\"nvenc\",\"codec\":\"h264\",\"zeroCopy\":true}")
+        : std::string("{\"backend\":\"ffmpeg\",\"codec\":\"h264\",\"zeroCopy\":false}");
+
+    printf("{\"probe\":1,\"adapters\":%s,\"d3d11\":%s,\"backends\":%s,\"selected\":%s}\n",
+           adapters.c_str(), d3d11.c_str(), backends.c_str(), selected.c_str());
+    fflush(stdout);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -1085,6 +1355,7 @@ int main(int argc, char **argv)
     std::string ffmpeg, encoder = "h264_nvenc", logPath, ffExtra, captureMode = "auto", scaleArg;
     int fps = 30, bitrate = 8000000, port = 17800, seconds = 0, quality = 0;
     bool gpuEnabled = true;
+    bool probe = false;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--ffmpeg") && i + 1 < argc) ffmpeg = argv[++i];
@@ -1098,9 +1369,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--capture") && i + 1 < argc) captureMode = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scaleArg = argv[++i];
         else if (!strcmp(argv[i], "--no-gpu")) gpuEnabled = false;
+        else if (!strcmp(argv[i], "--probe")) probe = true;
     }
     if (!logPath.empty()) g_log = fopen(logPath.c_str(), "wb");
-    if (ffmpeg.empty()) { Log("missing --ffmpeg"); return 2; }
+    if (probe) return PrintProbe();
     const Codec codec = CodecOf(encoder);
     int outWidth = 0, outHeight = 0;
     if (!scaleArg.empty()) sscanf(scaleArg.c_str(), "%dx%d", &outWidth, &outHeight);
@@ -1187,23 +1459,25 @@ int main(int argc, char **argv)
     if (width <= 0 || height <= 0) { Log("no capture surface"); return 3; }
     const bool useWgc = item != nullptr;
 
-    // GPU 只替换默认的 h264_nvenc 路径；其它编码器保持 ffmpeg，避免忽略用户选择。
-    const bool wantGpu = gpuEnabled && codec == Codec::H264 && encoder == "h264_nvenc";
-    std::unique_ptr<GpuH264Encoder> gpu;
+    // NVENC 的三个 codec 走 GPU 直连；其它编码器保持 ffmpeg，避免忽略用户选择。
+    const bool wantGpu = gpuEnabled && (encoder == "h264_nvenc" || encoder == "hevc_nvenc" || encoder == "av1_nvenc");
+    std::unique_ptr<GpuEncoder> gpu;
     std::unique_ptr<EncoderPipe> encoder2;
     bool gpuActive = false;
     if (wantGpu)
     {
-        gpu = std::make_unique<GpuH264Encoder>();
-        if (gpu->Start(device.get(), context.get(), width, height, outWidth, outHeight, fps, bitrate)) gpuActive = true;
-        else { Log("gpu h264 unavailable, fallback to ffmpeg: %s", gpu->LastError()); gpu.reset(); }
+        gpu = std::make_unique<GpuEncoder>();
+        if (gpu->Start(device.get(), context.get(), width, height, outWidth, outHeight, fps, bitrate, codec)) gpuActive = true;
+        else { Log("gpu %s unavailable, fallback to ffmpeg: %s", CodecTag(codec), gpu->LastError()); gpu.reset(); }
     }
     if (!gpuActive)
     {
+        // GPU 直连成功时不需要 ffmpeg；只有走到这里才要求给出可执行文件。
+        if (ffmpeg.empty()) { Log("missing --ffmpeg for %s", encoder.c_str()); return 4; }
         encoder2 = std::make_unique<EncoderPipe>();
         if (!encoder2->Start(ffmpeg, encoder, codec, width, height, outWidth, outHeight, fps, bitrate, ffExtra)) return 4;
     }
-    Log("encode path=%s", gpuActive ? (useWgc ? "gpu-nvenc" : "gpu-nvenc-gdi") : "ffmpeg");
+    Log("encode path=%s codec=%s", gpuActive ? (useWgc ? "gpu-nvenc" : "gpu-nvenc-gdi") : "ffmpeg", CodecTag(codec));
 
     com_ptr<ID3D11Texture2D> staging;
     com_ptr<ID3D11Texture2D> gdiTexture;

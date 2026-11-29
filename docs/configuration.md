@@ -68,7 +68,7 @@
 | `pipMode` | `auto` | 画中画出现时机：`auto` 有新画面就出现，`manual` 只在侧栏点「显示画中画」之后出现 |
 | `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
-| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找，找不到时 `open` 仍成功、预览流报 `ffmpeg_missing` |
+| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有非 NVENC 硬件或软件编码需要它，找不到时 NVENC 直连仍可用，其它编码器报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；也可固定 `hevc` / `av1` |
 | `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。NVENC GPU 路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
 | `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
@@ -180,16 +180,16 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 
 ## 画质与带宽
 
-面板按 `streamCodec` 和当前 GPU 选择编码后端。H.264 只有在 `encoder=h264_nvenc` 时启用 GPU 零拷贝链路：WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。NVENC 启动失败时尝试 Microsoft AVC DX12 MFT，仍失败则退回 ffmpeg，并在 `stream.log` 写明 `gpu h264 unavailable, fallback to ffmpeg` 及原因。
+面板按 `streamCodec` 和当前 GPU 选择编码后端。NVENC 可用的 H.264/HEVC/AV1 都走 GPU 零拷贝链路：WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。NVENC 启动失败时，H.264 再试 Microsoft AVC DX12 MFT，仍失败则退 ffmpeg；HEVC/AV1 没有 MFT 后备，直接退 ffmpeg，并在 `stream.log` 写明原因。AMD、Intel 和软件兜底仍由 ffmpeg 编码，保留 CPU 回读。
 
-| GPU | H.264 编码后端 | 零拷贝 | 说明 |
+| GPU | 编码后端 | 零拷贝 | 说明 |
 | --- | --- | --- | --- |
-| NVIDIA | `h264_nvenc`（NVENC） | 是 | NVENC 不可用时试 Microsoft AVC DX12 MFT |
-| AMD | `h264_amf`（ffmpeg） | 否 | 硬件编码，保留 CPU 回读 |
-| Intel | `h264_qsv`（ffmpeg） | 否 | 硬件编码，保留 CPU 回读 |
+| NVIDIA | NVENC（H.264/HEVC/AV1） | 是 | NVENC 不可用时 H.264 再试 Microsoft AVC DX12 MFT |
+| AMD | ffmpeg（`*_amf`） | 否 | 硬件编码，保留 CPU 回读 |
+| Intel | ffmpeg（`*_qsv`） | 否 | 硬件编码，保留 CPU 回读 |
 | 无硬件编码器 | `libx264`（ffmpeg） | 否 | 软件编码 |
 
-AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保持可用，但延迟不会达到 NVENC 的 6–8ms。HEVC、AV1 和所有 ffmpeg 回退路径仍由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
+AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保持可用，但延迟不会达到 NVENC 的 6–8ms。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
 
 | 编码 | 条件 | 出帧 | 带宽 |
 | --- | --- | --- | --- |
@@ -197,7 +197,7 @@ AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保�
 | `hevc_nvenc` | 1280×720、30 fps、8 Mbps | 9 fps（画面变化少） | 0.6–2.3 Mbps |
 | `av1_nvenc` | 1920×1080、60 fps、8 Mbps | 35–45 fps | 4–7 Mbps |
 
-`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。
+`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC 三档走 GPU 直连，其它硬件档走 ffmpeg，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。
 
 截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket，见上文。
 

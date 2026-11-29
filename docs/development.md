@@ -23,6 +23,14 @@
 
 会话服务在进程入口声明 `PerMonitorV2` DPI 感知；`pcwork-stream.exe` 同样声明。没有这步时，150% 缩放下 `PrintWindow` 只把画面画进位图的左上角，其余留白。
 
+预览流编码排查用 `native/out/pcwork-stream.exe --probe`：输出 DXGI 适配器、NVENC 支持的 codec 与上限，以及 oneVPL/AMF 运行时是否在位，不需要 `--ffmpeg`，也不进入抓帧。
+
+## 安全桌面与 UAC 验证
+
+启动器安装时会把 `pcwork-helper.exe` 复制到 `C:\ProgramData\PCWork\bin`。安全桌面的 helper 由 SYSTEM 在 `winsta0\Winlogon` 启动，只从这个受信任路径取，不能执行用户目录里的副本。
+
+验证时打开独立桌面，在子会话里执行 `Start-Process notepad -Verb RunAs`。预览页应显示安全桌面；点「是」或「否」后，`consent.exe` 退出，helper 停止，覆盖层自动收起。2026-11-29 已用 session 26 实测通过；面板和画中画所在的 `dsh-app://app` 跨 origin 路径还需要在真实 DSH 面板再验证一次。
+
 ## 子会话建立失败
 
 子会话建立是黑盒：`Connect()` 返回 0 只代表请求被控件接受，真正的失败发生在 RDP 层。按顺序看：
