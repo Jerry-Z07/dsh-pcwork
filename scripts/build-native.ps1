@@ -113,7 +113,8 @@ Invoke-Native $csc @(
 
 Invoke-Native $csc @(
   "/nologo", "/target:exe", "/out:$launch",
-  "native\launch\Launch.cs"
+  "native\launch\Launch.cs",
+  "/r:System.Security.dll"
 )
 
 Invoke-Native $csc @(

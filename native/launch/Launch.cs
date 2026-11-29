@@ -40,6 +40,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
@@ -47,7 +49,7 @@ internal static class Launch
 {
     private const string ServiceName = "pcwork-launch";
     private const string DisplayName = "PCWork Launcher";
-    private const string Version = "1.1.0";
+    private const string Version = "1.2.1";
     private const string PipeName = "pcwork-launch";
 
     private static readonly string DataDir = Path.Combine(
@@ -142,6 +144,16 @@ internal static class Launch
             {
                 log.Step("copy_binary", () => { });
             }
+
+            // 安全桌面 helper 由 SYSTEM 在 Winlogon 桌面启动，不能执行用户目录里的副本。
+            // 安装时把包内 helper 一并放到 ProgramData，服务只认这个受信任路径。
+            log.Step("copy_helper", () =>
+            {
+                string sourceHelper = Path.Combine(Path.GetDirectoryName(self) ?? "", "pcwork-helper.exe");
+                if (!File.Exists(sourceHelper))
+                    throw new Exception("pcwork-helper.exe missing next to installer");
+                File.Copy(sourceHelper, Path.Combine(BinDir, "pcwork-helper.exe"), true);
+            });
 
             log.Step("write_config", () => File.WriteAllText(ConfigPath,
                 "{\"version\":\"" + Version + "\",\"userSid\":\"" + CurrentUserSid() +
@@ -416,6 +428,21 @@ internal static class Launch
     private static int _serviceState = 1; // SERVICE_STOPPED
     private static ManualResetEvent _stopEvent = new ManualResetEvent(false);
 
+    // 安全桌面桥：arm 之后由后台线程盯着候选会话里的 consent.exe。
+    // UAC 提示出现在发起提权的那个会话，虚拟桌面里的程序在子会话，
+    // 所以候选会话既包括 console，也包括插件报上来的子会话。
+    private static readonly object _secureLock = new object();
+    private static bool _secureArmed;
+    private static bool _secureMonitorStarted;
+    private static string _secureDir;
+    private static string _secureToken;
+    // 会话号 → helper 进程号：每个会话各有一个，帧与输入落在该会话自己的子目录
+    private static readonly Dictionary<uint, int> _securePids = new Dictionary<uint, int>();
+    private static readonly HashSet<uint> _secureSessions = new HashSet<uint>();
+    // consent 消失后各会话的计时起点，连续两个提示之间不重启 helper
+    private static readonly Dictionary<uint, DateTime> _secureGoneAt = new Dictionary<uint, DateTime>();
+    private static long _secureSeq;
+
     private static int RunService()
     {
         // 只记一行，不改退出路径：进程照原样终止，WER 仍会按 LocalDumps 生成转储
@@ -454,6 +481,7 @@ internal static class Launch
         {
             EnablePrivileges();
             ReadyInput();
+            StartSecureMonitor();
             SetState(4 /*RUNNING*/, 0);
             ServiceBody();
         }
@@ -641,10 +669,14 @@ internal static class Launch
         if (op == "ping")
             return "{\"ok\":true,\"version\":\"" + Version + "\",\"pid\":" +
                    Process.GetCurrentProcess().Id + ",\"session\":" + CurrentSessionId() +
-                   ",\"caps\":[\"spawn\",\"activate\",\"spawn-token\"]}";
+                   ",\"caps\":[\"spawn\",\"activate\",\"spawn-token\",\"secure-desktop\"]}";
 
         if (op == "spawn-token")
             return HandleSpawnToken(json);
+        if (op == "secure-arm") return HandleSecureArm(json);
+        if (op == "secure-status") return HandleSecureStatus(json);
+        if (op == "secure-input") return HandleSecureInput(json);
+        if (op == "secure-stop") return HandleSecureStop(json);
 
         string aumid = JsonField(json, "aumid");
         if (!string.IsNullOrEmpty(aumid))
@@ -704,6 +736,371 @@ internal static class Launch
         Log("spawned pid=" + pid + " session=" + session + " via " + mode);
         return "{\"ok\":true,\"pid\":" + pid + ",\"session\":" + session +
                ",\"mode\":\"" + mode + "\",\"il\":\"" + il + "\"}";
+    }
+
+    // ---------- 安全桌面桥 ----------
+    private static string HandleSecureArm(string json)
+    {
+        string clientSid = ClientUserSid();
+        if (!string.Equals(clientSid, ConfigUserSid(), StringComparison.OrdinalIgnoreCase))
+            return "{\"ok\":false,\"error\":\"client_not_allowed\"}";
+        string dir = JsonField(json, "dir");
+        string token = JsonField(json, "token");
+        if (string.IsNullOrEmpty(dir)) return "{\"ok\":false,\"error\":\"dir_required\"}";
+        if (string.IsNullOrEmpty(token)) return "{\"ok\":false,\"error\":\"token_required\"}";
+        if (!File.Exists(Path.Combine(BinDir, "pcwork-helper.exe")))
+            return "{\"ok\":false,\"error\":\"helper_missing\"}";
+        try
+        {
+            Directory.CreateDirectory(dir);
+            AllowClientRead(dir);
+        }
+        catch (Exception ex)
+        {
+            Log("secure arm dir failed: " + ex.Message);
+            return "{\"ok\":false,\"error\":\"dir_failed\",\"detail\":" + JsonStr(ex.Message) + "}";
+        }
+        HashSet<uint> next = new HashSet<uint>();
+        // 只监视插件报告的子会话；控制台会话的 UAC 由用户本人处理。
+        foreach (string part in (JsonField(json, "sessions") ?? "").Split(','))
+        {
+            uint id;
+            if (uint.TryParse(part.Trim(), out id) && id != 0) next.Add(id);
+        }
+        lock (_secureLock)
+        {
+            _secureArmed = true;
+            _secureDir = dir;
+            _secureToken = token;
+            // 重新 arm 换了会话时，上一轮的 helper 不能继续留在旧会话里。
+            foreach (uint session in new List<uint>(_securePids.Keys))
+                if (!next.Contains(session)) StopSecureHelperLocked(session);
+            _secureSessions.Clear();
+            foreach (uint session in next) _secureSessions.Add(session);
+            _secureGoneAt.Clear();
+        }
+        StartSecureMonitor();
+        Log("secure armed dir=" + dir);
+        return HandleSecureStatus(json);
+    }
+
+    private static string HandleSecureStatus(string json)
+    {
+        lock (_secureLock)
+        {
+            string token = JsonField(json, "token");
+            if (_secureArmed && !string.Equals(token, _secureToken, StringComparison.Ordinal))
+                return "{\"ok\":false,\"error\":\"bad_token\"}";
+            StringBuilder helpers = new StringBuilder();
+            foreach (KeyValuePair<uint, int> pair in _securePids)
+            {
+                if (!ProcessAlive(pair.Value)) continue;
+                if (helpers.Length > 0) helpers.Append(',');
+                helpers.Append("{\"session\":").Append(pair.Key).Append(",\"pid\":").Append(pair.Value).Append('}');
+            }
+            // token 只存在启动器内存里，状态查询只回能力与 helper 列表
+            return "{\"ok\":true,\"armed\":" + BoolJson(_secureArmed) + ",\"active\":" + BoolJson(helpers.Length > 0) +
+                   ",\"helpers\":[" + helpers + "],\"dir\":" + JsonStr(_secureDir ?? "") + "}";
+        }
+    }
+
+    private static string HandleSecureInput(string json)
+    {
+        lock (_secureLock)
+        {
+            if (!_secureArmed) return "{\"ok\":false,\"error\":\"secure_not_active\"}";
+            string token = JsonField(json, "token");
+            if (!string.Equals(token, _secureToken, StringComparison.Ordinal))
+                return "{\"ok\":false,\"error\":\"bad_token\"}";
+            uint session;
+            if (!uint.TryParse(JsonField(json, "session") ?? "", out session))
+                return "{\"ok\":false,\"error\":\"session_required\"}";
+            int pid;
+            if (!_securePids.TryGetValue(session, out pid) || !ProcessAlive(pid))
+                return "{\"ok\":false,\"error\":\"secure_not_active\"}";
+            string dir = Path.Combine(_secureDir, "s" + session);
+            long id = ++_secureSeq;
+            // 直接把原始请求扩展 token 后落盘：helper 的 Handle 认 cmd/x/y/text/vk 等字段。
+            string body = json.TrimEnd();
+            if (body.EndsWith("}")) body = body.Substring(0, body.Length - 1);
+            body += ",\"id\":" + id + ",\"token\":" + JsonStr(_secureToken) + "}";
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, "input-" + id.ToString("D8") + ".json");
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, body, new UTF8Encoding(false));
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmp, path);
+                return "{\"ok\":true,\"id\":" + id + ",\"session\":" + session + "}";
+            }
+            catch (Exception ex)
+            {
+                return "{\"ok\":false,\"error\":\"secure_input_failed\",\"detail\":" + JsonStr(ex.Message) + "}";
+            }
+        }
+    }
+
+    private static string HandleSecureStop(string json)
+    {
+        lock (_secureLock)
+        {
+            string token = JsonField(json, "token");
+            if (_secureArmed && !string.Equals(token, _secureToken, StringComparison.Ordinal))
+                return "{\"ok\":false,\"error\":\"bad_token\"}";
+            _secureArmed = false;
+            StopSecureHelpersLocked();
+            _secureSessions.Clear();
+            _secureGoneAt.Clear();
+        }
+        Log("secure disarmed");
+        return "{\"ok\":true,\"active\":false}";
+    }
+
+    private static void StartSecureMonitor()
+    {
+        lock (_secureLock)
+        {
+            if (_secureMonitorStarted) return;
+            _secureMonitorStarted = true;
+        }
+        Thread monitor = new Thread(delegate ()
+        {
+            while (!_stopEvent.WaitOne(0))
+            {
+                try { SecureMonitorTick(); }
+                catch (Exception ex) { Log("secure monitor: " + ex.Message); }
+                Thread.Sleep(250);
+            }
+            lock (_secureLock) StopSecureHelpersLocked();
+        });
+        monitor.IsBackground = true;
+        monitor.Name = "secure-desktop-monitor";
+        monitor.Start();
+    }
+
+    private static void SecureMonitorTick()
+    {
+        uint[] sessions;
+        lock (_secureLock)
+        {
+            if (!_secureArmed) return;
+            sessions = new uint[_secureSessions.Count];
+            _secureSessions.CopyTo(sessions);
+        }
+        foreach (uint session in sessions) SecureTickSession(session);
+    }
+
+    private static void SecureTickSession(uint session)
+    {
+        bool consent = FindConsentProcess(session) != 0;
+        bool live;
+        lock (_secureLock)
+        {
+            int pid;
+            live = _securePids.TryGetValue(session, out pid) && ProcessAlive(pid);
+            if (!live && _securePids.ContainsKey(session)) _securePids.Remove(session);
+        }
+        if (consent)
+        {
+            lock (_secureLock) _secureGoneAt.Remove(session);
+            if (!live) LaunchSecureHelper(session);
+            return;
+        }
+        if (!live) return;
+        bool expired;
+        lock (_secureLock)
+        {
+            DateTime goneAt;
+            if (!_secureGoneAt.TryGetValue(session, out goneAt))
+            {
+                _secureGoneAt[session] = DateTime.UtcNow;
+                return;
+            }
+            expired = (DateTime.UtcNow - goneAt).TotalMilliseconds > 1500;
+        }
+        if (!expired) return;
+        lock (_secureLock)
+        {
+            Log("secure: consent gone in session " + session + ", stopping helper");
+            StopSecureHelperLocked(session);
+            _secureGoneAt.Remove(session);
+        }
+    }
+
+    private static int FindConsentProcess(uint session)
+    {
+        try
+        {
+            foreach (Process p in Process.GetProcessesByName("consent"))
+            {
+                try
+                {
+                    uint actual;
+                    if (ProcessIdToSessionId((uint)p.Id, out actual) && actual == session) return p.Id;
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    private static void LaunchSecureHelper(uint session)
+    {
+        int winlogonPid = 0;
+        try
+        {
+            foreach (Process p in Process.GetProcessesByName("winlogon"))
+            {
+                try
+                {
+                    uint actual;
+                    if (ProcessIdToSessionId((uint)p.Id, out actual) && actual == session)
+                    {
+                        winlogonPid = p.Id;
+                        break;
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        if (winlogonPid == 0) { Log("secure: no winlogon in session " + session); return; }
+
+        IntPtr process = OpenProcess(0x1000, false, winlogonPid);
+        if (process == IntPtr.Zero) { Log("secure: OpenProcess winlogon failed " + LastError()); return; }
+        IntPtr token = IntPtr.Zero;
+        IntPtr primary = IntPtr.Zero;
+        IntPtr env = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(process, 0x0002 | 0x0008 | 0x0001, out token))
+            {
+                Log("secure: OpenProcessToken failed " + LastError());
+                return;
+            }
+            if (!DuplicateTokenEx(token, 0x02000000, IntPtr.Zero, 2, 1, out primary))
+            {
+                Log("secure: DuplicateTokenEx failed " + LastError());
+                return;
+            }
+            IntPtr sid = Marshal.AllocHGlobal(sizeof(int));
+            try
+            {
+                Marshal.WriteInt32(sid, (int)session);
+                // 会话没设进去时 helper 会落在服务自己的会话里，抓帧和输入都会跑错桌面，必须中止。
+                if (!SetTokenInformation(primary, 12 /*TokenSessionId*/, sid, sizeof(int)))
+                {
+                    Log("secure: SetTokenInformation(session) failed " + LastError());
+                    return;
+                }
+            }
+            finally { Marshal.FreeHGlobal(sid); }
+            IntPtr uiAccess = Marshal.AllocHGlobal(sizeof(int));
+            try
+            {
+                Marshal.WriteInt32(uiAccess, 1);
+                if (!SetTokenInformation(primary, 26 /*TokenUIAccess*/, uiAccess, sizeof(int)))
+                    Log("secure: SetTokenInformation(uiaccess) failed " + LastError());
+            }
+            finally { Marshal.FreeHGlobal(uiAccess); }
+
+            if (!CreateEnvironmentBlock(out env, primary, false)) env = IntPtr.Zero;
+            string dir, tokenValue;
+            lock (_secureLock) { dir = _secureDir; tokenValue = _secureToken; }
+            string helper = Path.Combine(BinDir, "pcwork-helper.exe");
+            string args = "--secure-desktop " + QuoteArg(dir) + " --secure-token " + QuoteArg(tokenValue);
+            string cmdline = "\"" + helper + "\" " + args;
+            StartupInfo si = new StartupInfo();
+            si.cb = Marshal.SizeOf(typeof(StartupInfo));
+            si.lpDesktop = @"winsta0\Winlogon";
+            ProcessInfo pi;
+            bool created = CreateProcessAsUser(primary, null, cmdline, IntPtr.Zero, IntPtr.Zero, false,
+                0x00000400 | 0x01000000, env, SafeDir(helper), ref si, out pi);
+            if (!created)
+            {
+                Log("secure: CreateProcessAsUser failed " + LastError());
+                return;
+            }
+            lock (_secureLock)
+            {
+                _securePids[session] = pi.dwProcessId;
+                _secureGoneAt.Remove(session);
+            }
+            Log("secure: helper pid=" + pi.dwProcessId + " session=" + session + " desktop=winsta0\\Winlogon");
+        }
+        finally
+        {
+            if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+            if (primary != IntPtr.Zero) CloseHandle(primary);
+            if (token != IntPtr.Zero) CloseHandle(token);
+            CloseHandle(process);
+        }
+    }
+
+    private static void StopSecureHelperLocked(uint session)
+    {
+        int pid;
+        if (!_securePids.TryGetValue(session, out pid)) return;
+        _securePids.Remove(session);
+        if (pid <= 0) return;
+        try
+        {
+            using (Process p = Process.GetProcessById(pid))
+            {
+                p.Kill();
+                p.WaitForExit(2000);
+            }
+        }
+        catch { }
+    }
+
+    private static void StopSecureHelpersLocked()
+    {
+        foreach (uint session in new List<uint>(_securePids.Keys)) StopSecureHelperLocked(session);
+        _securePids.Clear();
+    }
+
+    private static bool ProcessAlive(int pid)
+    {
+        try
+        {
+            using (Process p = Process.GetProcessById(pid)) return !p.HasExited;
+        }
+        catch { return false; }
+    }
+
+    private static void AllowClientRead(string dir)
+    {
+        string sid = ConfigUserSid();
+        if (string.IsNullOrEmpty(sid))
+        {
+            Log("secure: client sid unavailable");
+            return;
+        }
+        try
+        {
+            DirectoryInfo info = new DirectoryInfo(dir);
+            DirectorySecurity security = info.GetAccessControl();
+            SecurityIdentifier client = new SecurityIdentifier(sid);
+            // 只给当前登录用户读权限：UAC 帧不能在整个 Authenticated Users 里可见。
+            security.AddAccessRule(new FileSystemAccessRule(client,
+                FileSystemRights.ReadAndExecute | FileSystemRights.Read,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            info.SetAccessControl(security);
+        }
+        catch (Exception ex) { Log("secure: acl failed: " + ex.Message); }
+    }
+
+    private static string BoolJson(bool value) { return value ? "true" : "false"; }
+
+    private static long ToUnixMs(DateTime value)
+    {
+        return (long)(value.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
     }
 
     // 打包应用激活：由会话内的 Medium 子进程执行（SYSTEM 自己调 IAAM 会被拒）

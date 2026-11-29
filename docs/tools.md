@@ -67,6 +67,24 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 `launch` 对可直接执行的文件（`.exe` / `.cmd` / `.bat`）走 `CreateProcess`，只有 `shell:AppsFolder\…` 这类 shell 目标才走 `ShellExecute`。子会话里没有可用的 shell 时 `ShellExecute` 会一直等下去。
 
+### 提权执行
+
+`pcwork_exec { elevated: true }` 用管理员完整令牌执行命令。通道是已安装的 `pcwork-launch` 服务：它取当前会话用户的链接令牌，在同一个子会话里创建 High 进程，不弹 UAC。回包带 `elevated: true` 与实际的 `il`；启动器没装时回 `elevated_unavailable`。
+
+应用自己触发的 UAC 提示出现在发起提权的那个会话的 Winlogon 桌面上：控制台会话里的提权在控制台显示，虚拟桌面里的提权在虚拟桌面显示，两边互不可见。子会话里的 UAC 出现时，预览面会盖一层安全桌面，可以直接点击和输入；控制台会话的 UAC 由用户在主桌面处理。`pcwork_snapshot` 在子会话 UAC 活动期间优先返回这一帧。
+
+### 高权限窗口输入
+
+`pcwork_input { elevated: true }` 改走会话内的 High helper，用于任务管理器这类高完整性窗口。首次调用会在子会话里起一个常驻中继，之后输入经文件队列投递。中继在每条命令前核对桌面：只要当前桌面上出现别的会话的窗口，就回 `elevated_input_wrong_session`，不发出任何键鼠；子会话没有前台窗口时回 `elevated_input_no_foreground`。
+
+### UAC 安全桌面
+
+`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画和接手页都订阅这个画面：UAC 出现时盖住原画面，点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
+
+安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接手票据，两者都没有时回 403。
+
+这条桥只覆盖 UAC 同意窗口。锁屏、安全选项（Ctrl+Alt+Del）和登录界面不在范围内。
+
 ### 后台任务
 
 `run_in_background: true` 立即返回 `kind: "background"` 与 `jobId`，`stdout`、`stderr` 为空，命令继续运行。输出用宿主 `job_output` 按 `jobId` 读取，结束用 `job_kill`；日志写在 `stateDir/exec/<id>/out.log` 与 `err.log`，回包同时带 `stdoutLogPath`、`stderrLogPath`。宿主没有 jobs 服务时退回前台执行，`note` 说明原因。

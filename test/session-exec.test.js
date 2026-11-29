@@ -58,3 +58,11 @@ test('后台参数不会绕过会话检查：没开桌面时 run_in_background �
     (error) => error.code === 'helper_unavailable',
   )
 })
+
+test('elevated 在没有可用会话时报错，不静默降级成普通执行', async (t) => {
+  const sessions = await makeSessions(t)
+  await assert.rejects(
+    sessions.exec({ command: 'whoami', elevated: true }, 'agent-a'),
+    (error) => ['elevated_unavailable', 'helper_unavailable'].includes(error.code),
+  )
+})

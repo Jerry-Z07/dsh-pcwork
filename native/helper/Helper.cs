@@ -46,6 +46,31 @@ internal static class HelperStub
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int width, int height);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool BitBlt(IntPtr dest, int x, int y, int width, int height,
+        IntPtr source, int sourceX, int sourceY, uint rop);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteObject(IntPtr obj);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -178,9 +203,17 @@ internal static class HelperStub
         _execTimeoutMs = int.Parse(Arg(args, "--exec-timeout-ms", "120000"));
         _execMaxBytes = int.Parse(Arg(args, "--exec-max-bytes", "65536"));
         _execLogMaxBytes = int.Parse(Arg(args, "--exec-log-max-bytes", "33554432"));
-        if (string.IsNullOrEmpty(pipeName)) { Log("missing --pipe"); return 4; }
-
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+        // 提权执行只跑一条命令：由启动器以 High 令牌拉起，不建管道、不挂状态牌。
+        string execOnce = Arg(args, "--exec-once", null);
+        if (execOnce != null) return ExecOnce(execOnce, Arg(args, "--result", null));
+        // 高权限输入中继：同样由启动器以完整令牌拉起，只处理输入命令，不碰 OpenInputDesktop。
+        string inputRelay = Arg(args, "--input-relay", null);
+        if (inputRelay != null) return InputRelay(inputRelay, Arg(args, "--input-token", null));
+        // 安全桌面 helper：由启动器以 winlogon 令牌投递到 Winlogon 桌面，只抓帧和注入输入。
+        string secureDesktop = Arg(args, "--secure-desktop", null);
+        if (secureDesktop != null) return SecureDesktop(secureDesktop, Arg(args, "--secure-token", null));
+        if (string.IsNullOrEmpty(pipeName)) { Log("missing --pipe"); return 4; }
 
         uint sessionId = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), out sessionId);
@@ -599,7 +632,18 @@ internal static class HelperStub
 
     private static string Reply(string id, bool ok, string body)
     {
-        return "{\"id\":" + id + ",\"ok\":" + (ok ? "true" : "false") + (body.Length > 0 ? "," + body : "") + "}";
+        // id 原样回显，但必须是合法 JSON 字面量：带前导零的 00000001 会让整条应答解析失败
+        string echo = IsJsonNumber(id) ? id : Str(id);
+        return "{\"id\":" + echo + ",\"ok\":" + (ok ? "true" : "false") + (body.Length > 0 ? "," + body : "") + "}";
+    }
+
+    private static bool IsJsonNumber(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length > 18) return false;
+        if (text[0] < '1' || text[0] > '9') return false;
+        foreach (char c in text)
+            if (c < '0' || c > '9') return false;
+        return true;
     }
 
     private static uint CurrentSession()
@@ -641,6 +685,11 @@ internal static class HelperStub
         IntPtr fg = GetForegroundWindow();
         StringBuilder title = new StringBuilder(256);
         if (fg != IntPtr.Zero) GetWindowTextW(fg, title, 256);
+        // 前景窗口所属会话是输入安全的判据：高权限 helper 只允许在本会话有前台窗口时注入
+        uint fgPid = 0;
+        uint fgSession = 0;
+        if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
+        if (fgPid != 0) ProcessIdToSessionId(fgPid, out fgSession);
         POINT cursor; GetCursorPos(out cursor);
         return "\"session\":" + sid
             + ",\"console\":" + WTSGetActiveConsoleSessionId()
@@ -649,6 +698,8 @@ internal static class HelperStub
             + ",\"desktop\":\"" + GetSystemMetrics(0) + "x" + GetSystemMetrics(1) + "\""
             + ",\"cursor\":[" + cursor.X + "," + cursor.Y + "]"
             + ",\"foreground\":\"" + title.ToString().Replace("\\", "\\\\").Replace("\"", "'") + "\""
+            + ",\"foregroundPid\":" + fgPid
+            + ",\"foregroundSession\":" + fgSession
             + ",\"workdir\":\"" + Environment.CurrentDirectory.Replace("\\", "\\\\") + "\""
             + ",\"build\":\"" + BuildStamp + "\""
             + ",\"badge\":" + SessionBadge.InfoJson()
@@ -674,6 +725,226 @@ internal static class HelperStub
             bmp.Save(path, ImageFormat.Png);
         }
         Log("snapshot saved: " + path);
+    }
+
+    // 高权限输入中继：只处理文件队列里的输入命令。进程由启动器以完整令牌投递到子会话，
+    // 不调用 OpenInputDesktop / SetThreadDesktop，桌面绑定交给启动器的 lpDesktop。
+    private static int InputRelay(string dir, string token)
+    {
+        if (string.IsNullOrEmpty(dir)) return 61;
+        uint sessionId;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), out sessionId)) sessionId = 0;
+        Directory.CreateDirectory(dir);
+        WriteResult(Path.Combine(dir, "ready.json"), "{\"ok\":true,\"pid\":" + GetCurrentProcessId() + ",\"token\":" + Str(token) + "}");
+        Log("input relay start dir=" + dir + " pid=" + GetCurrentProcessId() + " session=" + sessionId);
+        while (!File.Exists(Path.Combine(dir, "stop")))
+        {
+            string[] files;
+            try { files = Directory.GetFiles(dir, "cmd-*.json"); }
+            catch { files = new string[0]; }
+            Array.Sort(files, StringComparer.Ordinal);
+            foreach (string file in files)
+            {
+                string text = null;
+                try { text = File.ReadAllText(file, Encoding.UTF8).Trim(); }
+                catch { }
+                if (text == null) continue;
+                string name = Path.GetFileName(file);
+                string reply;
+                if (Field(text, "token") != token)
+                {
+                    reply = "{\"ok\":false,\"error\":\"bad_token\"}";
+                }
+                else
+                {
+                    string command = Field(text, "cmd");
+                    uint foreign;
+                    // 线程桌面若挂着别的会话的窗口，说明本进程没落在目标会话的桌面上，
+                    // 此时的 SendInput 会打进那个会话。宁可拒绝也不发。
+                    if (command != "info" && command != "ping" && ForeignDesktopSession(sessionId, out foreign))
+                    {
+                        Log("input relay refused: desktop belongs to session " + foreign);
+                        reply = "{\"ok\":false,\"error\":\"elevated_input_wrong_session\",\"session\":" + sessionId + ",\"desktopSession\":" + foreign + "}";
+                    }
+                    else
+                    {
+                        try { reply = Handle(text); }
+                        catch (Exception ex) { reply = "{\"ok\":false,\"error\":\"relay_failed\",\"detail\":" + Str(ex.Message) + "}"; }
+                    }
+                }
+                string result = Path.Combine(dir, "res-" + name.Substring(4));
+                WriteResult(result, reply);
+                try { File.Delete(file); } catch { }
+            }
+            Thread.Sleep(8);
+        }
+        Log("input relay stop");
+        return 0;
+    }
+
+    /** 当前桌面上可见窗口里是否出现别的会话的进程 */
+    private static bool ForeignDesktopSession(uint session, out uint foreign)
+    {
+        uint found = 0;
+        EnumWindows(delegate(IntPtr hWnd, IntPtr data)
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid == 0) return true;
+            uint actual;
+            if (!ProcessIdToSessionId(pid, out actual)) return true;
+            if (actual == session) return true;
+            found = actual;
+            return false;
+        }, IntPtr.Zero);
+        foreign = found;
+        return found != 0;
+    }
+
+    // 安全桌面 helper：进程由启动器投递到 winsta0\Winlogon。这里只抓帧、写状态、
+    // 处理文件队列里的输入；不切换桌面，避免重演“输入跑到用户主桌面”的事故。
+    private static int SecureDesktop(string dir, string token)
+    {
+        if (string.IsNullOrEmpty(dir)) return 62;
+        uint sessionId;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), out sessionId)) sessionId = 0;
+        // 每个会话一个子目录：console 与子会话的同意窗口可能同时存在，不能互相覆盖帧
+        string sessionDir = Path.Combine(dir, "s" + sessionId);
+        Directory.CreateDirectory(sessionDir);
+        string statusPath = Path.Combine(sessionDir, "status.json");
+        string framePath = Path.Combine(sessionDir, "frame.jpg");
+        long seq = 0;
+        Log("secure desktop start dir=" + sessionDir + " pid=" + GetCurrentProcessId());
+        while (!File.Exists(Path.Combine(sessionDir, "stop")))
+        {
+            try
+            {
+                int width = Math.Max(1, GetSystemMetrics(0));
+                int height = Math.Max(1, GetSystemMetrics(1));
+                using (Bitmap bmp = CaptureDesktopBitmap(width, height))
+                {
+                    string tmp = Path.Combine(sessionDir, "frame.tmp.jpg");
+                    bmp.Save(tmp, ImageFormat.Jpeg);
+                    try
+                    {
+                        // 读侧每 120ms 取一次 frame.jpg，替换必须原子，否则会读到半个文件
+                        if (File.Exists(framePath)) File.Replace(tmp, framePath, null);
+                        else File.Move(tmp, framePath);
+                    }
+                    catch (Exception ex) { Log("secure frame move failed: " + ex.Message); }
+                }
+                seq++;
+                string status = "{\"active\":true,\"session\":" + sessionId + ",\"width\":" + GetSystemMetrics(0) + ",\"height\":" + GetSystemMetrics(1)
+                    + ",\"seq\":" + seq + ",\"frame\":\"frame.jpg\",\"updated\":" + NowMs() + "}";
+                WriteResult(statusPath, status);
+                ProcessSecureInputs(sessionDir, token);
+                Thread.Sleep(100);
+            }
+            catch (Exception ex)
+            {
+                Log("secure desktop loop failed: " + ex.Message);
+                Thread.Sleep(300);
+            }
+        }
+        WriteResult(statusPath, "{\"active\":false,\"session\":" + sessionId + ",\"updated\":" + NowMs() + "}");
+        Log("secure desktop stop");
+        return 0;
+    }
+
+    private static Bitmap CaptureDesktopBitmap(int width, int height)
+    {
+        IntPtr screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero) throw new InvalidOperationException("GetDC failed " + Marshal.GetLastWin32Error());
+        IntPtr mem = IntPtr.Zero;
+        IntPtr dib = IntPtr.Zero;
+        IntPtr old = IntPtr.Zero;
+        try
+        {
+            mem = CreateCompatibleDC(screen);
+            dib = CreateCompatibleBitmap(screen, width, height);
+            old = SelectObject(mem, dib);
+            if (!BitBlt(mem, 0, 0, width, height, screen, 0, 0, 0x00CC0020))
+                throw new InvalidOperationException("BitBlt failed " + Marshal.GetLastWin32Error());
+            return Image.FromHbitmap(dib);
+        }
+        finally
+        {
+            if (old != IntPtr.Zero) SelectObject(mem, old);
+            if (dib != IntPtr.Zero) DeleteObject(dib);
+            if (mem != IntPtr.Zero) DeleteDC(mem);
+            ReleaseDC(IntPtr.Zero, screen);
+        }
+    }
+
+    private static void ProcessSecureInputs(string dir, string token)
+    {
+        string[] files;
+        try { files = Directory.GetFiles(dir, "input-*.json"); }
+        catch { return; }
+        Array.Sort(files, StringComparer.Ordinal);
+        foreach (string file in files)
+        {
+            // input-*.json 也匹配 input-res-*.json，结果文件不能被当成请求再执行一遍
+            if (Path.GetFileName(file).StartsWith("input-res-", StringComparison.Ordinal)) continue;
+            string text = null;
+            try { text = File.ReadAllText(file, Encoding.UTF8).Trim(); }
+            catch { }
+            if (text == null) continue;
+            string reply;
+            if (Field(text, "token") != token)
+            {
+                reply = "{\"ok\":false,\"error\":\"bad_token\"}";
+            }
+            else
+            {
+                try { reply = Handle(text); }
+                catch (Exception ex) { reply = "{\"ok\":false,\"error\":\"secure_input_failed\",\"detail\":" + Str(ex.Message) + "}"; }
+            }
+            WriteResult(Path.Combine(dir, "input-res-" + Path.GetFileName(file).Substring(6)), reply);
+            try { File.Delete(file); } catch { }
+        }
+    }
+
+    // 提权执行的一次性入口：请求 JSON 由宿主写在文件里，避免命令行再套一层引号。
+    // promote=true 时 Exec 会很快回包，这里必须活到 status.json 落盘，否则 waiter 随进程退出。
+    private static int ExecOnce(string requestPath, string resultPath)
+    {
+        string line;
+        try
+        {
+            line = File.ReadAllText(requestPath, Encoding.UTF8).Trim();
+        }
+        catch (Exception ex)
+        {
+            WriteResult(resultPath, "{\"ok\":false,\"error\":\"request_unreadable\",\"detail\":" + Str(ex.Message) + "}");
+            return 2;
+        }
+
+        bool background = (Field(line, "promote") ?? "") == "true";
+        string reply = background ? ExecDetach("1", line) : Exec("1", line);
+        WriteResult(resultPath, reply);
+
+        string statusPath = Field(line, "statusPath");
+        if (background && reply.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0 && !string.IsNullOrEmpty(statusPath))
+        {
+            // 后台命令最长等 12 小时；宿主取消时会杀掉整棵进程树。
+            for (int i = 0; i < 432000 && !File.Exists(statusPath); i++) Thread.Sleep(100);
+        }
+        return 0;
+    }
+
+    private static void WriteResult(string path, string text)
+    {
+        if (path == null) return;
+        try
+        {
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text, new UTF8Encoding(false));
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
+        }
+        catch (Exception ex) { Log("exec result write failed: " + ex.Message); }
     }
 
     // 命令执行：只做哑执行，语义（powershell 前缀之类）由宿主侧决定。

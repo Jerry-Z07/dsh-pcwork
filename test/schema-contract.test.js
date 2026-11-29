@@ -224,6 +224,7 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
 test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {
   const tool = tools.get('pcwork_exec')
   assert.equal(tool.parameters.properties.run_in_background.type, 'boolean')
+  assert.equal(tool.parameters.properties.elevated.type, 'boolean')
   assert.deepEqual([...tool.output.schema.properties.kind.enum].sort(), ['background', 'promoted', 'terminal'])
   const promoted = {
     exitCode: -1,
