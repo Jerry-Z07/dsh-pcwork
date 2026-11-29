@@ -8,12 +8,20 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <d3d11.h>
+#include <d3d10.h>
 #include <dxgi1_2.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <icodecapi.h>
+#include <codecapi.h>
+#include <mferror.h>
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
 #include <string>
 #include <vector>
+#include <memory>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -31,6 +39,8 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include <avrt.h>
+#include "nvEncodeAPI.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -38,6 +48,9 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "avrt.lib")
 
 namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgdx = winrt::Windows::Graphics::DirectX;
@@ -184,6 +197,7 @@ static std::vector<SOCKET> g_clients;
 static std::atomic<long long> g_frames{ 0 }, g_bytes{ 0 }, g_keyFrames{ 0 };
 static std::atomic<int> g_droppedClients{ 0 };
 static std::atomic<long long> g_outSeq{ 0 };
+static std::atomic<long long> g_sendUs{ 0 }, g_sendCount{ 0 };
 
 static void Broadcast(const BYTE *payload, int size, bool key)
 {
@@ -194,15 +208,23 @@ static void Broadcast(const BYTE *payload, int size, bool key)
     header[3] = (BYTE)((size >> 8) & 0xFF);
     header[4] = (BYTE)(size & 0xFF);
 
+    double started = NowMs();
     std::lock_guard<std::mutex> guard(g_clientsLock);
     for (size_t i = 0; i < g_clients.size();)
     {
         SOCKET s = g_clients[i];
-        int sent = send(s, (const char *)header, 5, 0);
-        if (sent == 5) sent = send(s, (const char *)payload, size, 0);
-        if (sent != size) { closesocket(s); g_clients.erase(g_clients.begin() + i); g_droppedClients++; continue; }
+        // 头和载荷一次 WSASend 发出，避免两段小包各自触发一次 TCP 推送。
+        WSABUF buffers[2] = {
+            { 5, (char *)header },
+            { (ULONG)size, (char *)payload },
+        };
+        DWORD sent = 0;
+        int rc = WSASend(s, buffers, 2, &sent, 0, nullptr, nullptr);
+        if (rc != 0 || sent != (DWORD)(5 + size)) { closesocket(s); g_clients.erase(g_clients.begin() + i); g_droppedClients++; continue; }
         i++;
     }
+    g_sendUs += (long long)((NowMs() - started) * 1000);
+    g_sendCount++;
     g_frames++;
     g_bytes += size;
     if (key) g_keyFrames++;
@@ -286,6 +308,774 @@ static bool HasSequenceHeaderObu(const BYTE *data, uint32_t size)
     return false;
 }
 
+// ---------------------------------------------------------------- GPU 零拷贝 H.264
+// WGC 的 BGRA 纹理先拷进自建纹理，再由 ID3D11VideoProcessor 转 NV12；
+// NV12 纹理用 MFCreateDXGISurfaceBuffer 包成 IMFSample 交给硬件 MFT。
+// 采集线程只做 CopyResource，编码线程按 latest-frame 取帧，队列满时丢旧帧。
+static std::atomic<long long> g_gpuEncUs{ 0 }, g_gpuConvertUs{ 0 }, g_gpuInputUs{ 0 }, g_gpuOutputUs{ 0 };
+static std::atomic<long long> g_gpuCopyUs{ 0 }, g_gpuQueueUs{ 0 };
+static std::atomic<long long> g_gpuFrames{ 0 }, g_gpuDrops{ 0 };
+
+static void BroadcastH264(const BYTE *data, size_t size, double encMs);
+
+static winrt::com_ptr<IMFMediaType> MakeVideoType(const GUID &subtype, UINT32 width, UINT32 height, UINT32 fps, UINT32 bitrate)
+{
+    winrt::com_ptr<IMFMediaType> type;
+    if (FAILED(MFCreateMediaType(type.put()))) return {};
+    type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    type->SetGUID(MF_MT_SUBTYPE, subtype);
+    MFSetAttributeSize(type.get(), MF_MT_FRAME_SIZE, width, height);
+    MFSetAttributeRatio(type.get(), MF_MT_FRAME_RATE, fps, 1);
+    MFSetAttributeRatio(type.get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    if (bitrate) type->SetUINT32(MF_MT_AVG_BITRATE, bitrate);
+    return type;
+}
+
+// NVENC 直连编码：NVENC 自己的 D3D11 输入纹理与 VideoProcessor 输出复用同一张
+// NV12 纹理，省掉 MFT 的 ProcessInput/ProcessOutput 事件往返。只加载
+// nvEncodeAPI64.dll，不依赖 nvEncodeAPI.lib；驱动不支持时由调用方回退 MFT。
+class NvEncH264
+{
+public:
+    ~NvEncH264() { Stop(); }
+
+    bool Start(ID3D11Device *device, int width, int height, int fps, int bitrate)
+    {
+        module_ = LoadLibraryW(L"nvEncodeAPI64.dll");
+        if (!module_) return Fail("nvEncodeAPI64.dll unavailable");
+        auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(GetProcAddress(module_, "NvEncodeAPICreateInstance"));
+        if (!create) return Fail("NvEncodeAPICreateInstance missing");
+        functions_.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+        if (create(&functions_) != NV_ENC_SUCCESS) return Fail("NvEncodeAPICreateInstance failed");
+
+        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open = {};
+        open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+        open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+        open.device = device;
+        open.apiVersion = NVENCAPI_VERSION;
+        if (functions_.nvEncOpenEncodeSessionEx(&open, &encoder_) != NV_ENC_SUCCESS)
+            return Fail("nvEncOpenEncodeSessionEx failed");
+
+        NV_ENC_PRESET_CONFIG preset = {};
+        preset.version = NV_ENC_PRESET_CONFIG_VER;
+        preset.presetCfg.version = NV_ENC_CONFIG_VER;
+        if (functions_.nvEncGetEncodePresetConfigEx(encoder_, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P4_GUID,
+                                                    NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS)
+            return Fail("nvEncGetEncodePresetConfigEx failed");
+
+        NV_ENC_CONFIG config = preset.presetCfg;
+        config.version = NV_ENC_CONFIG_VER;
+        config.frameIntervalP = 1;
+        config.gopLength = (uint32_t)(fps * 2);
+        config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+        config.rcParams.averageBitRate = (uint32_t)bitrate;
+        config.rcParams.maxBitRate = (uint32_t)bitrate;
+        config.rcParams.vbvBufferSize = (uint32_t)(bitrate / 32);
+        config.rcParams.vbvInitialDelay = config.rcParams.vbvBufferSize;
+        config.rcParams.enableLookahead = 0;
+        config.rcParams.lookaheadDepth = 0;
+        config.encodeCodecConfig.h264Config.idrPeriod = (uint32_t)(fps * 2);
+        config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+
+        NV_ENC_INITIALIZE_PARAMS init = {};
+        init.version = NV_ENC_INITIALIZE_PARAMS_VER;
+        init.encodeGUID = NV_ENC_CODEC_H264_GUID;
+        init.presetGUID = NV_ENC_PRESET_P4_GUID;
+        init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+        init.encodeWidth = (uint32_t)width;
+        init.encodeHeight = (uint32_t)height;
+        init.darWidth = (uint32_t)width;
+        init.darHeight = (uint32_t)height;
+        init.frameRateNum = (uint32_t)fps;
+        init.frameRateDen = 1;
+        init.enablePTD = 1;
+        init.maxEncodeWidth = (uint32_t)width;
+        init.maxEncodeHeight = (uint32_t)height;
+        init.encodeConfig = &config;
+        if (functions_.nvEncInitializeEncoder(encoder_, &init) != NV_ENC_SUCCESS)
+            return Fail("nvEncInitializeEncoder failed");
+
+        NV_ENC_CREATE_BITSTREAM_BUFFER buffer = {};
+        buffer.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+        buffer.size = 4 * 1024 * 1024;
+        if (functions_.nvEncCreateBitstreamBuffer(encoder_, &buffer) != NV_ENC_SUCCESS)
+            return Fail("nvEncCreateBitstreamBuffer failed");
+        bitstream_ = buffer.bitstreamBuffer;
+        width_ = width;
+        height_ = height;
+        fps_ = fps > 0 ? fps : 30;
+        return true;
+    }
+
+    void Stop()
+    {
+        if (functions_.nvEncDestroyBitstreamBuffer && bitstream_)
+        {
+            functions_.nvEncDestroyBitstreamBuffer(encoder_, bitstream_);
+            bitstream_ = nullptr;
+        }
+        for (auto &item : registered_)
+            if (functions_.nvEncUnregisterResource) functions_.nvEncUnregisterResource(encoder_, item.second);
+        registered_.clear();
+        if (functions_.nvEncDestroyEncoder && encoder_)
+        {
+            functions_.nvEncDestroyEncoder(encoder_);
+            encoder_ = nullptr;
+        }
+        functions_ = {};
+        if (module_)
+        {
+            FreeLibrary(module_);
+            module_ = nullptr;
+        }
+    }
+
+    bool RegisterTexture(ID3D11Texture2D *texture, NV_ENC_REGISTERED_PTR *out)
+    {
+        NV_ENC_REGISTER_RESOURCE reg = {};
+        reg.version = NV_ENC_REGISTER_RESOURCE_VER;
+        reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+        reg.resourceToRegister = texture;
+        reg.width = (uint32_t)width_;
+        reg.height = (uint32_t)height_;
+        reg.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+        reg.bufferUsage = NV_ENC_INPUT_IMAGE;
+        if (functions_.nvEncRegisterResource(encoder_, &reg) != NV_ENC_SUCCESS)
+            return Fail("nvEncRegisterResource failed");
+        registered_.push_back({texture, reg.registeredResource});
+        *out = reg.registeredResource;
+        return true;
+    }
+
+    bool Encode(NV_ENC_REGISTERED_PTR registered, std::vector<BYTE> &packet, long long &mapUs, long long &encodeUs, long long &lockUs)
+    {
+        double t0 = NowMs();
+        NV_ENC_MAP_INPUT_RESOURCE map = {};
+        map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
+        map.registeredResource = registered;
+        if (functions_.nvEncMapInputResource(encoder_, &map) != NV_ENC_SUCCESS)
+            return Fail("nvEncMapInputResource failed");
+        double t1 = NowMs();
+
+        NV_ENC_PIC_PARAMS picture = {};
+        picture.version = NV_ENC_PIC_PARAMS_VER;
+        picture.inputBuffer = map.mappedResource;
+        picture.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
+        picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
+        picture.inputTimeStamp = (uint64_t)(pts_ * 10000);
+        picture.outputBitstream = bitstream_;
+        if (functions_.nvEncEncodePicture(encoder_, &picture) != NV_ENC_SUCCESS)
+        {
+            functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
+            return Fail("nvEncEncodePicture failed");
+        }
+        double t2 = NowMs();
+
+        NV_ENC_LOCK_BITSTREAM lock = {};
+        lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+        lock.outputBitstream = bitstream_;
+        lock.doNotWait = 0;
+        if (functions_.nvEncLockBitstream(encoder_, &lock) != NV_ENC_SUCCESS)
+        {
+            functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
+            return Fail("nvEncLockBitstream failed");
+        }
+        double t3 = NowMs();
+        packet.assign((const BYTE *)lock.bitstreamBufferPtr, (const BYTE *)lock.bitstreamBufferPtr + lock.bitstreamSizeInBytes);
+        functions_.nvEncUnlockBitstream(encoder_, bitstream_);
+        functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
+        pts_ += 1000.0 / fps_;
+        mapUs = (long long)((t1 - t0) * 1000);
+        encodeUs = (long long)((t2 - t1) * 1000);
+        lockUs = (long long)((t3 - t2) * 1000);
+        return true;
+    }
+
+    const char *LastError() const { return lastError_; }
+
+private:
+    bool Fail(const char *what)
+    {
+        snprintf(lastError_, sizeof(lastError_), "%s", what);
+        Log("gpu nvenc %s", what);
+        return false;
+    }
+
+    HMODULE module_ = nullptr;
+    NV_ENCODE_API_FUNCTION_LIST functions_ = {};
+    void *encoder_ = nullptr;
+    NV_ENC_OUTPUT_PTR bitstream_ = nullptr;
+    std::vector<std::pair<ID3D11Texture2D *, NV_ENC_REGISTERED_PTR>> registered_;
+    int width_ = 0;
+    int height_ = 0;
+    int fps_ = 30;
+    double pts_ = 0;
+    char lastError_[256] = {};
+};
+
+class GpuH264Encoder
+{
+public:
+    ~GpuH264Encoder() { Stop(); }
+
+    bool Start(ID3D11Device *device, ID3D11DeviceContext *context, int captureWidth, int captureHeight,
+               int outWidth, int outHeight, int fps, int bitrate)
+    {
+        device_ = device;
+        context_ = context;
+        inWidth_ = captureWidth;
+        inHeight_ = captureHeight;
+        width_ = outWidth > 0 ? outWidth : captureWidth;
+        height_ = outHeight > 0 ? outHeight : captureHeight;
+        fps_ = fps > 0 ? fps : 30;
+        duration_ = 10000000LL / fps_;
+        if (!device_ || !context_ || inWidth_ <= 0 || inHeight_ <= 0 || width_ <= 0 || height_ <= 0)
+            return Fail("invalid device or size");
+
+        winrt::com_ptr<IDXGIDevice> dxgi;
+        if (FAILED(device_->QueryInterface(IID_PPV_ARGS(dxgi.put())))) return Fail("IDXGIDevice unavailable");
+        UINT resetToken = 0;
+        if (FAILED(MFCreateDXGIDeviceManager(&resetToken, manager_.put()))) return Fail("MFCreateDXGIDeviceManager failed");
+        if (FAILED(manager_->ResetDevice(dxgi.get(), resetToken))) return Fail("ResetDevice failed");
+        if (!CreateProcessor()) return false;
+        if (!CreateSlots()) return false;
+
+        // NVENC 直连优先：输入纹理就是 VideoProcessor 的 NV12 输出，省掉 MFT 事件往返。
+        if (nvEnc_.Start(device_, width_, height_, fps_, bitrate))
+        {
+            bool registered = true;
+            for (int i = 0; i < kSlots; i++)
+            {
+                if (!nvEnc_.RegisterTexture(slots_[i].nv12.get(), &slots_[i].nvencResource))
+                {
+                    registered = false;
+                    break;
+                }
+            }
+            if (registered) useNvEnc_ = true;
+            else nvEnc_.Stop();
+        }
+        if (!useNvEnc_ && !CreateMft(bitrate)) return false;
+
+        if (!useNvEnc_)
+        {
+            HRESULT hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+            if (SUCCEEDED(hr)) hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+            if (FAILED(hr)) return Fail("start streaming failed", hr);
+        }
+
+        running_ = true;
+        thread_ = std::thread(&GpuH264Encoder::ThreadMain, this);
+        return true;
+    }
+
+    void Stop()
+    {
+        if (stopping_.exchange(true)) return;
+        queueCv_.notify_all();
+        if (thread_.joinable()) thread_.join();
+        nvEnc_.Stop();
+        if (mft_)
+        {
+            mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        }
+        running_ = false;
+    }
+
+    bool Alive() const { return running_ && !stopping_; }
+    const char *LastError() const { return lastError_; }
+
+    // 在 WGC 回调线程调用。只做一次 GPU 拷贝，真正的颜色转换和编码在编码线程。
+    void Submit(ID3D11Texture2D *texture, double arrivedAt)
+    {
+        if (!running_ || stopping_) return;
+        std::lock_guard<std::mutex> guard(queueLock_);
+        int slot = pending_;
+        if (slot >= 0)
+        {
+            // 上一帧还没被编码线程取走，直接用新帧覆盖，旧帧丢弃。
+            g_gpuDrops++;
+        }
+        else
+        {
+            for (int i = 0; i < kSlots; i++)
+            {
+                if (!slots_[i].inFlight) { slot = i; break; }
+            }
+            if (slot < 0) { g_gpuDrops++; return; }
+        }
+        double copyStart = NowMs();
+        context_->CopyResource(slots_[slot].bgra.get(), texture);
+        double copyEnd = NowMs();
+        g_gpuCopyUs += (long long)((copyEnd - copyStart) * 1000);
+        g_gpuQueueUs += (long long)((copyEnd - arrivedAt) * 1000);
+        slots_[slot].submittedAt = copyEnd;
+        pending_ = slot;
+        queueCv_.notify_one();
+    }
+
+private:
+    static constexpr int kSlots = 3;
+
+    NvEncH264 nvEnc_;
+    bool useNvEnc_ = false;
+
+    struct Slot
+    {
+        winrt::com_ptr<ID3D11Texture2D> bgra;
+        winrt::com_ptr<ID3D11Texture2D> nv12;
+        winrt::com_ptr<ID3D11VideoProcessorInputView> inputView;
+        winrt::com_ptr<ID3D11VideoProcessorOutputView> outputView;
+        winrt::com_ptr<IMFSample> sample;
+        NV_ENC_REGISTERED_PTR nvencResource = nullptr;
+        double submittedAt = 0;
+        bool inFlight = false;
+    };
+
+    bool Fail(const char *what, HRESULT hr = 0)
+    {
+        if (hr)
+            snprintf(lastError_, sizeof(lastError_), "%s (0x%08lX)", what, (unsigned long)hr);
+        else
+            snprintf(lastError_, sizeof(lastError_), "%s", what);
+        Log("gpu %s", lastError_);
+        return false;
+    }
+
+    void SetError(const char *what, HRESULT hr = 0)
+    {
+        if (hr)
+            snprintf(lastError_, sizeof(lastError_), "%s (0x%08lX)", what, (unsigned long)hr);
+        else
+            snprintf(lastError_, sizeof(lastError_), "%s", what);
+        Log("gpu %s", lastError_);
+    }
+
+    bool CreateProcessor()
+    {
+        HRESULT hr = device_->QueryInterface(IID_PPV_ARGS(videoDevice_.put()));
+        if (FAILED(hr)) return Fail("ID3D11VideoDevice unavailable", hr);
+        hr = context_->QueryInterface(IID_PPV_ARGS(videoContext_.put()));
+        if (FAILED(hr)) return Fail("ID3D11VideoContext unavailable", hr);
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc = {};
+        desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        desc.InputWidth = (UINT)inWidth_;
+        desc.InputHeight = (UINT)inHeight_;
+        desc.OutputWidth = (UINT)width_;
+        desc.OutputHeight = (UINT)height_;
+        desc.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
+        hr = videoDevice_->CreateVideoProcessorEnumerator(&desc, enumerator_.put());
+        if (FAILED(hr)) return Fail("CreateVideoProcessorEnumerator failed", hr);
+        hr = videoDevice_->CreateVideoProcessor(enumerator_.get(), 0, processor_.put());
+        if (FAILED(hr)) return Fail("CreateVideoProcessor failed", hr);
+
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE inputColor = {};
+        inputColor.Usage = 0;
+        inputColor.RGB_Range = 0;
+        inputColor.YCbCr_Matrix = 1;
+        inputColor.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE outputColor = {};
+        outputColor.Usage = 0;
+        outputColor.RGB_Range = 0;
+        outputColor.YCbCr_Matrix = 1;
+        outputColor.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+        videoContext_->VideoProcessorSetStreamColorSpace(processor_.get(), 0, &inputColor);
+        videoContext_->VideoProcessorSetOutputColorSpace(processor_.get(), &outputColor);
+        videoContext_->VideoProcessorSetStreamFrameFormat(processor_.get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+        return true;
+    }
+
+    bool CreateMft(int bitrate)
+    {
+        MFT_REGISTER_TYPE_INFO outputInfo = { MFMediaType_Video, MFVideoFormat_H264 };
+        IMFActivate **acts = nullptr;
+        UINT32 count = 0;
+        HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &outputInfo, &acts, &count);
+        if (FAILED(hr)) return Fail("MFTEnumEx failed", hr);
+
+        // 先试 Microsoft AVC DX12 Encoder，再试 NVIDIA 的 MFT。Intel QSV 在虚拟显示器
+        // 下能通过类型协商但不出帧，不能作为编码路径。
+        for (int pass = 0; pass < 2 && !mft_; pass++)
+        {
+            for (UINT32 i = 0; i < count && !mft_; i++)
+            {
+                LPWSTR name = nullptr;
+                UINT32 length = 0;
+                acts[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length);
+                bool isDx12 = name && wcsstr(name, L"DX12") != nullptr;
+                bool isNvidia = name && wcsstr(name, L"NVIDIA") != nullptr;
+                bool wanted = pass == 0 ? isDx12 : isNvidia;
+                if (!wanted)
+                {
+                    if (name) CoTaskMemFree(name);
+                    continue;
+                }
+                IMFTransform *candidate = nullptr;
+                hr = acts[i]->ActivateObject(IID_PPV_ARGS(&candidate));
+                if (SUCCEEDED(hr) && candidate)
+                {
+                    bool usable = PrepareMft(candidate, bitrate);
+                    if (usable) mft_.attach(candidate);
+                    else candidate->Release();
+                }
+                if (name)
+                {
+                    char narrow[256] = {};
+                    WideCharToMultiByte(CP_UTF8, 0, name, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
+                    Log("gpu mft %s activate=%s usable=%d", narrow, SUCCEEDED(hr) ? "ok" : "fail", mft_ ? 1 : 0);
+                    CoTaskMemFree(name);
+                }
+            }
+        }
+        for (UINT32 i = 0; i < count; i++) if (acts[i]) acts[i]->Release();
+        CoTaskMemFree(acts);
+        if (!mft_) return Fail("no usable DX12/NVIDIA H.264 MFT");
+        return true;
+    }
+
+    bool PrepareMft(IMFTransform *candidate, int bitrate)
+    {
+        winrt::com_ptr<IMFAttributes> attrs;
+        if (FAILED(candidate->GetAttributes(attrs.put()))) return false;
+        UINT32 aware = 0, async = 0;
+        attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware);
+        if (!aware) { Log("gpu prep not d3d11 aware"); return false; }
+        attrs->GetUINT32(MF_TRANSFORM_ASYNC, &async);
+        if (async) attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
+
+        HRESULT hr = candidate->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)manager_.get());
+        if (FAILED(hr)) { Log("gpu prep set manager 0x%08lX", (unsigned long)hr); return false; }
+
+        auto output = MakeVideoType(MFVideoFormat_H264, (UINT32)width_, (UINT32)height_, (UINT32)fps_, (UINT32)bitrate);
+        if (!output) return false;
+        output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+        hr = candidate->SetOutputType(0, output.get(), 0);
+        if (FAILED(hr)) { Log("gpu prep set output 0x%08lX", (unsigned long)hr); return false; }
+        auto input = MakeVideoType(MFVideoFormat_NV12, (UINT32)width_, (UINT32)height_, (UINT32)fps_, 0);
+        if (!input) return false;
+        hr = candidate->SetInputType(0, input.get(), 0);
+        if (FAILED(hr)) { Log("gpu prep set input 0x%08lX", (unsigned long)hr); return false; }
+        // 不设它时 MFT 会先攒 8 帧才出第一个输出，端到端延迟会多出约 8 个帧间隔。
+        // 类型协商之后再设，Microsoft AVC DX12 Encoder 在协商前不认这个属性。
+        attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+
+        winrt::com_ptr<ICodecAPI> codec;
+        if (SUCCEEDED(candidate->QueryInterface(IID_PPV_ARGS(codec.put()))))
+        {
+            VARIANT value;
+            VariantInit(&value);
+            value.vt = VT_UI4;
+            value.ulVal = eAVEncCommonRateControlMode_CBR;
+            codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &value);
+            value.ulVal = (ULONG)bitrate;
+            codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+            // H.264 的 HRD 缓冲以字节计；缩到四分之一秒，保持 CBR 与目标码率不变。
+            value.ulVal = (ULONG)(bitrate / 32);
+            codec->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
+            value.ulVal = 4;
+            codec->SetValue(&CODECAPI_AVEncNumWorkerThreads, &value);
+            value.ulVal = 0;
+            codec->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &value);
+            value.ulVal = (ULONG)(fps_ * 2);
+            codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &value);
+            VariantClear(&value);
+            value.vt = VT_BOOL;
+            value.boolVal = VARIANT_TRUE;
+            codec->SetValue(&CODECAPI_AVLowLatencyMode, &value);
+            VariantClear(&value);
+        }
+        hr = candidate->QueryInterface(IID_PPV_ARGS(eventGenerator_.put()));
+        if (FAILED(hr)) { Log("gpu prep event generator 0x%08lX", (unsigned long)hr); return false; }
+        return true;
+    }
+
+    bool CreateSlots()
+    {
+        for (int i = 0; i < kSlots; i++)
+        {
+            D3D11_TEXTURE2D_DESC desc = {};
+            desc.Width = (UINT)inWidth_;
+            desc.Height = (UINT)inHeight_;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+            HRESULT hr = device_->CreateTexture2D(&desc, nullptr, slots_[i].bgra.put());
+            if (FAILED(hr)) return Fail("Create BGRA texture failed", hr);
+
+            D3D11_TEXTURE2D_DESC nv12 = desc;
+            nv12.Width = (UINT)width_;
+            nv12.Height = (UINT)height_;
+            nv12.Format = DXGI_FORMAT_NV12;
+            nv12.BindFlags = D3D11_BIND_RENDER_TARGET;
+            hr = device_->CreateTexture2D(&nv12, nullptr, slots_[i].nv12.put());
+            if (FAILED(hr)) return Fail("Create NV12 texture failed", hr);
+
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDesc = {};
+            inputDesc.FourCC = 0;
+            inputDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+            inputDesc.Texture2D.MipSlice = 0;
+            inputDesc.Texture2D.ArraySlice = 0;
+            hr = videoDevice_->CreateVideoProcessorInputView(slots_[i].bgra.get(), enumerator_.get(), &inputDesc, slots_[i].inputView.put());
+            if (FAILED(hr)) return Fail("CreateVideoProcessorInputView failed", hr);
+
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputDesc = {};
+            outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+            outputDesc.Texture2D.MipSlice = 0;
+            hr = videoDevice_->CreateVideoProcessorOutputView(slots_[i].nv12.get(), enumerator_.get(), &outputDesc, slots_[i].outputView.put());
+            if (FAILED(hr)) return Fail("CreateVideoProcessorOutputView failed", hr);
+
+            winrt::com_ptr<IMFMediaBuffer> mediaBuffer;
+            hr = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), slots_[i].nv12.get(), 0, FALSE, mediaBuffer.put());
+            if (FAILED(hr)) return Fail("MFCreateDXGISurfaceBuffer failed", hr);
+            hr = MFCreateSample(slots_[i].sample.put());
+            if (FAILED(hr)) return Fail("MFCreateSample failed", hr);
+            hr = slots_[i].sample->AddBuffer(mediaBuffer.get());
+            if (FAILED(hr)) return Fail("AddBuffer failed", hr);
+        }
+        return true;
+    }
+
+    void ThreadMain()
+    {
+        // Video MMCSS 让编码线程在桌面繁忙时仍按媒体周期被调度；退出时归还。
+        DWORD taskIndex = 0;
+        HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Video", &taskIndex);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        for (;;)
+        {
+            int slot = -1;
+            {
+                std::unique_lock<std::mutex> lock(queueLock_);
+                queueCv_.wait(lock, [&] { return stopping_ || pending_ >= 0; });
+                if (stopping_) break;
+                slot = pending_;
+                pending_ = -1;
+                slots_[slot].inFlight = true;
+            }
+            bool ok = EncodeSlot(slot);
+            {
+                std::lock_guard<std::mutex> guard(queueLock_);
+                slots_[slot].inFlight = false;
+            }
+            queueCv_.notify_all();
+            if (!ok)
+            {
+                running_ = false;
+                break;
+            }
+        }
+        if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    }
+
+    bool EncodeSlot(int slot)
+    {
+        if (useNvEnc_)
+        {
+            D3D11_VIDEO_PROCESSOR_STREAM nvStream = {};
+            nvStream.Enable = TRUE;
+            nvStream.OutputIndex = 0;
+            nvStream.InputFrameOrField = 0;
+            nvStream.pInputSurface = slots_[slot].inputView.get();
+            double nvConvertStart = NowMs();
+            HRESULT nvHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &nvStream);
+            double nvConvertEnd = NowMs();
+            if (FAILED(nvHr)) { SetError("VideoProcessorBlt failed", nvHr); return false; }
+            g_gpuConvertUs += (long long)((nvConvertEnd - nvConvertStart) * 1000);
+
+            std::vector<BYTE> packet;
+            long long mapUs = 0, encodeUs = 0, lockUs = 0;
+            if (!nvEnc_.Encode(slots_[slot].nvencResource, packet, mapUs, encodeUs, lockUs)) return false;
+            g_gpuInputUs += mapUs + encodeUs;
+            g_gpuOutputUs += lockUs;
+            g_gpuFrames++;
+            double nvEncMs = NowMs() - slots_[slot].submittedAt;
+            g_gpuEncUs += (long long)(nvEncMs * 1000);
+            if (!packet.empty()) BroadcastH264(packet.data(), packet.size(), nvEncMs);
+            return true;
+        }
+
+        D3D11_VIDEO_PROCESSOR_STREAM stream = {};
+        stream.Enable = TRUE;
+        stream.OutputIndex = 0;
+        stream.InputFrameOrField = 0;
+        stream.pInputSurface = slots_[slot].inputView.get();
+
+        double convertStart = NowMs();
+        HRESULT hr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &stream);
+        double convertEnd = NowMs();
+        if (FAILED(hr)) { SetError("VideoProcessorBlt failed", hr); return false; }
+        g_gpuConvertUs += (long long)((convertEnd - convertStart) * 1000);
+
+        hr = slots_[slot].sample->SetSampleTime(pts_);
+        if (FAILED(hr)) { SetError("SetSampleTime failed", hr); return false; }
+        hr = slots_[slot].sample->SetSampleDuration(duration_);
+        if (FAILED(hr)) { SetError("SetSampleDuration failed", hr); return false; }
+        pts_ += duration_;
+
+        double inputStart = NowMs();
+        hr = mft_->ProcessInput(0, slots_[slot].sample.get(), 0);
+        double inputEnd = NowMs();
+        if (FAILED(hr))
+        {
+            if (hr == MF_E_NOTACCEPTING) { g_gpuDrops++; return true; }
+            SetError("ProcessInput failed", hr);
+            return false;
+        }
+        g_gpuInputUs += (long long)((inputEnd - inputStart) * 1000);
+
+        if (!WaitOutput(slot)) return false;
+        double outputEnd = NowMs();
+        double encMs = outputEnd - slots_[slot].submittedAt;
+        g_gpuOutputUs += (long long)((outputEnd - inputEnd) * 1000);
+        g_gpuEncUs += (long long)(encMs * 1000);
+        g_gpuFrames++;
+        return true;
+    }
+
+    bool WaitOutput(int slot)
+    {
+        ULONGLONG deadline = GetTickCount64() + 1000;
+        for (;;)
+        {
+            if (stopping_) return false;
+            IMFMediaEvent *event = nullptr;
+            HRESULT hr = eventGenerator_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
+            if (hr == MF_E_NO_EVENTS_AVAILABLE)
+            {
+                if (GetTickCount64() > deadline) { SetError("MFT output timeout"); return false; }
+                Sleep(1);
+                continue;
+            }
+            if (FAILED(hr)) { SetError("GetEvent failed", hr); return false; }
+            MediaEventType type = MEUnknown;
+            HRESULT status = S_OK;
+            event->GetType(&type);
+            event->GetStatus(&status);
+            event->Release();
+            if (type == METransformHaveOutput)
+            {
+                if (FAILED(status)) { SetError("MFT output error", status); return false; }
+                return ProcessOutput(slot);
+            }
+            if (type == MEError) { SetError("MFT error event", status); return false; }
+        }
+    }
+
+    bool ProcessOutput(int slot)
+    {
+        MFT_OUTPUT_STREAM_INFO info = {};
+        HRESULT hr = mft_->GetOutputStreamInfo(0, &info);
+        if (FAILED(hr)) { SetError("GetOutputStreamInfo failed", hr); return false; }
+        const bool providesSamples = (info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
+
+        MFT_OUTPUT_DATA_BUFFER output = {};
+        output.dwStreamID = 0;
+        winrt::com_ptr<IMFSample> allocated;
+        if (!providesSamples)
+        {
+            hr = MFCreateSample(allocated.put());
+            if (FAILED(hr)) { SetError("MFCreateSample output failed", hr); return false; }
+            winrt::com_ptr<IMFMediaBuffer> outputBuffer;
+            DWORD size = info.cbSize ? info.cbSize : (DWORD)(width_ * height_ * 3 / 2);
+            hr = MFCreateMemoryBuffer(size, outputBuffer.put());
+            if (FAILED(hr)) { SetError("MFCreateMemoryBuffer failed", hr); return false; }
+            allocated->AddBuffer(outputBuffer.get());
+            output.pSample = allocated.get();
+        }
+
+        DWORD status = 0;
+        hr = mft_->ProcessOutput(0, 1, &output, &status);
+        if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
+        {
+            if (output.pSample && output.pSample != allocated.get()) output.pSample->Release();
+            if (output.pEvents) output.pEvents->Release();
+            return RenegotiateOutput();
+        }
+        if (FAILED(hr))
+        {
+            if (output.pSample && output.pSample != allocated.get()) output.pSample->Release();
+            if (output.pEvents) output.pEvents->Release();
+            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
+            SetError("ProcessOutput failed", hr);
+            return false;
+        }
+
+        IMFSample *sample = output.pSample ? output.pSample : allocated.get();
+        if (sample)
+        {
+            winrt::com_ptr<IMFMediaBuffer> contiguous;
+            if (SUCCEEDED(sample->ConvertToContiguousBuffer(contiguous.put())))
+            {
+                BYTE *data = nullptr;
+                DWORD maxLength = 0, currentLength = 0;
+                if (SUCCEEDED(contiguous->Lock(&data, &maxLength, &currentLength)) && currentLength > 0)
+                {
+                    double encMs = NowMs() - slots_[slot].submittedAt;
+                    BroadcastH264(data, currentLength, encMs);
+                }
+                if (data) contiguous->Unlock();
+            }
+        }
+        if (output.pSample && output.pSample != allocated.get()) output.pSample->Release();
+        if (output.pEvents) output.pEvents->Release();
+        return true;
+    }
+
+    bool RenegotiateOutput()
+    {
+        for (DWORD index = 0; index < 8; index++)
+        {
+            winrt::com_ptr<IMFMediaType> type;
+            HRESULT hr = mft_->GetOutputAvailableType(0, index, type.put());
+            if (hr == MF_E_NO_MORE_TYPES) break;
+            if (SUCCEEDED(hr) && SUCCEEDED(mft_->SetOutputType(0, type.get(), 0))) return true;
+        }
+        SetError("output type renegotiation failed");
+        return false;
+    }
+
+    ID3D11Device *device_ = nullptr;
+    ID3D11DeviceContext *context_ = nullptr;
+    winrt::com_ptr<ID3D11VideoDevice> videoDevice_;
+    winrt::com_ptr<ID3D11VideoContext> videoContext_;
+    winrt::com_ptr<ID3D11VideoProcessorEnumerator> enumerator_;
+    winrt::com_ptr<ID3D11VideoProcessor> processor_;
+    winrt::com_ptr<IMFDXGIDeviceManager> manager_;
+    winrt::com_ptr<IMFTransform> mft_;
+    winrt::com_ptr<IMFMediaEventGenerator> eventGenerator_;
+    Slot slots_[kSlots];
+    int inWidth_ = 0, inHeight_ = 0, width_ = 0, height_ = 0, fps_ = 30;
+    LONGLONG duration_ = 0, pts_ = 0;
+    std::thread thread_;
+    std::mutex queueLock_;
+    std::condition_variable queueCv_;
+    int pending_ = -1;
+    std::atomic<bool> running_{ false }, stopping_{ false };
+    char lastError_[256] = "unknown";
+};
+
+// H.264 MFT 输出 Annex-B；按现有协议切出访问单元后广播。
+static void BroadcastH264(const BYTE *data, size_t size, double encMs)
+{
+    std::vector<BYTE> buffer(data, data + size);
+    auto spans = SplitNals(buffer, Codec::H264);
+    if (spans.empty()) return;
+    size_t usable = spans.back().end;
+    if (!IsVcl(Codec::H264, spans.back().type)) usable = spans.back().begin;
+    if (usable == 0) return;
+    bool key = false;
+    for (auto &span : spans) if (IsKeyNal(Codec::H264, span.type)) { key = true; break; }
+    long long seq = g_outSeq++;
+    if (seq < 5 || (seq % 30) == 0) Log("out seq=%lld enc_ms=%.1f key=%d size=%zu gpu=1", seq, encMs, (int)key, usable);
+    Broadcast(buffer.data(), (int)usable, key);
+}
+
 int main(int argc, char **argv)
 {
     // WGC 起不来时会退到 GDI，那条路用 GetSystemMetrics 定抓帧尺寸。进程是 DPI-unaware 时
@@ -294,6 +1084,7 @@ int main(int argc, char **argv)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::string ffmpeg, encoder = "h264_nvenc", logPath, ffExtra, captureMode = "auto", scaleArg;
     int fps = 30, bitrate = 8000000, port = 17800, seconds = 0, quality = 0;
+    bool gpuEnabled = true;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--ffmpeg") && i + 1 < argc) ffmpeg = argv[++i];
@@ -306,6 +1097,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ffargs") && i + 1 < argc) ffExtra = argv[++i];
         else if (!strcmp(argv[i], "--capture") && i + 1 < argc) captureMode = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scaleArg = argv[++i];
+        else if (!strcmp(argv[i], "--no-gpu")) gpuEnabled = false;
     }
     if (!logPath.empty()) g_log = fopen(logPath.c_str(), "wb");
     if (ffmpeg.empty()) { Log("missing --ffmpeg"); return 2; }
@@ -319,16 +1111,46 @@ int main(int argc, char **argv)
 
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
+    const HRESULT mfStart = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    if (FAILED(mfStart)) Log("mfstartup failed 0x%08lX", (unsigned long)mfStart);
+
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> context;
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                   levels, 2, D3D11_SDK_VERSION, device.put(), &got, context.put());
-    if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    UINT deviceFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    // 默认适配器可能是核显或虚拟显示器；硬件 MFT 只在独立显卡的 D3D device 上可用。
+    com_ptr<IDXGIAdapter1> encodeAdapter;
+    {
+        com_ptr<IDXGIFactory1> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
+        {
+            for (UINT i = 0;; i++)
+            {
+                com_ptr<IDXGIAdapter1> adapter;
+                if (factory->EnumAdapters1(i, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
+                DXGI_ADAPTER_DESC1 desc = {};
+                adapter->GetDesc1(&desc);
+                if (desc.VendorId == 0x10DE) { encodeAdapter = adapter; break; }
+            }
+        }
+    }
+    HRESULT hr = D3D11CreateDevice(encodeAdapter.get(), encodeAdapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                                   nullptr, deviceFlags, levels, 2, D3D11_SDK_VERSION, device.put(), &got, context.put());
+    if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, deviceFlags,
                                           levels, 2, D3D11_SDK_VERSION, device.put(), &got, context.put());
+    if (FAILED(hr))
+    {
+        // 没有视频支持时仍可走 WGC + ffmpeg 的 CPU 回读路径。
+        deviceFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        hr = D3D11CreateDevice(encodeAdapter.get(), encodeAdapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                               nullptr, deviceFlags, levels, 2, D3D11_SDK_VERSION, device.put(), &got, context.put());
+        gpuEnabled = false;
+    }
     if (FAILED(hr)) { Log("d3d11 failed 0x%08lX", (unsigned long)hr); return 3; }
-    Log("d3d11 ok feature_level=0x%04X", (unsigned)got);
+    com_ptr<ID3D10Multithread> multithread;
+    if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(multithread.put())))) multithread->SetMultithreadProtected(TRUE);
+    Log("d3d11 ok feature_level=0x%04X video=%d", (unsigned)got, gpuEnabled ? 1 : 0);
 
     com_ptr<IDXGIDevice> dxgiDevice;
     check_hresult(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put())));
@@ -336,7 +1158,7 @@ int main(int argc, char **argv)
     check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.get(), reinterpret_cast<::IInspectable **>(winrt::put_abi(winrtDevice))));
 
     // 捕获后端：WGC 是首选（GPU、变化驱动）；子会话里被系统拒绝时退回 GDI BitBlt。
-    HMONITOR monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR monitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
     wgc::GraphicsCaptureItem item{ nullptr };
     int width = 0, height = 0;
     if (captureMode != "gdi")
@@ -365,11 +1187,40 @@ int main(int argc, char **argv)
     if (width <= 0 || height <= 0) { Log("no capture surface"); return 3; }
     const bool useWgc = item != nullptr;
 
-    EncoderPipe encoder2;
-    if (!encoder2.Start(ffmpeg, encoder, codec, width, height, outWidth, outHeight, fps, bitrate, ffExtra)) return 4;
+    // GPU 只替换默认的 h264_nvenc 路径；其它编码器保持 ffmpeg，避免忽略用户选择。
+    const bool wantGpu = gpuEnabled && codec == Codec::H264 && encoder == "h264_nvenc";
+    std::unique_ptr<GpuH264Encoder> gpu;
+    std::unique_ptr<EncoderPipe> encoder2;
+    bool gpuActive = false;
+    if (wantGpu)
+    {
+        gpu = std::make_unique<GpuH264Encoder>();
+        if (gpu->Start(device.get(), context.get(), width, height, outWidth, outHeight, fps, bitrate)) gpuActive = true;
+        else { Log("gpu h264 unavailable, fallback to ffmpeg: %s", gpu->LastError()); gpu.reset(); }
+    }
+    if (!gpuActive)
+    {
+        encoder2 = std::make_unique<EncoderPipe>();
+        if (!encoder2->Start(ffmpeg, encoder, codec, width, height, outWidth, outHeight, fps, bitrate, ffExtra)) return 4;
+    }
+    Log("encode path=%s", gpuActive ? (useWgc ? "gpu-nvenc" : "gpu-nvenc-gdi") : "ffmpeg");
 
     com_ptr<ID3D11Texture2D> staging;
-    if (useWgc)
+    com_ptr<ID3D11Texture2D> gdiTexture;
+    if (!useWgc && gpuActive)
+    {
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        check_hresult(device->CreateTexture2D(&desc, nullptr, gdiTexture.put()));
+    }
+    if (useWgc && !gpuActive)
     {
         D3D11_TEXTURE2D_DESC desc = {};
         desc.Width = width;
@@ -402,6 +1253,9 @@ int main(int argc, char **argv)
             if (client == INVALID_SOCKET) return;
             int one = 1;
             setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+            // 客户端不读时 send 不能无限期拖住编码线程。
+            DWORD sendTimeout = 100;
+            setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&sendTimeout, sizeof(sendTimeout));
             std::lock_guard<std::mutex> guard(g_clientsLock);
             g_clients.push_back(client);
             Log("client connected, total=%zu", g_clients.size());
@@ -418,9 +1272,12 @@ int main(int argc, char **argv)
     wgc::Direct3D11CaptureFramePool pool{ nullptr };
     wgc::GraphicsCaptureSession session{ nullptr };
     winrt::event_token token{};
+    std::atomic<bool> stopping{ false };
+    std::thread gdi;
     if (useWgc)
     {
-        pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(winrtDevice, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, item.Size());
+        // 两帧足够一帧在编码、一帧在等到编码线程；更多缓冲只会把旧帧留在队列里。
+        pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(winrtDevice, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, item.Size());
         session = pool.CreateCaptureSession(item);
         // 光标由接手页在本地绘制；不把它合成进视频，避免视频延迟在画面上留下重影。
         try { session.IsCursorCaptureEnabled(false); } catch (...) {}
@@ -435,8 +1292,11 @@ int main(int argc, char **argv)
 
         token = pool.FrameArrived([&](wgc::Direct3D11CaptureFramePool const &, winrt::Windows::Foundation::IInspectable const &)
         {
+            double arrivedAt = NowMs();
             auto frame = pool.TryGetNextFrame();
             if (!frame) return;
+            // 回调被调度晚时帧池可能排着旧帧；只把最新一帧交给编码线程。
+            while (auto next = pool.TryGetNextFrame()) frame = next;
             auto contentSize = frame.ContentSize();
             if (contentSize.Width != captureWidth.load() || contentSize.Height != captureHeight.load())
             {
@@ -454,6 +1314,11 @@ int main(int argc, char **argv)
             auto access = surface.as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
             com_ptr<ID3D11Texture2D> texture;
             if (FAILED(access->GetInterface(guid_of<ID3D11Texture2D>(), texture.put_void()))) return;
+            if (gpuActive)
+            {
+                gpu->Submit(texture.get(), arrivedAt);
+            }
+            else
             {
                 std::lock_guard<std::mutex> guard(writeLock);
                 context->CopyResource(staging.get(), texture.get());
@@ -463,7 +1328,7 @@ int main(int argc, char **argv)
                 // ffmpeg 的 rawvideo 需要紧密打包的行；D3D 的行跨度通常等于 width*4，但不保证
                 if ((int)mapped.RowPitch == width * 4)
                 {
-                    encoder2.WriteFrame((const BYTE *)mapped.pData, (size_t)width * height * 4);
+                    encoder2->WriteFrame((const BYTE *)mapped.pData, (size_t)width * height * 4);
                 }
                 else
                 {
@@ -471,7 +1336,7 @@ int main(int argc, char **argv)
                     if ((int)packed.size() < width * height * 4) packed.resize((size_t)width * height * 4);
                     for (int y = 0; y < height; y++)
                         memcpy(packed.data() + (size_t)y * width * 4, (const BYTE *)mapped.pData + (size_t)y * mapped.RowPitch, (size_t)width * 4);
-                    encoder2.WriteFrame(packed.data(), (size_t)width * height * 4);
+                    encoder2->WriteFrame(packed.data(), (size_t)width * height * 4);
                 }
                 context->Unmap(staging.get(), 0);
             }
@@ -488,7 +1353,7 @@ int main(int argc, char **argv)
     {
         // 子会话里 WGC 被系统拒绝（E_ACCESSDENIED）时的后备：定时 BitBlt 屏幕 DC。
         // 帧直接从 DIB 进编码器，没有 GPU 拷贝，1280×800 单帧约 25 ms。
-        std::thread gdi([&]()
+        gdi = std::thread([&]()
         {
             HDC screen = GetDC(nullptr);
             HDC mem = CreateCompatibleDC(screen);
@@ -504,14 +1369,20 @@ int main(int argc, char **argv)
             if (dib == nullptr || bits == nullptr) { Log("gdi dib failed"); return; }
             HGDIOBJ old = SelectObject(mem, dib);
             const double interval = 1000.0 / (fps > 0 ? fps : 30);
-            while (encoder2.Alive())
+            while (!stopping && (gpuActive ? gpu->Alive() : (encoder2 && encoder2->Alive())))
             {
                 double started = NowMs();
                 // CAPTUREBLT：不加时拿不到分层/合成窗口的内容，Chrome 的 canvas 会变成页面底色
                 BitBlt(mem, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
+                if (gpuActive)
+                {
+                    context->UpdateSubresource(gdiTexture.get(), 0, nullptr, bits, (UINT)width * 4, 0);
+                    gpu->Submit(gdiTexture.get(), started);
+                }
+                else
                 {
                     std::lock_guard<std::mutex> guard(writeLock);
-                    encoder2.WriteFrame((const BYTE *)bits, (size_t)width * height * 4);
+                    encoder2->WriteFrame((const BYTE *)bits, (size_t)width * height * 4);
                 }
                 writeTimes[writeSeq.load() % 512] = started;
                 writeSeq++;
@@ -525,13 +1396,15 @@ int main(int argc, char **argv)
             DeleteDC(mem);
             ReleaseDC(nullptr, screen);
         });
-        gdi.detach();
         Log("capture gdi started");
     }
 
-    // 编码输出：读 ffmpeg stdout，切访问单元并广播
-    std::thread reader([&]()
+    // 编码输出：GPU 路径由 MFT 输出线程广播；ffmpeg 路径读 stdout 切访问单元。
+    std::thread reader;
+    if (!gpuActive)
     {
+        reader = std::thread([&]()
+        {
         std::vector<BYTE> buffer;
         BYTE chunk[65536];
         // H.264/HEVC：按 Annex-B 起始码切，末尾参数集留到下一批
@@ -583,7 +1456,7 @@ int main(int argc, char **argv)
         for (;;)
         {
             DWORD read = 0;
-            if (!ReadFile(encoder2.Output(), chunk, sizeof(chunk), &read, nullptr) || read == 0)
+            if (!ReadFile(encoder2->Output(), chunk, sizeof(chunk), &read, nullptr) || read == 0)
             {
                 Log("ffmpeg stdout ended");
                 return;
@@ -595,8 +1468,9 @@ int main(int argc, char **argv)
             }
             else if (!pumpAnnexB()) continue;
         }
-    });
-    reader.detach();
+        });
+        reader.detach();
+    }
 
     double start = NowMs();
     long long lastStats = 0;
@@ -605,24 +1479,41 @@ int main(int argc, char **argv)
         Sleep(500);
         double elapsed = (NowMs() - start) / 1000.0;
         if (seconds > 0 && elapsed > seconds) break;
-        if (!encoder2.Alive()) { Log("encoder exited"); break; }
+        if (gpuActive ? !gpu->Alive() : (encoder2 && !encoder2->Alive())) { Log("encoder exited"); break; }
         if (g_frames - lastStats >= 30 || elapsed < 2)
         {
             lastStats = g_frames;
-            Log("stats t=%.1fs capture_fps=%.1f out_frames=%lld key=%lld bytes=%lld mbit=%.2f clients=%zu dropped=%d idle_ms=%.0f",
+            long long gpuCount = g_gpuFrames.load(), sendCount = g_sendCount.load();
+            Log("stats t=%.1fs capture_fps=%.1f out_frames=%lld key=%lld bytes=%lld mbit=%.2f clients=%zu dropped=%d idle_ms=%.0f gpu=%d gpu_drops=%lld gpu_enc_ms=%.1f gpu_copy_ms=%.2f gpu_queue_ms=%.2f gpu_convert_ms=%.2f gpu_input_ms=%.2f gpu_output_ms=%.1f tcp_send_ms=%.2f",
                 elapsed, captureFrames / elapsed, g_frames.load(), g_keyFrames.load(), g_bytes.load(),
                 elapsed > 0 ? g_bytes * 8.0 / elapsed / 1e6 : 0.0,
-                (size_t)g_clients.size(), g_droppedClients.load(), NowMs() - lastFrameAt.load());
+                (size_t)g_clients.size(), g_droppedClients.load(), NowMs() - lastFrameAt.load(),
+                gpuActive ? 1 : 0, g_gpuDrops.load(),
+                gpuCount > 0 ? g_gpuEncUs.load() / (double)gpuCount / 1000.0 : 0.0,
+                gpuCount > 0 ? g_gpuCopyUs.load() / (double)gpuCount / 1000.0 : 0.0,
+                gpuCount > 0 ? g_gpuQueueUs.load() / (double)gpuCount / 1000.0 : 0.0,
+                gpuCount > 0 ? g_gpuConvertUs.load() / (double)gpuCount / 1000.0 : 0.0,
+                gpuCount > 0 ? g_gpuInputUs.load() / (double)gpuCount / 1000.0 : 0.0,
+                gpuCount > 0 ? g_gpuOutputUs.load() / (double)gpuCount / 1000.0 : 0.0,
+                sendCount > 0 ? g_sendUs.load() / (double)sendCount / 1000.0 : 0.0);
         }
     }
 
+    stopping = true;
+    if (gdi.joinable()) gdi.join();
     if (useWgc)
     {
         session.Close();
         pool.FrameArrived(token);
     }
+    if (gpu)
+    {
+        gpu->Stop();
+        gpu.reset();
+    }
     Log("exit capture=%lld out=%lld", captureFrames.load(), g_frames.load());
     if (g_log) fclose(g_log);
+    MFShutdown();
     WSACleanup();
     return 0;
 }

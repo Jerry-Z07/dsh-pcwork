@@ -136,7 +136,7 @@ $clArgs = @(
   "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS",
   "/I", "native\winrt\generated"
 )
-$libs = @("windowsapp.lib", "d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "gdi32.lib")
+$libs = @("windowsapp.lib", "d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "gdi32.lib", "mfplat.lib", "mfuuid.lib")
 
 Invoke-Native "cl.exe" ($clArgs + @(
   "native\capture\wgc_probe.cpp",

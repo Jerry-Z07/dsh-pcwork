@@ -70,9 +70,9 @@
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
 | `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找，找不到时 `open` 仍成功、预览流报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；也可固定 `hevc` / `av1` |
-| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前插 `-vf scale` |
+| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。NVENC GPU 路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
 | `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
-| `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数 |
+| `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数，NVENC GPU 路径不使用 |
 | `streamWaitMs` | `4000` | 每个编码器等首帧的最长时间，超时就换下一个、进程一并收掉 |
 
 ### 桌面服务与登录项
@@ -180,7 +180,16 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 
 ## 画质与带宽
 
-面板按 `streamCodec` 选编码：`pcwork-stream` 在子会话里调 ffmpeg 硬件编码，宿主把 ffmpeg 的输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
+面板按 `streamCodec` 和当前 GPU 选择编码后端。H.264 只有在 `encoder=h264_nvenc` 时启用 GPU 零拷贝链路：WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。NVENC 启动失败时尝试 Microsoft AVC DX12 MFT，仍失败则退回 ffmpeg，并在 `stream.log` 写明 `gpu h264 unavailable, fallback to ffmpeg` 及原因。
+
+| GPU | H.264 编码后端 | 零拷贝 | 说明 |
+| --- | --- | --- | --- |
+| NVIDIA | `h264_nvenc`（NVENC） | 是 | NVENC 不可用时试 Microsoft AVC DX12 MFT |
+| AMD | `h264_amf`（ffmpeg） | 否 | 硬件编码，保留 CPU 回读 |
+| Intel | `h264_qsv`（ffmpeg） | 否 | 硬件编码，保留 CPU 回读 |
+| 无硬件编码器 | `libx264`（ffmpeg） | 否 | 软件编码 |
+
+AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保持可用，但延迟不会达到 NVENC 的 6–8ms。HEVC、AV1 和所有 ffmpeg 回退路径仍由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
 
 | 编码 | 条件 | 出帧 | 带宽 |
 | --- | --- | --- | --- |
@@ -192,9 +201,9 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 
 截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket，见上文。
 
-`POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。分辨率缩放在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
+`POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。NVENC GPU 路径的分辨率缩放由 VideoProcessor 做，其它路径在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
 
-采集优先用 WGC；子会话里拿不到图形捕获（`CreateForMonitor` 返回 `0x80070005`）时退回 GDI BitBlt，链路照样出流。GDI 读的是桌面 DC，抓不到 GPU 合成层，WebGL/Canvas 区域会退化成页面背景，只是保底路径。
+采集优先用 WGC；子会话里拿不到图形捕获（`CreateForMonitor` 返回 `0x80070005` 或 `0x80070057`）时退回 GDI BitBlt，链路照样出流。GDI 读的是桌面 DC，抓不到 GPU 合成层，WebGL/Canvas 区域会退化成页面背景，只是保底路径。
 
 ---
 
