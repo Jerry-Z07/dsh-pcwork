@@ -121,6 +121,18 @@ test('backendOfEncoder 把编码器名归到状态接口的四个后端', () => 
   assert.equal(backendOfEncoder('libsvtav1'), 'ffmpeg')
 })
 
+test('三家硬件后端都不解析 ffmpeg，只有软件编码走 ffmpeg', () => {
+  const hardware = [
+    'h264_nvenc', 'hevc_nvenc', 'av1_nvenc',
+    'h264_qsv', 'hevc_qsv', 'av1_qsv',
+    'h264_amf', 'hevc_amf', 'av1_amf',
+  ]
+  for (const encoder of hardware) assert.notEqual(backendOfEncoder(encoder), 'ffmpeg', encoder)
+  for (const encoder of ['libx264', 'libx265', 'libsvtav1']) {
+    assert.equal(backendOfEncoder(encoder), 'ffmpeg', encoder)
+  }
+})
+
 test('encodersForCodec 固定编码族时只试该族，auto 才走升级阶梯', () => {
   assert.deepEqual(encodersForCodec('h264'), ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264'])
   assert.deepEqual(encodersForCodec('hevc'), ['hevc_nvenc', 'hevc_qsv', 'hevc_amf', 'libx265'])
