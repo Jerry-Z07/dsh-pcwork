@@ -28,22 +28,25 @@ test('spsProfile 取 SPS 的 profile / 约束 / level', () => {
   assert.equal(spsProfile([Buffer.from([0x65])]), undefined)
 })
 
-test('WebRtcHub 只对 H.264 报告 available，非 H.264 直接拒绝', () => {
-  const h264 = new WebRtcHub({ codec: 'h264' })
-  assert.equal(h264.available, true)
-  h264.close()
+test('WebRtcHub 认 H.264、HEVC、AV1，其它编码器直接拒绝', () => {
+  for (const codec of ['h264', 'hevc', 'av1']) {
+    const hub = new WebRtcHub({ codec })
+    assert.equal(hub.available, true, codec)
+    assert.equal(hub.state().codec, codec)
+    hub.close()
+  }
 
-  const hevc = new WebRtcHub({ codec: 'hevc' })
-  assert.equal(hevc.available, false)
+  const vp9 = new WebRtcHub({ codec: 'vp9' })
+  assert.equal(vp9.available, false)
   const sent = []
   let closed = null
-  hevc.attach({
+  vp9.attach({
     sendText: (text) => sent.push(JSON.parse(text)),
     close: (code, reason) => { closed = { code, reason } },
   })
   assert.equal(sent[0].code, 'webrtc_unavailable')
   assert.equal(closed.code, 1003)
-  hevc.close()
+  vp9.close()
 })
 
 test('WebRtcHub 在关键帧里记录 SPS profile，状态只报概况', () => {
@@ -84,5 +87,29 @@ test('等待关键帧期间页面断开，不会留下收不到 onclose 的观�
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(hub.viewers, 0)
   assert.equal(client.closed, null)
+  hub.close()
+})
+
+test('HEVC 关键帧到位后建观看端，不需要 H.264 的 SPS profile', async () => {
+  const hub = new WebRtcHub({ codec: 'hevc' })
+  // HEVC 的 VPS/SPS/PPS 与 IDR 片，NAL 头两字节里的类型位与 H.264 不同
+  hub.push(1, annexB([0x40, 0x01, 0x0c], [0x42, 0x01, 0x01], [0x44, 0x01, 0xc0], [0x26, 0x01, 0xaf]))
+  const client = { sent: [], sendText(text) { client.sent.push(JSON.parse(text)) }, close() {} }
+  hub.attach(client)
+  client.onmessage(JSON.stringify({ type: 'ready' }), false)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(hub.viewers, 1)
+  assert.equal(hub.state().codec, 'hevc')
+  hub.close()
+})
+
+test('AV1 关键帧是裸 OBU，直接整包交给 packetizer', async () => {
+  const hub = new WebRtcHub({ codec: 'av1' })
+  hub.push(1, Buffer.from([0x12, 0x00, 0x0a, 0x0b, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00]))
+  const client = { sent: [], sendText(text) { client.sent.push(JSON.parse(text)) }, close() {} }
+  hub.attach(client)
+  client.onmessage(JSON.stringify({ type: 'ready' }), false)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(hub.viewers, 1)
   hub.close()
 })
