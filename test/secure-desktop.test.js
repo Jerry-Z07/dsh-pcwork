@@ -154,10 +154,12 @@ test('dispose 带 token 停止启动器侧桥', async (t) => {
 })
 
 test('安全桌面页只按父页面 hello 给出的 origin 回包', () => {
-  const html = securePage()
+  const html = securePage({ apiRoute: '/pcwork/api' })
   assert.match(html, /pcwork-secure/)
   assert.match(html, /pcwork-secure-hello/)
   assert.match(html, /parentOrigin/)
   assert.match(html, /event\.origin/)
+  assert.match(html, /var apiRoute = "\/pcwork\/api"/)
+  assert.match(html, /apiRoute \+ '\/secure\/input'/)
   assert.doesNotMatch(html, /'\*'/)
 })
