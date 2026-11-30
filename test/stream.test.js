@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { av1CodecString, codecOfEncoder, codecString, findSequenceHeader, framePayload, hevcCodecString, splitNals, PreviewStream } from '../lib/stream.js'
 import { encodersForCodec } from '../lib/options.js'
+import { filterEncodersByProbe, parseProbeOutput, probeStream } from '../lib/stream-probe.js'
 
 function nalsBuffer(...nals) {
   return Buffer.concat(nals.flatMap((nal) => [Buffer.from([0, 0, 1]), Buffer.from(nal)]))
@@ -120,6 +121,57 @@ test('encodersForCodec 固定编码族时只试该族，auto 才走升级阶梯'
   assert.equal(encodersForCodec('auto').at(-1), 'libx264')
   // 未知编码名按 auto 兜底，不返回空数组让流永远起不来
   assert.deepEqual(encodersForCodec('vp9'), encodersForCodec('auto'))
+})
+
+test('parseProbeOutput 跳过日志行，只认带 probe 标记的 JSON', () => {
+  const stdout = 'log line\n{"probe":1,"backends":[]}\n'
+  assert.deepEqual(parseProbeOutput(stdout), { probe: 1, backends: [] })
+  assert.equal(parseProbeOutput('not json'), undefined)
+})
+
+test('filterEncodersByProbe 只去掉 NVENC 明确不支持的 codec', () => {
+  const probe = {
+    backends: [
+      { id: 'nvenc', available: true, codecs: [{ id: 'h264', maxWidth: 4096, maxHeight: 4096 }] },
+      { id: 'onevpl', available: true, codecs: [] },
+    ],
+  }
+  assert.deepEqual(filterEncodersByProbe(encodersForCodec('auto'), probe), [
+    'av1_qsv', 'hevc_qsv', 'av1_amf', 'hevc_amf', 'h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264',
+  ])
+})
+
+test('filterEncodersByProbe 在 NVENC 不可用时去掉全部 NVENC 候选', () => {
+  const probe = { backends: [{ id: 'nvenc', available: false, codecs: [] }] }
+  assert.deepEqual(filterEncodersByProbe(encodersForCodec('h264'), probe), ['h264_qsv', 'h264_amf', 'libx264'])
+})
+
+test('filterEncodersByProbe 没有对应厂商适配器时去掉 QSV / AMF 候选', () => {
+  const probe = {
+    adapters: [{ vendorId: 4318, software: false }],
+    backends: [{ id: 'nvenc', available: true, codecs: [{ id: 'h264', maxWidth: 4096, maxHeight: 4096 }] }],
+  }
+  assert.deepEqual(filterEncodersByProbe(encodersForCodec('auto'), probe), [
+    'h264_nvenc', 'libx264',
+  ])
+})
+
+test('filterEncodersByProbe 没有探测结果或没有 nvenc 后端时保持原顺序', () => {
+  const encoders = encodersForCodec('h264')
+  assert.deepEqual(filterEncodersByProbe(encoders, undefined), encoders)
+  assert.deepEqual(filterEncodersByProbe(encoders, { backends: [{ id: 'onevpl', codecs: [] }] }), encoders)
+})
+
+test('filterEncodersByProbe 按出流尺寸过滤超过编码器上限的 NVENC', () => {
+  const probe = {
+    backends: [{ id: 'nvenc', available: true, codecs: [{ id: 'h264', maxWidth: 4096, maxHeight: 4096 }] }],
+  }
+  assert.deepEqual(filterEncodersByProbe(['h264_nvenc', 'libx264'], probe, { width: 5120, height: 2880 }), ['libx264'])
+  assert.deepEqual(filterEncodersByProbe(['h264_nvenc', 'libx264'], probe, { width: 2560, height: 1440 }), ['h264_nvenc', 'libx264'])
+})
+
+test('probeStream 找不到可执行文件时返回 undefined，交给原顺序兜底', async () => {
+  assert.equal(await probeStream('pcwork-stream-not-installed.exe', 200), undefined)
 })
 
 // 下面两条用假的 TCP 帧服务驱动扇出：不需要编码器，只按上游协议写字节。

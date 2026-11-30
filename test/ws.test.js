@@ -121,6 +121,23 @@ test('客户端的 ping 得到 pong，数据帧按单向通道拒绝并回 1003'
   assert.equal(closeFrame.readUInt16BE(closeAt + 2), 1003)
 })
 
+test('心跳超时关闭没有响应的连接', async (t) => {
+  let peer
+  const port = await withServer(t, (request, socket, head) => {
+    peer = WsConnection.accept(request, socket, head)
+    peer.startHeartbeat({ intervalMs: 20, timeoutMs: 50 })
+  })
+  const socket = await openSocket(port)
+  t.after(() => socket.destroy())
+  handshake(socket)
+  await readUntil(socket, '\r\n\r\n')
+  const closed = new Promise((resolve) => { peer.onclose = resolve })
+  const received = await readUntil(socket, Buffer.from([0x88]))
+  await closed
+  const closeAt = received.indexOf(Buffer.from([0x88]))
+  assert.equal(received.readUInt16BE(closeAt + 2), 1001)
+})
+
 test('接手页 opt-in 后收到客户端文本与二进制，帧上限按连接生效', async (t) => {
   const messages = []
   let received

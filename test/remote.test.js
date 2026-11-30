@@ -124,13 +124,31 @@ test('票据 TTL 到点，会话以 timeout 收尾且票失效', async (t) => {
   assert.equal(session.authenticate(session.ticket), false)
 })
 
-test('同时只允许一个观看者；断开 10 秒内重连不判取消', async (t) => {
+test('同一张票重开接手页时新连接接替旧连接，旧连接以 4001 收尾', (t) => {
   const { session, source } = makeSession({ reconnectGraceMs: 30 })
   t.after(() => session.dispose())
   const first = fakeViewer()
   session.attachViewer(first)
+  first.deliver({ type: 'ready' })
+  assert.equal(session.state, 'active')
+  assert.equal(source.starts, 1)
+
+  const second = fakeViewer()
+  session.attachViewer(second)
+  assert.deepEqual(first.closed, { code: 4001, reason: '查看页已在新的连接中打开' })
   assert.equal(session.viewerConnected, true)
-  assert.throws(() => session.attachViewer(fakeViewer()), (error) => error.status === 409)
+  // 旧连接的 onclose 不能把新连接的帧源停掉
+  assert.equal(source.starts, 1)
+  assert.equal(source.stops, 0)
+  second.deliver({ type: 'ready' })
+  assert.equal(session.state, 'active')
+})
+
+test('观看者断开后 10 秒内重连不判取消', async (t) => {
+  const { session, source } = makeSession({ reconnectGraceMs: 30 })
+  t.after(() => session.dispose())
+  const first = fakeViewer()
+  session.attachViewer(first)
   first.deliver({ type: 'ready' })
   assert.equal(session.state, 'active')
 

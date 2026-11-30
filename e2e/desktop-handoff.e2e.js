@@ -118,6 +118,13 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   const keyFrame = viewer.frames().find((frame) => frame[0] === 2 || frame[0] === 3)
   assert.ok(keyFrame, '没收到帧信封')
 
+  // 刷新接手页会带同一张票重连：旧连接以 4001 收尾，新连接接管当前这条预览流
+  const fresh = fakeViewer()
+  remote.attachViewer(fresh)
+  fresh.deliver({ type: 'ready' })
+  assert.deepEqual(viewer.closed, { code: 4001, reason: '查看页已在新的连接中打开' })
+  await waitFor(() => fresh.texts().length >= 2 && fresh.frames().length > 0, 15_000, '重连后的第一帧')
+
   // 交接期间 agent 不抢桌面，但观测照常
   const blocked = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 10, y: 10 } })
   assert.equal(blocked.reason, 'awaiting_user')
@@ -125,13 +132,13 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   assert.notEqual(shot.reason, 'awaiting_user')
 
   // 指针与 release 都走真 helper：只移动光标，不点东西
-  viewer.deliver({ type: 'pointer', action: 'move', u: 0.5, v: 0.5 })
-  viewer.deliver({ type: 'release' })
+  fresh.deliver({ type: 'pointer', action: 'move', u: 0.5, v: 0.5 })
+  fresh.deliver({ type: 'release' })
   await waitFor(() => remote.inputCount.pointer === 1, 5_000, '指针落到输入汇')
 
   // 用户点「完成」：先 release 再 done，与接手页一致
-  viewer.deliver({ type: 'release' })
-  viewer.deliver({ type: 'done' })
+  fresh.deliver({ type: 'release' })
+  fresh.deliver({ type: 'done' })
   const resumed = await sessions.resumeHandoff({ desktop: 'virtual', timeoutMs: 15_000 })
   assert.equal(resumed.ok, true, `resume 失败：${JSON.stringify(resumed)}`)
   assert.equal(resumed.state, 'done')

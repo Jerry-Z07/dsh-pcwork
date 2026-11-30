@@ -325,6 +325,8 @@ test('非 Windows 宿主：/state 报平台不可用，动作端点回 platform_
       apiRoute: '/pcwork/api',
       previewRoute: '/pcwork/preview',
       streamUrl: '/pcwork/preview/stream.ws',
+      webRtcUrl: '/pcwork/preview/webrtc.ws',
+      webRtc: { available: false, viewers: 0, maxViewers: 3 },
       snapshotUrl: '/pcwork/api/snapshot/latest',
       platform: 'darwin',
       platformName: 'macOS',

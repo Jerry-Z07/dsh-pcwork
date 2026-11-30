@@ -41,6 +41,7 @@
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <avrt.h>
+#include <appmodel.h>
 #include "nvEncodeAPI.h"
 
 #pragma comment(lib, "d3d11.lib")
@@ -52,6 +53,7 @@
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "avrt.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgdx = winrt::Windows::Graphics::DirectX;
@@ -81,6 +83,43 @@ static double NowMs()
 {
     using namespace std::chrono;
     return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+// WGC 只允许 Medium 及以上完整性。进程被命令行沙箱或受限令牌降到 Low 时，
+// CreateForMonitor 会回 0x80070005，日志要先能看出是哪一种令牌。
+static const char *IntegrityTag()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return "?";
+    DWORD size = 0;
+    GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &size);
+    std::vector<BYTE> buffer(size);
+    const char *tag = "?";
+    if (size > 0 && GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), size, &size))
+    {
+        PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buffer.data())->Label.Sid;
+        DWORD rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+        if (rid >= SECURITY_MANDATORY_SYSTEM_RID) tag = "system";
+        else if (rid >= SECURITY_MANDATORY_HIGH_RID) tag = "high";
+        else if (rid >= SECURITY_MANDATORY_MEDIUM_RID) tag = "medium";
+        else if (rid >= SECURITY_MANDATORY_LOW_RID) tag = "low";
+        else tag = "untrusted";
+    }
+    CloseHandle(token);
+    return tag;
+}
+
+static std::string PackageTag()
+{
+    UINT32 length = 0;
+    if (GetCurrentPackageFullName(&length, nullptr) != ERROR_INSUFFICIENT_BUFFER) return "none";
+    std::wstring name(length, L'\0');
+    if (GetCurrentPackageFullName(&length, name.data()) != ERROR_SUCCESS) return "none";
+    int size = WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (size <= 1) return "none";
+    std::string text((size_t)size - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, text.data(), size, nullptr, nullptr);
+    return text;
 }
 
 // ---------------------------------------------------------------- 编码器子进程
@@ -196,6 +235,8 @@ private:
 static std::mutex g_clientsLock;
 static std::vector<SOCKET> g_clients;
 static std::atomic<long long> g_frames{ 0 }, g_bytes{ 0 }, g_keyFrames{ 0 };
+// 观看端连上时请求下一帧强制 IDR；只对 NVENC 生效，其它编码器靠 2 秒 GOP。
+static std::atomic<bool> g_keyframeRequested{ false };
 static std::atomic<int> g_droppedClients{ 0 };
 static std::atomic<long long> g_outSeq{ 0 };
 static std::atomic<long long> g_sendUs{ 0 }, g_sendCount{ 0 };
@@ -481,7 +522,8 @@ public:
     }
 
     // keyframe 由驱动给出：AV1 的 OBU 流没法像 Annex-B 那样扫 NAL 类型，统一用 pictureType。
-    bool Encode(NV_ENC_REGISTERED_PTR registered, std::vector<BYTE> &packet, bool &keyframe, long long &mapUs, long long &encodeUs, long long &lockUs)
+    bool Encode(NV_ENC_REGISTERED_PTR registered, std::vector<BYTE> &packet, bool &keyframe, bool forceIdr,
+                long long &mapUs, long long &encodeUs, long long &lockUs)
     {
         double t0 = NowMs();
         NV_ENC_MAP_INPUT_RESOURCE map = {};
@@ -498,6 +540,7 @@ public:
         picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
         picture.inputTimeStamp = (uint64_t)(pts_ * 10000);
         picture.outputBitstream = bitstream_;
+        if (forceIdr) picture.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR;
         if (functions_.nvEncEncodePicture(encoder_, &picture) != NV_ENC_SUCCESS)
         {
             functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
@@ -626,6 +669,25 @@ public:
     bool Alive() const { return running_ && !stopping_; }
     const char *LastError() const { return lastError_; }
 
+    // 卡住时 stats 线程只打印到最近一阶段，定位是拷贝、转换还是 NVENC。
+    const char *StageName() const
+    {
+        switch (stage_.load())
+        {
+        case 1: return "copy";
+        case 2: return "convert";
+        case 3: return "encode";
+        case 4: return "broadcast";
+        default: return "idle";
+        }
+    }
+
+    double StageMs() const
+    {
+        double at = stageAt_.load();
+        return at > 0 ? NowMs() - at : 0;
+    }
+
     // 在 WGC 回调线程调用。只做一次 GPU 拷贝，真正的颜色转换和编码在编码线程。
     void Submit(ID3D11Texture2D *texture, double arrivedAt)
     {
@@ -645,9 +707,11 @@ public:
             }
             if (slot < 0) { g_gpuDrops++; return; }
         }
+        SetStage(1);
         double copyStart = NowMs();
         context_->CopyResource(slots_[slot].bgra.get(), texture);
         double copyEnd = NowMs();
+        SetStage(0);
         g_gpuCopyUs += (long long)((copyEnd - copyStart) * 1000);
         g_gpuQueueUs += (long long)((copyEnd - arrivedAt) * 1000);
         slots_[slot].submittedAt = copyEnd;
@@ -661,6 +725,14 @@ private:
     NvEncEncoder nvEnc_;
     Codec codec_ = Codec::H264;
     bool useNvEnc_ = false;
+    std::atomic<int> stage_{ 0 };
+    std::atomic<double> stageAt_{ 0 };
+
+    void SetStage(int stage)
+    {
+        stage_ = stage;
+        stageAt_ = NowMs();
+    }
 
     struct Slot
     {
@@ -921,22 +993,33 @@ private:
             nvStream.OutputIndex = 0;
             nvStream.InputFrameOrField = 0;
             nvStream.pInputSurface = slots_[slot].inputView.get();
+            SetStage(2);
             double nvConvertStart = NowMs();
             HRESULT nvHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &nvStream);
             double nvConvertEnd = NowMs();
+            SetStage(0);
             if (FAILED(nvHr)) { SetError("VideoProcessorBlt failed", nvHr); return false; }
             g_gpuConvertUs += (long long)((nvConvertEnd - nvConvertStart) * 1000);
 
             std::vector<BYTE> packet;
             bool keyframe = false;
             long long mapUs = 0, encodeUs = 0, lockUs = 0;
-            if (!nvEnc_.Encode(slots_[slot].nvencResource, packet, keyframe, mapUs, encodeUs, lockUs)) return false;
+            SetStage(3);
+            bool encoded = nvEnc_.Encode(slots_[slot].nvencResource, packet, keyframe, g_keyframeRequested.exchange(false),
+                                         mapUs, encodeUs, lockUs);
+            SetStage(0);
+            if (!encoded) return false;
             g_gpuInputUs += mapUs + encodeUs;
             g_gpuOutputUs += lockUs;
             g_gpuFrames++;
             double nvEncMs = NowMs() - slots_[slot].submittedAt;
             g_gpuEncUs += (long long)(nvEncMs * 1000);
-            if (!packet.empty()) BroadcastAccessUnit(packet.data(), packet.size(), nvEncMs, codec_, keyframe);
+            if (!packet.empty())
+            {
+                SetStage(4);
+                BroadcastAccessUnit(packet.data(), packet.size(), nvEncMs, codec_, keyframe);
+                SetStage(0);
+            }
             return true;
         }
 
@@ -1138,6 +1221,70 @@ static std::string Narrow(const wchar_t *text)
     return out;
 }
 
+static UINT AdapterVendor(IDXGIAdapter1 *adapter)
+{
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (adapter == nullptr || FAILED(adapter->GetDesc1(&desc))) return 0;
+    return desc.VendorId;
+}
+
+static std::string AdapterName(IDXGIAdapter1 *adapter)
+{
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (adapter == nullptr || FAILED(adapter->GetDesc1(&desc))) return std::string();
+    return Narrow(desc.Description);
+}
+
+/** 找驱动当前显示器的适配器；多 GPU 机器上抓帧和编码要落在一块卡上。 */
+static com_ptr<IDXGIAdapter1> FindAdapterForMonitor(HMONITOR monitor, UINT *index = nullptr)
+{
+    com_ptr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return {};
+    for (UINT adapterIndex = 0;; ++adapterIndex)
+    {
+        com_ptr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(adapterIndex, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
+        for (UINT outputIndex = 0;; ++outputIndex)
+        {
+            com_ptr<IDXGIOutput> output;
+            if (adapter->EnumOutputs(outputIndex, output.put()) == DXGI_ERROR_NOT_FOUND) break;
+            DXGI_OUTPUT_DESC desc = {};
+            if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor == monitor)
+            {
+                if (index != nullptr) *index = adapterIndex;
+                return adapter;
+            }
+        }
+    }
+    return {};
+}
+
+static com_ptr<IDXGIAdapter1> FindAdapterByVendor(UINT vendorId, UINT *index = nullptr)
+{
+    com_ptr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return {};
+    for (UINT adapterIndex = 0;; ++adapterIndex)
+    {
+        com_ptr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(adapterIndex, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (FAILED(adapter->GetDesc1(&desc))) continue;
+        if (desc.VendorId != vendorId || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
+        if (index != nullptr) *index = adapterIndex;
+        return adapter;
+    }
+    return {};
+}
+
+/** 编码器后端对应的显卡厂商；认不出时返回 0，表示按显示器适配器走。 */
+static UINT VendorForEncoder(const std::string &encoder)
+{
+    if (encoder.size() >= 6 && encoder.compare(encoder.size() - 6, 6, "_nvenc") == 0) return 0x10DE;
+    if (encoder.size() >= 4 && encoder.compare(encoder.size() - 4, 4, "_qsv") == 0) return 0x8086;
+    if (encoder.size() >= 4 && encoder.compare(encoder.size() - 4, 4, "_amf") == 0) return 0x1002;
+    return 0;
+}
+
 static std::string JsonString(const std::string &text)
 {
     std::string out = "\"";
@@ -1255,19 +1402,25 @@ static std::string ProbeNvencCodecs(ID3D11Device *device, std::string &apiVersio
 
 static int PrintProbe()
 {
+    HMONITOR primaryMonitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
     std::string adapters = "[";
-    IDXGIFactory1 *factory = nullptr;
-    IDXGIAdapter1 *chosen = nullptr;
-    std::string chosenName;
-    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))))
+    std::string outputs = "[";
+    com_ptr<IDXGIFactory1> factory;
+    bool firstAdapter = true;
+    bool firstOutput = true;
+    UINT primaryAdapterIndex = 0;
+    com_ptr<IDXGIAdapter1> primaryAdapter;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
     {
-        IDXGIAdapter1 *adapter = nullptr;
-        for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index)
+        for (UINT index = 0;; ++index)
         {
+            com_ptr<IDXGIAdapter1> adapter;
+            if (factory->EnumAdapters1(index, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
             DXGI_ADAPTER_DESC1 desc = {};
-            if (FAILED(adapter->GetDesc1(&desc))) { adapter->Release(); continue; }
+            if (FAILED(adapter->GetDesc1(&desc))) continue;
             std::string name = Narrow(desc.Description);
-            if (index > 0) adapters += ",";
+            if (!firstAdapter) adapters += ",";
+            firstAdapter = false;
             char luid[32];
             snprintf(luid, sizeof(luid), "%08lx%08lx", (unsigned long)desc.AdapterLuid.HighPart, (unsigned long)desc.AdapterLuid.LowPart);
             adapters += std::string("{\"index\":") + std::to_string(index) +
@@ -1277,21 +1430,44 @@ static int PrintProbe()
                 ",\"dedicatedVideoMemory\":" + std::to_string((unsigned long long)desc.DedicatedVideoMemory) +
                 ",\"software\":" + ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? "true" : "false") +
                 "}";
-            // NVENC 只挂在 NVIDIA 适配器上，探测用它建设备；没有就退第一个非软件适配器。
-            bool nvidia = desc.VendorId == 0x10DE && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0;
-            if (chosen == nullptr || nvidia)
+            for (UINT outputIndex = 0;; ++outputIndex)
             {
-                if (chosen != nullptr) chosen->Release();
-                chosen = adapter;
-                chosen->AddRef();
-                chosenName = name;
-                if (nvidia) { adapter->Release(); break; }
+                com_ptr<IDXGIOutput> output;
+                if (adapter->EnumOutputs(outputIndex, output.put()) == DXGI_ERROR_NOT_FOUND) break;
+                DXGI_OUTPUT_DESC outputDesc = {};
+                if (FAILED(output->GetDesc(&outputDesc))) continue;
+                if (!firstOutput) outputs += ",";
+                firstOutput = false;
+                char monitorText[32];
+                snprintf(monitorText, sizeof(monitorText), "%p", outputDesc.Monitor);
+                outputs += std::string("{\"adapterIndex\":") + std::to_string(index) +
+                    ",\"outputIndex\":" + std::to_string(outputIndex) +
+                    ",\"deviceName\":" + JsonString(Narrow(outputDesc.DeviceName)) +
+                    ",\"monitor\":" + JsonString(monitorText) +
+                    ",\"desktop\":" + (outputDesc.AttachedToDesktop ? "true" : "false") +
+                    ",\"primary\":" + (outputDesc.Monitor == primaryMonitor ? "true" : "false") +
+                    "}";
+                if (outputDesc.Monitor == primaryMonitor && primaryAdapter == nullptr)
+                {
+                    primaryAdapter = adapter;
+                    primaryAdapterIndex = index;
+                }
             }
-            adapter->Release();
         }
-        factory->Release();
     }
     adapters += "]";
+    outputs += "]";
+
+    // 探测设备优先用主显示器所在适配器；它不带 NVENC 时再退 NVIDIA，保证 NVENC 能力仍可枚举。
+    com_ptr<IDXGIAdapter1> chosen;
+    std::string chosenName;
+    if (primaryAdapter != nullptr && AdapterVendor(primaryAdapter.get()) == 0x10DE) chosen = primaryAdapter;
+    else
+    {
+        chosen = FindAdapterByVendor(0x10DE);
+        if (chosen == nullptr) chosen = primaryAdapter;
+    }
+    if (chosen != nullptr) chosenName = AdapterName(chosen.get());
 
     std::string d3d11 = "{\"device\":false}";
     ID3D11Device *device = nullptr;
@@ -1299,7 +1475,7 @@ static int PrintProbe()
     {
         const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
         D3D_FEATURE_LEVEL reached = D3D_FEATURE_LEVEL_11_0;
-        HRESULT hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        HRESULT hr = D3D11CreateDevice(chosen.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                                        levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &device, &reached, nullptr);
         char featureLevel[16];
         snprintf(featureLevel, sizeof(featureLevel), "0x%04X", (unsigned)reached);
@@ -1307,7 +1483,6 @@ static int PrintProbe()
             ",\"hr\":" + JsonString([hr] { char text[16]; snprintf(text, sizeof(text), "0x%08lX", (unsigned long)hr); return std::string(text); }()) +
             ",\"featureLevel\":" + JsonString(SUCCEEDED(hr) ? featureLevel : "") +
             ",\"adapter\":" + JsonString(chosenName) + "}";
-        chosen->Release();
     }
 
     std::string nvencReason;
@@ -1340,8 +1515,8 @@ static int PrintProbe()
         ? std::string("{\"backend\":\"nvenc\",\"codec\":\"h264\",\"zeroCopy\":true}")
         : std::string("{\"backend\":\"ffmpeg\",\"codec\":\"h264\",\"zeroCopy\":false}");
 
-    printf("{\"probe\":1,\"adapters\":%s,\"d3d11\":%s,\"backends\":%s,\"selected\":%s}\n",
-           adapters.c_str(), d3d11.c_str(), backends.c_str(), selected.c_str());
+    printf("{\"probe\":1,\"adapters\":%s,\"outputs\":%s,\"primaryAdapter\":%u,\"d3d11\":%s,\"backends\":%s,\"selected\":%s}\n",
+           adapters.c_str(), outputs.c_str(), primaryAdapterIndex, d3d11.c_str(), backends.c_str(), selected.c_str());
     fflush(stdout);
     return 0;
 }
@@ -1379,7 +1554,8 @@ int main(int argc, char **argv)
 
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
-    Log("pid=%lu session=%lu encoder=%s fps=%d bitrate=%d port=%d", GetCurrentProcessId(), sessionId, encoder.c_str(), fps, bitrate, port);
+    Log("pid=%lu session=%lu encoder=%s fps=%d bitrate=%d port=%d integrity=%s package=%s",
+        GetCurrentProcessId(), sessionId, encoder.c_str(), fps, bitrate, port, IntegrityTag(), PackageTag().c_str());
 
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
@@ -1391,22 +1567,30 @@ int main(int argc, char **argv)
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
     UINT deviceFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-    // 默认适配器可能是核显或虚拟显示器；硬件 MFT 只在独立显卡的 D3D device 上可用。
+    // 捕获目标固定在主显示器。先在驱动这块显示器的适配器上建设备；编码器厂商对不上时
+    // 再退到该厂商的适配器，WGC 会在这块 device 上完成帧的跨适配器合成。
+    HMONITOR monitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
+    UINT monitorAdapterIndex = 0;
+    com_ptr<IDXGIAdapter1> monitorAdapter = FindAdapterForMonitor(monitor, &monitorAdapterIndex);
+    UINT encodeAdapterIndex = 0;
+    const UINT preferredVendor = VendorForEncoder(encoder);
     com_ptr<IDXGIAdapter1> encodeAdapter;
+    if (monitorAdapter != nullptr && (preferredVendor == 0 || AdapterVendor(monitorAdapter.get()) == preferredVendor))
     {
-        com_ptr<IDXGIFactory1> factory;
-        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
-        {
-            for (UINT i = 0;; i++)
-            {
-                com_ptr<IDXGIAdapter1> adapter;
-                if (factory->EnumAdapters1(i, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
-                DXGI_ADAPTER_DESC1 desc = {};
-                adapter->GetDesc1(&desc);
-                if (desc.VendorId == 0x10DE) { encodeAdapter = adapter; break; }
-            }
-        }
+        encodeAdapter = monitorAdapter;
+        encodeAdapterIndex = monitorAdapterIndex;
     }
+    else if (preferredVendor != 0)
+    {
+        encodeAdapter = FindAdapterByVendor(preferredVendor, &encodeAdapterIndex);
+    }
+    if (encodeAdapter == nullptr)
+    {
+        encodeAdapter = monitorAdapter;
+        encodeAdapterIndex = monitorAdapterIndex;
+    }
+    Log("adapter monitor=%u name=%s encode=%u name=%s", monitorAdapterIndex, AdapterName(monitorAdapter.get()).c_str(),
+        encodeAdapterIndex, AdapterName(encodeAdapter.get()).c_str());
     HRESULT hr = D3D11CreateDevice(encodeAdapter.get(), encodeAdapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
                                    nullptr, deviceFlags, levels, 2, D3D11_SDK_VERSION, device.put(), &got, context.put());
     if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, deviceFlags,
@@ -1430,7 +1614,6 @@ int main(int argc, char **argv)
     check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.get(), reinterpret_cast<::IInspectable **>(winrt::put_abi(winrtDevice))));
 
     // 捕获后端：WGC 是首选（GPU、变化驱动）；子会话里被系统拒绝时退回 GDI BitBlt。
-    HMONITOR monitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
     wgc::GraphicsCaptureItem item{ nullptr };
     int width = 0, height = 0;
     if (captureMode != "gdi")
@@ -1533,6 +1716,18 @@ int main(int argc, char **argv)
             std::lock_guard<std::mutex> guard(g_clientsLock);
             g_clients.push_back(client);
             Log("client connected, total=%zu", g_clients.size());
+            // 客户端只发一字节命令：0x01 请求关键帧。
+            std::thread reader([client]()
+            {
+                char command = 0;
+                for (;;)
+                {
+                    int received = recv(client, &command, 1, 0);
+                    if (received <= 0) return;
+                    if (command == 1) g_keyframeRequested.store(true);
+                }
+            });
+            reader.detach();
         }
     });
     acceptor.detach();
@@ -1748,6 +1943,9 @@ int main(int argc, char **argv)
 
     double start = NowMs();
     long long lastStats = 0;
+    long long lastStallFrames = -1;
+    long long lastStallCaptured = -1;
+    double lastStallLog = 0;
     for (;;)
     {
         Sleep(500);
@@ -1770,6 +1968,28 @@ int main(int argc, char **argv)
                 gpuCount > 0 ? g_gpuInputUs.load() / (double)gpuCount / 1000.0 : 0.0,
                 gpuCount > 0 ? g_gpuOutputUs.load() / (double)gpuCount / 1000.0 : 0.0,
                 sendCount > 0 ? g_sendUs.load() / (double)sendCount / 1000.0 : 0.0);
+        }
+        // WGC 还在出帧但编码输出不涨，说明卡在 GPU 编码链路；只在这种时候打印，避免静置桌面刷屏。
+        long long encoded = g_frames.load();
+        long long captured = captureFrames.load();
+        bool progressing = captured > lastStallCaptured;
+        bool stuckStage = gpuActive && gpu->StageMs() > 1000;
+        if (elapsed >= 2 && encoded == lastStallFrames && (progressing || stuckStage))
+        {
+            if (elapsed - lastStallLog >= 2)
+            {
+                Log("stall t=%.1fs capture_frames=%lld out_frames=%lld stage=%s stage_ms=%.0f clients=%zu",
+                    elapsed, captured, encoded, gpuActive ? gpu->StageName() : "-",
+                    gpuActive ? gpu->StageMs() : 0.0, (size_t)g_clients.size());
+                lastStallLog = elapsed;
+                lastStallCaptured = captured;
+            }
+        }
+        else
+        {
+            lastStallFrames = encoded;
+            lastStallCaptured = captured;
+            lastStallLog = elapsed;
         }
     }
 

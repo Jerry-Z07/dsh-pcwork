@@ -1,0 +1,22 @@
+// 接手页脚本是模板字符串，这里只锁定重连状态机的关键分支；页面行为由实例验证覆盖。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { remoteViewerPage } from '../lib/remote-viewer.js'
+
+test('同一张票在别的窗口打开时，旧页面停止重连', () => {
+  const html = remoteViewerPage({ secureKey: 'test-key' })
+  assert.match(html, /event\.code === 4001/)
+  assert.match(html, /查看页已在另一个窗口打开。/)
+})
+
+test('WebRTC 信令关闭总是清掉旧引用，重建前重置残留连接', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /rtcWs = null;\s*\n\s*\/\/ 信令断了不影响已经建立的媒体/)
+  assert.match(html, /failRtc\(\);\s*\n\s*var url = new URL\('\.\.\/webrtc\.ws'/)
+})
+
+test('媒体通道掉线后回退兼容模式，并在状态栏说明', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /var wasActive = rtcActive;/)
+  assert.match(html, /if \(wasActive && !ended && !doneSent\) setStatus\('已连接（兼容模式）'\)/)
+})
