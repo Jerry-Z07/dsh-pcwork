@@ -141,6 +141,23 @@ test('filterEncodersByProbe 只去掉 NVENC 明确不支持的 codec', () => {
   ])
 })
 
+test('filterEncodersByProbe 按 oneVPL 与 AMF 探测到的 codec 过滤', () => {
+  const probe = {
+    adapters: [
+      { vendorId: 0x8086, software: false },
+      { vendorId: 0x1002, software: false },
+    ],
+    backends: [
+      { id: 'nvenc', available: false, codecs: [] },
+      { id: 'onevpl', available: true, codecs: ['h264', 'hevc'] },
+      { id: 'amf', available: true, codecs: ['h264'] },
+    ],
+  }
+  assert.deepEqual(filterEncodersByProbe(encodersForCodec('auto'), probe), [
+    'hevc_qsv', 'h264_qsv', 'h264_amf', 'libx264',
+  ])
+})
+
 test('filterEncodersByProbe 在 NVENC 不可用时去掉全部 NVENC 候选', () => {
   const probe = { backends: [{ id: 'nvenc', available: false, codecs: [] }] }
   assert.deepEqual(filterEncodersByProbe(encodersForCodec('h264'), probe), ['h264_qsv', 'h264_amf', 'libx264'])
