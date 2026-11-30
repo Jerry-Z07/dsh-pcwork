@@ -6,3 +6,6 @@ https://github.com/paullouisageneau/node-datachannel
 
 This product includes oneVPL headers (MIT):
 https://github.com/intel/libvpl
+
+This product includes AMF headers (MIT):
+https://github.com/GPUOpen-LibrariesAndSDKs/AMF

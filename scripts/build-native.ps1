@@ -136,7 +136,8 @@ $clArgs = @(
   "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/utf-8",
   "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS",
   "/I", "native\winrt\generated",
-  "/I", "native\third_party\vpl\include"
+  "/I", "native\third_party\vpl\include",
+  "/I", "native\third_party\amf\include"
 )
 $libs = @("windowsapp.lib", "d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "gdi32.lib", "mfplat.lib", "mfuuid.lib")
 

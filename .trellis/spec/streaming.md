@@ -6,7 +6,7 @@
 
 1. **上游帧格式固定为 `[1B flags][4B BE len][访问单元]`。** `flags` 的 bit 0 表示关键帧；H.264/HEVC 是 Annex-B，AV1 是裸 OBU。参数集随关键帧带内下发，不单独走带外 description。
 
-2. **编码器候选先经 `--probe` 过滤。** `pcwork-stream --probe` 输出带 `probe:1` 的单行 JSON；只认这一行，日志行忽略。NVENC 与 Intel oneVPL 按 `backends[].codecs` 过滤，QSV/AMF 需要对应厂商的适配器；没有探测结果时保持 `lib/options.js` 的候选顺序。
+2. **编码器候选先经 `--probe` 过滤。** `pcwork-stream --probe` 输出带 `probe:1` 的单行 JSON；只认这一行，日志行忽略。NVENC、Intel oneVPL 与 AMD AMF 按 `backends[].codecs` 过滤，QSV/AMF 还需要对应厂商的适配器；没有探测结果时保持 `lib/options.js` 的候选顺序。
 
 3. **捕获设备按主显示器选择。** 先找驱动主显示器的 `IDXGIOutput` 对应适配器并在其上建 D3D11 device；编码器厂商与该适配器不一致时再退到厂商适配器。`--probe` 同时报告 `outputs` 与 `primaryAdapter`，`stream-probe` 不解析这两个字段，它们用于诊断，不参与候选过滤。
 
@@ -16,6 +16,6 @@
 
 6. **WebRTC 失败必须回退到 WebSocket + WebCodecs。** 信令不可用、8 秒内没有 `ontrack` 或 PeerConnection 不可用时，接手页继续用 `viewer.ws` 的帧；回退原因是页面状态的一部分，不能静默。
 
-7. **GPU 直连按 NVENC → oneVPL → MFT → ffmpeg 的顺序降级。** NVENC 与 oneVPL 用 D3D11 纹理输入；oneVPL 的编码表面由运行时分配，每帧在 GPU 内拷一次，不需要 ffmpeg，也不回读 CPU。任一步失败都必须落到 ffmpeg，不能因为后端探测失败而让预览流起不来。
+7. **GPU 直连按 NVENC → oneVPL → AMF → MFT → ffmpeg 的顺序降级。** NVENC 与 oneVPL 用 D3D11 纹理输入；oneVPL 的编码表面由运行时分配，每帧在 GPU 内拷一次，不需要 ffmpeg，也不回读 CPU。任一步失败都必须落到 ffmpeg，不能因为后端探测失败而让预览流起不来。
 
 8. **信令与控制面只绑 loopback。** `webrtc.ws` 复用 `#secureTicketOk` 校验；预览与安全桌面路由不接受外部地址。日志和回包里不出现 token、密码或窗口内容。

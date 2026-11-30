@@ -68,7 +68,7 @@
 | `pipMode` | `auto` | 画中画出现时机：`auto` 有新画面就出现，`manual` 只在侧栏点「显示画中画」之后出现 |
 | `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
-| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有走 ffmpeg 的编码器（AMD AMF、软件编码）需要它，找不到时 NVENC 与 Intel oneVPL 直连仍可用，其它编码器报 `ffmpeg_missing` |
+| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有走 ffmpeg 的编码器（软件编码，以及 AMF 直连不可用时的 `*_amf`）需要它，找不到时 NVENC 与 Intel oneVPL 直连仍可用，其它编码器报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
 | `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
 | `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
@@ -186,11 +186,11 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 | GPU | 编码后端 | 零拷贝 | 说明 |
 | --- | --- | --- | --- |
 | NVIDIA | NVENC（H.264/HEVC/AV1） | 是 | NVENC 不可用时 H.264 再试 Microsoft AVC DX12 MFT |
-| AMD | ffmpeg（`*_amf`） | 否 | 硬件编码，保留 CPU 回读 |
+| AMD | AMF（`*_amf`） | 是 | 硬件编码，GPU 内拷贝到编码表面；AMF 不可用时回退 ffmpeg |
 | Intel | oneVPL（`*_qsv`） | 是 | 硬件编码，GPU 内拷贝到编码表面 |
 | 无硬件编码器 | `libx264`（ffmpeg） | 否 | 软件编码 |
 
-AMD 的 AMF 直连尚未接入，`*_amf` 仍走 ffmpeg；Intel 已走 oneVPL 直连。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
+AMD 的 `*_amf` 走 AMF 直连（`amfrt64.dll` 随驱动安装），Intel 的 `*_qsv` 走 oneVPL 直连。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
 
 | 编码 | 条件 | 出帧 | 带宽 |
 | --- | --- | --- | --- |
@@ -198,7 +198,7 @@ AMD 的 AMF 直连尚未接入，`*_amf` 仍走 ffmpeg；Intel 已走 oneVPL 直
 | `hevc_nvenc` | 1280×720、30 fps、8 Mbps | 9 fps（画面变化少） | 0.6–2.3 Mbps |
 | `av1_nvenc` | 1920×1080、60 fps、8 Mbps | 35–45 fps | 4–7 Mbps |
 
-`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC 三档与 Intel QSV 走 GPU 直连，其它硬件档走 ffmpeg，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
+`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC、Intel QSV 与 AMD AMF 走 GPU 直连，失败后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
 
 截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket，见上文。
 

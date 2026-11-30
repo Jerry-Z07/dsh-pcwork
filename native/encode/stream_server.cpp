@@ -45,6 +45,13 @@
 #include "nvEncodeAPI.h"
 #include "vpl/mfxdispatcher.h"
 #include "vpl/mfxvideo.h"
+#include "amf/core/Factory.h"
+#include "amf/core/Context.h"
+#include "amf/core/Surface.h"
+#include "amf/core/Buffer.h"
+#include "amf/components/VideoEncoderVCE.h"
+#include "amf/components/VideoEncoderHEVC.h"
+#include "amf/components/VideoEncoderAV1.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -859,6 +866,239 @@ private:
     decltype(&MFXVideoENCODE_Close) EncodeClose = nullptr;
 };
 
+
+// AMD 的 AMF 运行时（amfrt64.dll）随驱动安装；没有 AMD 适配器时 Start 直接失败，由调用方降级。
+class AmfEncoder
+{
+public:
+    ~AmfEncoder() { Stop(); }
+
+    bool Start(ID3D11Device *device, int width, int height, int fps, int bitrate, Codec codec)
+    {
+        Stop();
+        codec_ = codec;
+        width_ = width;
+        height_ = height;
+        fps_ = fps > 0 ? fps : 30;
+        if (!device || width <= 0 || height <= 0) return Fail("invalid device or size");
+
+        module_ = LoadLibraryW(AMF_DLL_NAME);
+        if (!module_) return Fail("amfrt64.dll not found");
+        AMFInit_Fn init = reinterpret_cast<AMFInit_Fn>(GetProcAddress(module_, AMF_INIT_FUNCTION_NAME));
+        if (!init) return Fail("amfrt64.dll missing AMFInit");
+        AMF_RESULT res = init(AMF_FULL_VERSION, &factory_);
+        if (res != AMF_OK || !factory_) { Log("amf AMFInit failed %d", (int)res); return Fail("AMFInit failed"); }
+        res = factory_->CreateContext(&context_);
+        if (res != AMF_OK || !context_) { Log("amf CreateContext failed %d", (int)res); return Fail("AMF context failed"); }
+        res = context_->InitDX11(device);
+        if (res != AMF_OK) { Log("amf InitDX11 failed %d", (int)res); return Fail("AMF InitDX11 failed"); }
+
+        const wchar_t *componentId = codec_ == Codec::Hevc ? AMFVideoEncoder_HEVC
+                                     : codec_ == Codec::Av1 ? AMFVideoEncoder_AV1
+                                     : AMFVideoEncoderVCE_AVC;
+        res = factory_->CreateComponent(context_, componentId, &encoder_);
+        if (res != AMF_OK || !encoder_) { Log("amf CreateComponent failed %d", (int)res); return Fail("AMF encoder unavailable"); }
+        ApplyProperties(bitrate);
+        res = encoder_->Init(amf::AMF_SURFACE_NV12, width_, height_);
+        if (res != AMF_OK) { Log("amf Init failed %d", (int)res); return Fail("AMF encoder Init failed"); }
+        Log("amf encoder ready %dx%d codec=%s", width_, height_, CodecTag(codec_));
+        return true;
+    }
+
+    void Stop()
+    {
+        for (auto &entry : surfaces_)
+        {
+            if (entry.surface) entry.surface->Release();
+        }
+        surfaces_.clear();
+        if (encoder_)
+        {
+            encoder_->Terminate();
+            encoder_->Release();
+            encoder_ = nullptr;
+        }
+        if (context_)
+        {
+            context_->Terminate();
+            context_->Release();
+            context_ = nullptr;
+        }
+        factory_ = nullptr;
+        if (module_)
+        {
+            FreeLibrary(module_);
+            module_ = nullptr;
+        }
+    }
+
+    bool Alive() const { return encoder_ != nullptr; }
+    const char *LastError() const { return lastError_; }
+    int FrameWidth() const { return width_; }
+    int FrameHeight() const { return height_; }
+
+    // 输入纹理按原尺寸交给 AMF，编码器自己处理内部的 16 像素对齐。
+    bool Encode(ID3D11Texture2D *nv12, std::vector<BYTE> &packet, bool &keyframe, bool forceKeyframe)
+    {
+        packet.clear();
+        keyframe = false;
+        if (!encoder_) return false;
+        amf::AMFSurface *surface = SurfaceFor(nv12);
+        if (!surface) { SetError("amf surface failed"); return false; }
+
+        if (forceKeyframe) SetForceType(true);
+        AMF_RESULT res = AMF_OK;
+        for (int spin = 0; spin < 200; ++spin)
+        {
+            res = encoder_->SubmitInput(surface);
+            if (res != AMF_INPUT_FULL) break;
+            Pull(packet, keyframe);
+            Sleep(1);
+        }
+        if (forceKeyframe) SetForceType(false);
+        if (res != AMF_OK) { char msg[64] = {}; snprintf(msg, sizeof(msg), "amf submit failed %d", (int)res); SetError(msg); return false; }
+
+        for (int spin = 0; spin < 200; ++spin)
+        {
+            if (Pull(packet, keyframe)) return true;
+            Sleep(1);
+        }
+        return true;
+    }
+
+private:
+    struct SurfaceEntry
+    {
+        ID3D11Texture2D *texture;
+        amf::AMFSurface *surface;
+    };
+
+    amf::AMFSurface *SurfaceFor(ID3D11Texture2D *texture)
+    {
+        for (auto &entry : surfaces_)
+        {
+            if (entry.texture == texture) return entry.surface;
+        }
+        amf::AMFSurface *surface = nullptr;
+        AMF_RESULT res = context_->CreateSurfaceFromDX11Native(texture, &surface, nullptr);
+        if (res != AMF_OK || !surface)
+        {
+            Log("amf CreateSurfaceFromDX11Native failed %d", (int)res);
+            return nullptr;
+        }
+        surfaces_.push_back({ texture, surface });
+        return surface;
+    }
+
+    bool Pull(std::vector<BYTE> &packet, bool &keyframe)
+    {
+        amf::AMFData *data = nullptr;
+        AMF_RESULT res = encoder_->QueryOutput(&data);
+        if (res != AMF_OK || !data)
+        {
+            if (data) data->Release();
+            return false;
+        }
+        amf::AMFBuffer *buffer = nullptr;
+        if (data->QueryInterface(amf::AMFBuffer::IID(), reinterpret_cast<void **>(&buffer)) == AMF_OK && buffer)
+        {
+            const BYTE *native = static_cast<const BYTE *>(buffer->GetNative());
+            packet.assign(native, native + buffer->GetSize());
+            buffer->Release();
+        }
+        data->Release();
+        if (packet.empty()) return false;
+        if (codec_ == Codec::Av1) keyframe = HasSequenceHeaderObu(packet.data(), (uint32_t)packet.size());
+        else
+        {
+            for (auto &span : SplitNals(packet, codec_))
+            {
+                if (IsKeyNal(codec_, span.type)) { keyframe = true; break; }
+            }
+        }
+        return true;
+    }
+
+    void ApplyProperties(int bitrate)
+    {
+        const amf_int64 idr = (amf_int64)fps_ * 2;
+        switch (codec_)
+        {
+        case Codec::Hevc:
+            Set(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY);
+            Set(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
+            Set(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, bitrate);
+            Set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR);
+            Set(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, idr);
+            break;
+        case Codec::Av1:
+            Set(AMF_VIDEO_ENCODER_AV1_USAGE, AMF_VIDEO_ENCODER_AV1_USAGE_ULTRA_LOW_LATENCY);
+            Set(AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, bitrate);
+            Set(AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CBR);
+            Set(AMF_VIDEO_ENCODER_AV1_GOP_SIZE, idr);
+            break;
+        default:
+            Set(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY);
+            Set(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH);
+            Set(AMF_VIDEO_ENCODER_TARGET_BITRATE, bitrate);
+            Set(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
+            Set(AMF_VIDEO_ENCODER_B_PIC_PATTERN, 0);
+            Set(AMF_VIDEO_ENCODER_IDR_PERIOD, idr);
+            break;
+        }
+    }
+
+    void Set(const wchar_t *name, amf_int64 value)
+    {
+        AMF_RESULT res = encoder_->SetProperty(name, amf::AMFVariant(value));
+        if (res != AMF_OK) Log("amf property %ls rejected %d", name, (int)res);
+    }
+
+    void SetForceType(bool on)
+    {
+        const wchar_t *name = nullptr;
+        amf_int64 type = 0;
+        switch (codec_)
+        {
+        case Codec::Hevc:
+            name = AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE;
+            type = on ? (amf_int64)AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR : (amf_int64)AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_NONE;
+            break;
+        case Codec::Av1:
+            name = AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE;
+            type = on ? (amf_int64)AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_KEY : (amf_int64)AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_NONE;
+            break;
+        default:
+            name = AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE;
+            type = on ? (amf_int64)AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR : (amf_int64)AMF_VIDEO_ENCODER_PICTURE_TYPE_NONE;
+            break;
+        }
+        encoder_->SetProperty(name, amf::AMFVariant(type));
+    }
+
+    bool Fail(const char *what)
+    {
+        SetError(what);
+        Stop();
+        return false;
+    }
+
+    void SetError(const char *what)
+    {
+        snprintf(lastError_, sizeof(lastError_), "%s", what);
+        Log("amf %s", lastError_);
+    }
+
+    HMODULE module_ = nullptr;
+    amf::AMFFactory *factory_ = nullptr;
+    amf::AMFContext *context_ = nullptr;
+    amf::AMFComponent *encoder_ = nullptr;
+    Codec codec_ = Codec::H264;
+    int width_ = 0, height_ = 0, fps_ = 30;
+    std::vector<SurfaceEntry> surfaces_;
+    char lastError_[256] = {};
+};
+
 class GpuEncoder
 {
 public:
@@ -887,8 +1127,9 @@ public:
         // 后端在创建纹理前定下来：VPL 的编码表面按 16 像素对齐，槽位 NV12 纹理要按对齐后的尺寸建。
         if (nvEnc_.Start(device_, width_, height_, fps_, bitrate, codec_)) useNvEnc_ = true;
         else if (vplEnc_.Start(device_, context_, width_, height_, fps_, bitrate, codec_)) useVpl_ = true;
-        encWidth_ = useVpl_ ? vplEnc_.FrameWidth() : width_;
-        encHeight_ = useVpl_ ? vplEnc_.FrameHeight() : height_;
+        else if (amfEnc_.Start(device_, width_, height_, fps_, bitrate, codec_)) useAmf_ = true;
+        encWidth_ = useVpl_ ? vplEnc_.FrameWidth() : useAmf_ ? amfEnc_.FrameWidth() : width_;
+        encHeight_ = useVpl_ ? vplEnc_.FrameHeight() : useAmf_ ? amfEnc_.FrameHeight() : height_;
 
         if (!CreateProcessor()) return false;
         if (!CreateSlots()) return false;
@@ -907,10 +1148,10 @@ public:
             if (!registered) { nvEnc_.Stop(); useNvEnc_ = false; }
         }
         // MFT 只有 H.264 编码器；HEVC/AV1 在没有 GPU 后端时交给调用方回退 ffmpeg。
-        if (!useNvEnc_ && !useVpl_ && codec_ != Codec::H264) return Fail("no gpu encoder and no MFT for this codec");
-        if (!useNvEnc_ && !useVpl_ && !CreateMft(bitrate)) return false;
+        if (!useNvEnc_ && !useVpl_ && !useAmf_ && codec_ != Codec::H264) return Fail("no gpu encoder and no MFT for this codec");
+        if (!useNvEnc_ && !useVpl_ && !useAmf_ && !CreateMft(bitrate)) return false;
 
-        if (!useNvEnc_ && !useVpl_)
+        if (!useNvEnc_ && !useVpl_ && !useAmf_)
         {
             HRESULT hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
             if (SUCCEEDED(hr)) hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -928,6 +1169,8 @@ public:
         queueCv_.notify_all();
         if (thread_.joinable()) thread_.join();
         nvEnc_.Stop();
+        vplEnc_.Stop();
+        amfEnc_.Stop();
         if (mft_)
         {
             mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -939,7 +1182,7 @@ public:
 
     bool Alive() const { return running_ && !stopping_; }
     const char *LastError() const { return lastError_; }
-    const char *Backend() const { return useNvEnc_ ? "nvenc" : useVpl_ ? "vpl" : "mft"; }
+    const char *Backend() const { return useNvEnc_ ? "nvenc" : useVpl_ ? "vpl" : useAmf_ ? "amf" : "mft"; }
 
     // 卡住时 stats 线程只打印到最近一阶段，定位是拷贝、转换还是 NVENC。
     const char *StageName() const
@@ -996,9 +1239,11 @@ private:
 
     NvEncEncoder nvEnc_;
     VplEncoder vplEnc_;
+    AmfEncoder amfEnc_;
     Codec codec_ = Codec::H264;
     bool useNvEnc_ = false;
     bool useVpl_ = false;
+    bool useAmf_ = false;
     int encWidth_ = 0, encHeight_ = 0;
     std::atomic<int> stage_{ 0 };
     std::atomic<double> stageAt_{ 0 };
@@ -1299,6 +1544,39 @@ private:
             {
                 SetStage(4);
                 BroadcastAccessUnit(packet.data(), packet.size(), nvEncMs, codec_, keyframe);
+                SetStage(0);
+            }
+            return true;
+        }
+
+        if (useAmf_)
+        {
+            D3D11_VIDEO_PROCESSOR_STREAM amfStream = {};
+            amfStream.Enable = TRUE;
+            amfStream.OutputIndex = 0;
+            amfStream.InputFrameOrField = 0;
+            amfStream.pInputSurface = slots_[slot].inputView.get();
+            SetStage(2);
+            double amfConvertStart = NowMs();
+            HRESULT amfHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &amfStream);
+            double amfConvertEnd = NowMs();
+            SetStage(0);
+            if (FAILED(amfHr)) { SetError("VideoProcessorBlt failed", amfHr); return false; }
+            g_gpuConvertUs += (long long)((amfConvertEnd - amfConvertStart) * 1000);
+
+            std::vector<BYTE> packet;
+            bool keyframe = false;
+            SetStage(3);
+            bool encoded = amfEnc_.Encode(slots_[slot].nv12.get(), packet, keyframe, g_keyframeRequested.exchange(false));
+            SetStage(0);
+            if (!encoded) { SetError(amfEnc_.LastError()); return false; }
+            g_gpuFrames++;
+            double amfEncMs = NowMs() - slots_[slot].submittedAt;
+            g_gpuEncUs += (long long)(amfEncMs * 1000);
+            if (!packet.empty())
+            {
+                SetStage(4);
+                BroadcastAccessUnit(packet.data(), packet.size(), amfEncMs, codec_, keyframe);
                 SetStage(0);
             }
             return true;
@@ -1739,6 +2017,30 @@ static std::string ProbeVplCodecs(ID3D11Device *device, ID3D11DeviceContext *con
     return codecs;
 }
 
+static std::string ProbeAmfCodecs(ID3D11Device *device, std::string &reason)
+{
+    struct Entry { const char *name; Codec codec; };
+    static const Entry entries[] = { { "h264", Codec::H264 }, { "hevc", Codec::Hevc }, { "av1", Codec::Av1 } };
+    std::string codecs = "[";
+    int found = 0;
+    for (const Entry &entry : entries)
+    {
+        AmfEncoder encoder;
+        if (encoder.Start(device, 640, 480, 30, 1000000, entry.codec))
+        {
+            if (found++ > 0) codecs += ",";
+            codecs += JsonString(entry.name);
+            encoder.Stop();
+        }
+        else if (reason.empty())
+        {
+            reason = encoder.LastError();
+        }
+    }
+    codecs += "]";
+    return codecs;
+}
+
 static int PrintProbe()
 {
     g_quiet = true;
@@ -1863,8 +2165,37 @@ static int PrintProbe()
         }
     }
 
+    // AMF 只看 AMD 适配器；没有 AMD 显卡时不去加载运行时。
+    std::string amfReason;
+    std::string amfCodecs = "[]";
+    com_ptr<IDXGIAdapter1> amfAdapter = FindAdapterByVendor(0x1002);
+    if (amfAdapter == nullptr)
+    {
+        amfReason = "no-amd-adapter";
+    }
+    else
+    {
+        const D3D_FEATURE_LEVEL amfLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+        D3D_FEATURE_LEVEL amfReached = D3D_FEATURE_LEVEL_11_0;
+        ID3D11Device *amfDevice = nullptr;
+        ID3D11DeviceContext *amfContext = nullptr;
+        HRESULT amfHr = D3D11CreateDevice(amfAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                                          amfLevels, ARRAYSIZE(amfLevels), D3D11_SDK_VERSION, &amfDevice, &amfReached, &amfContext);
+        if (FAILED(amfHr))
+        {
+            amfReason = "d3d11-video-device-failed";
+        }
+        else
+        {
+            amfCodecs = ProbeAmfCodecs(amfDevice, amfReason);
+            amfContext->Release();
+            amfDevice->Release();
+        }
+    }
+
     bool nvencAvailable = nvencCodecs != "[]";
     bool vplAvailable = vplCodecs != "[]";
+    bool amfAvailable = amfCodecs != "[]";
     std::string vplPath = ModulePathIfPresent(L"libvpl.dll");
     std::string amfPath = ModulePathIfPresent(L"amfrt64.dll");
 
@@ -1879,17 +2210,19 @@ static int PrintProbe()
     backends += std::string(",{\"id\":\"onevpl\",\"runtime\":\"libvpl.dll\",\"available\":") +
         (vplAvailable ? "true" : "false") + ",\"path\":" + JsonString(vplPath) +
         ",\"codecs\":" + vplCodecs + ",\"reason\":" + (vplAvailable ? std::string("null") : JsonString(vplReasonText)) + "}";
-    // AMF 头文件与后端还没接入，只报运行时在位情况。
+    std::string amfReasonText = amfReason.empty() ? (amfPath.empty() ? "runtime-missing" : "no-hardware-encoder") : amfReason;
     backends += std::string(",{\"id\":\"amf\",\"runtime\":\"amfrt64.dll\",\"available\":") +
-        (amfPath.empty() ? "false" : "true") + ",\"path\":" + JsonString(amfPath) +
-        ",\"codecs\":[],\"reason\":" + (amfPath.empty() ? std::string("\"runtime-missing\"") : std::string("\"backend-not-implemented\"")) + "}";
+        (amfAvailable ? "true" : "false") + ",\"path\":" + JsonString(amfPath) +
+        ",\"codecs\":" + amfCodecs + ",\"reason\":" + (amfAvailable ? std::string("null") : JsonString(amfReasonText)) + "}";
     backends += "]";
 
     std::string selected = nvencAvailable
         ? std::string("{\"backend\":\"nvenc\",\"codec\":\"h264\",\"zeroCopy\":true}")
         : vplCodecs.find("h264") != std::string::npos
             ? std::string("{\"backend\":\"onevpl\",\"codec\":\"h264\",\"zeroCopy\":true}")
-            : std::string("{\"backend\":\"ffmpeg\",\"codec\":\"h264\",\"zeroCopy\":false}");
+            : amfCodecs.find("h264") != std::string::npos
+                ? std::string("{\"backend\":\"amf\",\"codec\":\"h264\",\"zeroCopy\":true}")
+                : std::string("{\"backend\":\"ffmpeg\",\"codec\":\"h264\",\"zeroCopy\":false}");
 
     g_quiet = false;
     printf("{\"probe\":1,\"adapters\":%s,\"outputs\":%s,\"primaryAdapter\":%u,\"d3d11\":%s,\"backends\":%s,\"selected\":%s}\n",
@@ -2021,7 +2354,8 @@ int main(int argc, char **argv)
 
     // NVENC 与 oneVPL 走 GPU 直连；其它编码器保持 ffmpeg，避免忽略用户选择。
     const bool wantGpu = gpuEnabled && (encoder == "h264_nvenc" || encoder == "hevc_nvenc" || encoder == "av1_nvenc" ||
-                                        encoder == "h264_qsv" || encoder == "hevc_qsv" || encoder == "av1_qsv");
+                                        encoder == "h264_qsv" || encoder == "hevc_qsv" || encoder == "av1_qsv" ||
+                                        encoder == "h264_amf" || encoder == "hevc_amf" || encoder == "av1_amf");
     std::unique_ptr<GpuEncoder> gpu;
     std::unique_ptr<EncoderPipe> encoder2;
     bool gpuActive = false;
