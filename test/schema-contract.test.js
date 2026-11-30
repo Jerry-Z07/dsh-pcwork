@@ -60,8 +60,10 @@ const samples = {
     browser: 'Chrome/141.0',
     exe: 'C:\\Chrome\\chrome.exe',
     userDataDir: 'C:\\tmp\\profile',
-    attachCommand: 'playwright-cli attach --cdp=http://127.0.0.1:9333',
     channel: 'cdp',
+    cdpUrl: 'http://127.0.0.1:9333',
+    driver: 'playwright-cli',
+    attachCommand: 'playwright-cli attach --cdp=http://127.0.0.1:9333',
     ms: 10,
   },
   pcwork_ui: { count: 0, windows: [], elapsedMs: 5, via: 'low', ms: 5 },
@@ -250,6 +252,14 @@ test('serviceDelivery 只接受 auto 与 launch', () => {
   assert.doesNotThrow(() => new Config({ serviceDelivery: 'auto' }))
   assert.doesNotThrow(() => new Config({ serviceDelivery: 'launch' }))
   assert.throws(() => new Config({ serviceDelivery: 'token' }), /serviceDelivery/)
+})
+
+test('browserDriver 默认 auto，只接三种驱动与 none', () => {
+  assert.equal(new Config({}).browserDriver, 'auto')
+  for (const value of ['playwright-cli', 'agent-browser', 'none']) {
+    assert.doesNotThrow(() => new Config({ browserDriver: value }), value)
+  }
+  assert.throws(() => new Config({ browserDriver: 'chrome-devtools' }), /browserDriver/)
 })
 
 for (const [name, value] of Object.entries(samples)) {

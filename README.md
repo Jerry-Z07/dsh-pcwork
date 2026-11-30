@@ -53,6 +53,19 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。桌面�
 | Node.js | `^22.19.0` 或 `>=24.0.0` |
 | 首次安装 | 一次 UAC，一次当前 Windows 账户的密码输入 |
 
+### 可选依赖
+
+插件本身只依赖 Node.js 和 Windows 会话。下面这些只在对应功能上用到，缺了不影响其它工具。
+
+| 依赖 | 用在哪 | 没有时 |
+| --- | --- | --- |
+| Chrome 或 Edge | `pcwork_browser` 起浏览器，CDP 接管网页 | 回 `browser_missing`，用 `browserPath` 指定可执行文件；桌面、UIA、命令行照常 |
+| `playwright-cli` 或 `agent-browser` | 宿主侧驱动网页操作，插件只提供调试端口 | 回包只给 `cdpUrl`，任意 CDP 客户端都能接 |
+| ffmpeg | 预览流的软件编码 | NVENC、Intel oneVPL、AMD AMF 直连都不解析 ffmpeg；三家都不可用时回 `ffmpeg_missing` |
+| GPU 驱动（NVENC / oneVPL / AMF） | 预览流硬件编码 | 退回软件编码，需要 ffmpeg |
+
+网页驱动的选择与探测顺序见 [`browserDriver`](docs/configuration.md#浏览器与主桌面)。
+
 ### 三步开始
 
 1. 安装插件。

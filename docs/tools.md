@@ -152,11 +152,11 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 | 顺序 | 通道 | 适用 | 入口 |
 | --- | --- | --- | --- |
 | 1 | 命令行 | 能用命令行或脚本完成的，不碰界面 | `pcwork_exec` |
-| 2 | CDP | 网页任务 | `pcwork_browser` + 宿主侧 `playwright-cli` |
+| 2 | CDP | 网页任务 | `pcwork_browser` + 宿主侧驱动（playwright-cli 或 agent-browser） |
 | 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
 | 4 | 截图 + 坐标 | 画布、自绘界面、老程序，以及上面三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
 
-CDP 的用法：`pcwork_browser` 返回调试端口后，`playwright-cli attach --cdp=http://127.0.0.1:9333`（端口以回包为准，用户自己的 Chrome 常常占着 9333），再用 `run-code` 把整段流程一次跑完。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
+CDP 的用法：`pcwork_browser` 回包给 `cdpUrl` 与 `attachCommand`，照 `attachCommand` 接上后，把整段流程一次跑完。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
 
 UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token 与矩形，按 token `click` / `set`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
 

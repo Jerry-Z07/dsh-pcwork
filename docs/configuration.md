@@ -107,6 +107,7 @@
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测 |
+| `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint` |
 | `browserDebugPort` | `9333` | 调试端口的起始值，从这个口往后连续 10 个里挑第一个空闲的；只绑 `--remote-debugging-address=127.0.0.1` |
 | `browserProfileDir` | `stateDir/chrome-profile` | 独立桌面的浏览器 profile；主桌面用同名的 `-main` 后缀那一份 |
 | `cdpProbeTimeoutMs` | `30000` | open 里等 `/json/version` 就绪的上限 |
