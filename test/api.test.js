@@ -11,12 +11,13 @@ const options = {
 }
 
 /** 起一个只挂 API 的临时服务，返回基址与调用记录 */
-async function serve(calls, statusCalls = [], platform, watchCalls = [], previewOpenUrl, desktopCalls = []) {
+async function serve(calls, statusCalls = [], platform, watchCalls = [], previewOpenUrl, desktopCalls = [], overrides = {}) {
   const sessions = {
     status: async (statusOptions) => {
       statusCalls.push(statusOptions)
-      return { open: false }
+      return overrides.status ?? { open: false }
     },
+    ...(typeof overrides.webRtcState === 'function' ? { webRtcState: overrides.webRtcState } : {}),
     openSession: async (request) => {
       desktopCalls.push({ action: 'open', request })
       return { open: true }
@@ -208,6 +209,40 @@ test('GET /state 不把轮询算作活动', async () => {
     await close()
   }
 })
+test('GET /state 的 stream 带 transport 与后端统计', async () => {
+  const status = {
+    open: true,
+    stream: { alive: true, backend: 'nvenc', codec: 'h264', width: 1920, height: 1080 },
+  }
+  const { base, close } = await serve([], [], 'win32', [], undefined, [], {
+    status,
+    webRtcState: () => ({ available: true, codec: 'h264', viewers: 1, maxViewers: 3 }),
+  })
+  try {
+    const response = await fetch(`${base}/pcwork/api/state`)
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.stream.transport, 'webrtc')
+    assert.equal(body.stream.backend, 'nvenc')
+  } finally {
+    await close()
+  }
+})
+
+test('GET /state 在 WebRTC 不可用时把 stream.transport 标成 websocket', async () => {
+  const { base, close } = await serve([], [], 'win32', [], undefined, [], {
+    status: { open: true, stream: { alive: true, codec: 'h264' } },
+    webRtcState: () => ({ available: false, viewers: 0, maxViewers: 3 }),
+  })
+  try {
+    const response = await fetch(`${base}/pcwork/api/state`)
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).stream.transport, 'websocket')
+  } finally {
+    await close()
+  }
+})
+
 test('GET /control 与 POST /control 接到会话层', async () => {
   const calls = []
   const { base, close } = await serve(calls)

@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { av1CodecString, codecOfEncoder, codecString, findSequenceHeader, framePayload, hevcCodecString, splitNals, PreviewStream } from '../lib/stream.js'
+import { av1CodecString, backendOfEncoder, codecOfEncoder, codecString, findSequenceHeader, framePayload, hevcCodecString, splitNals, PreviewStream } from '../lib/stream.js'
 import { encodersForCodec } from '../lib/options.js'
 import { filterEncodersByProbe, parseProbeOutput, probeStream } from '../lib/stream-probe.js'
 
@@ -114,6 +114,13 @@ test('codecOfEncoder 把 ffmpeg 编码器名归到三个编码族', () => {
   assert.equal(codecOfEncoder('libx264'), 'h264')
 })
 
+test('backendOfEncoder 把编码器名归到状态接口的四个后端', () => {
+  assert.equal(backendOfEncoder('h264_nvenc'), 'nvenc')
+  assert.equal(backendOfEncoder('av1_qsv'), 'onevpl')
+  assert.equal(backendOfEncoder('hevc_amf'), 'amf')
+  assert.equal(backendOfEncoder('libsvtav1'), 'ffmpeg')
+})
+
 test('encodersForCodec 固定编码族时只试该族，auto 才走升级阶梯', () => {
   assert.deepEqual(encodersForCodec('h264'), ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264'])
   assert.deepEqual(encodersForCodec('hevc'), ['hevc_nvenc', 'hevc_qsv', 'hevc_amf', 'libx265'])
@@ -210,7 +217,7 @@ function framed(flags, payload) {
 
 const tick = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
-async function openFakeStream() {
+async function openFakeStream(extra = {}) {
   let peer
   let peerReady
   const ready = new Promise((resolve) => { peerReady = resolve })
@@ -221,7 +228,7 @@ async function openFakeStream() {
     peerReady()
   })
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve) })
-  const stream = new PreviewStream({ port: server.address().port, options: {}, logger: undefined })
+  const stream = new PreviewStream({ port: server.address().port, options: {}, logger: undefined, ...extra })
   const opened = stream.open(2000).then(() => ready)
   await opened
   return {
@@ -310,6 +317,17 @@ test('缓存的关键帧已经落后时，订阅者补到静帧但不放行增�
     fake.write(0x00, AU_DELTA)
     await tick(40)
     assert.deepEqual(kinds, [0x01, 0x01, 0x00])
+  } finally {
+    await fake.close()
+  }
+})
+
+test('PreviewStream 统计带实际后端与传输方式', async () => {
+  const fake = await openFakeStream({ backend: 'onevpl', transport: 'webrtc' })
+  try {
+    const stats = fake.stream.stats()
+    assert.equal(stats.backend, 'onevpl')
+    assert.equal(stats.transport, 'webrtc')
   } finally {
     await fake.close()
   }
