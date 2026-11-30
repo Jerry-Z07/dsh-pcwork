@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 本机装包走华为云镜像，CI 换回 npmjs。replace-registry-host 会把 lockfile 里的 tarball 域名改写成这里配置的源。
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+  NPM_CONFIG_REPLACE_REGISTRY_HOST: always
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_AUDIT: 'false'
+
+jobs:
+  unit:
+    name: 单元测试 Node ${{ matrix.node }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  release:
+    name: 原生构建与发版检查
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - name: 补齐 .NET Framework 4.7.2 目标包
+        shell: pwsh
+        run: |
+          $targeting = "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2"
+          if (Test-Path $targeting) { Write-Host "目标包已安装"; exit 0 }
+          choco install netfx-4.7.2-devpack -y --no-progress
+      - run: npm ci
+      - run: npm run build:native
+      - run: npm run release:check

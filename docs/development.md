@@ -1,8 +1,44 @@
 # 本地开发
 
-测试、建会话日志与租约规则。构建命令见 README 的[构建](../README.md#构建)。
+代码结构、测试、建会话日志与租约规则。构建命令见 README 的[构建](../README.md#构建)。
 
 返回 [README](../README.md) 查看安装与工具概览。
+
+## 代码结构
+
+```text
+PCWork/
+├─ lib/ 插件主体，43 个文件，按职责分九组
+├─ native/ 原生程序源码，构建产物写 native/out
+│  ├─ sidecar/ session/ helper/ launch/ desktop/ encode/ 六个 exe 的源码
+│  ├─ spawn/ 独立启动器，未进当前构建
+│  ├─ capture/ 抓帧与指针注入探针，只构建 wgc_probe
+│  ├─ credential/ DPAPI 凭据写入脚本
+│  └─ third_party/ AMF 与 VPL 头文件
+├─ test/ e2e/ test-support/ 单元测试、真机端到端测试与测试夹具
+├─ docs/ 用户文档、开发文档与设计计划
+├─ scripts/ 原生构建与产物检查
+├─ .trellis/ 长期约定、调研记录与工作日志
+├─ assets/ 架构图与界面示意
+└─ locale/ 中英文文案
+```
+
+根目录的 `package.json` 声明插件入口与脚本，`cordis.patch.yml` 决定装好后自动插入的插件条目。
+
+`lib/` 是平铺的，下面按职责分组，不是真实子目录。
+
+```text
+lib/
+├─ 入口与面板：index.js api.js client.js
+├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js
+├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js native-stage.js integrity.js lease.js
+├─ 预览流：stream.js stream-probe.js webrtc.js ws.js
+├─ 接手：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js
+├─ 浏览器：browser.js browser-session.js cdp.js
+├─ 主桌面：desktop.js grants.js secure-desktop.js
+├─ 安装与就绪：readiness.js setup.js setup-install.js
+└─ 共用：options.js platform.js metrics.js external-open.js log-retention.js
+```
 
 ## 测试
 
@@ -12,6 +48,16 @@
 | `npm run test:live` | 真实 `open → 工具链路 → close`，验证 Medium、名额回 0、无残留 | 真机桌面与唯一子会话名额；两次运行间隔 60 秒以上 |
 | `npm run test:remote` | 无头 Chrome 的接手链路：CDP 帧、点击、文本输入与完成后的页面探测 | Chrome 或 Edge |
 | `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
+
+发版前跑 `npm run release:check`：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。加 `--release` 再查版本是否已发布、`CHANGELOG.md` 有没有当前版本小节、版本 tag 是否被占用。真机测试默认不跑，需要时用 `--e2e=live,remote,desktop` 指定，指定后由 `release:check` 设好对应用例的 opt-in 变量；`live` 与 `desktop` 会占用子会话名额。
+
+## 持续集成
+
+公开仓库跑 `.github/workflows/ci.yml`，分两段：`windows-2022` 上并行跑 Node 22 与 Node 24 的 `npm test`；同一镜像上构建原生程序，再跑 `npm run release:check`。镜像自带 VS 2022、Windows SDK 与 .NET Framework 4.7.2 目标包，构建前只做一次存在性检查。
+
+CI 把 registry 换成 npmjs，由 `replace-registry-host=always` 改写 lockfile 里的镜像地址，本机装包仍走华为云。
+
+真机测试不进 CI：托管 runner 没有交互桌面，`live` 与 `desktop` 要在有桌面的机器上用 `--e2e=` 指定。
 
 ## 构建原生程序
 
