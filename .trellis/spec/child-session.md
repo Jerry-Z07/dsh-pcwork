@@ -71,11 +71,27 @@
    否则进程会留在已经注销的会话里。宿主没有 `jobs` 服务时 `run_in_background` 退回前台执行，
    不能假装任务已经在后台。
 
+10. **投递目标必须是子会话，不许落在宿主会话。**
+   宿主会话由启动器按管道对端 pid 反查（`ping` 回 `clientSession`），不是插件自己算的，RDP 接入时也对得上。
+   `lib/desktop-guard.js` 在投递前比对：目标等于宿主会话回 `session_is_host_desktop`，宿主会话未知回
+   `host_session_unknown`（老启动器没有这个字段，拒绝而不放行）。启动器回报的 `session` 是 `ProcessIdToSessionId`
+   核对过的真实会话，`SetSession` 失败或核对不一致时启动器杀掉进程并回 `session_mismatch`，插件侧再核对一次。
+   宁可这次投递失败，也不能让进程、窗口、键鼠落到用户正在用的桌面上。闸门的拒绝码不允许降级成别的投递方式
+   （`SESSION_GUARD_CODES`）：`pcwork_input launch` 退回 helper 的那条路会绕开闸门，因为 helper 就在那个会话里。
+
+11. **helper 的一次性通道自己挡 console 会话。**
+   `--exec-once` 与 `--input-relay` 在 `Main` 的 console 会话守卫之前就 return，不经过启动器，没有第二道校验。
+   两条入口在 `InConsoleSession()` 为真时直接拒绝（`console_session_refused`，退出码 63 / 64）：
+   在 console 会话里跑它们，键鼠和进程就在用户自己的桌面上。
+
 ## 症状 → 判读
 
 | 观察 | 含义 |
 | --- | --- |
 | 会话服务日志 `il=Low(0x1000)` 或 `il=High(0x3000)` | 级别不对，先查投递路径与目录标签，不要怀疑配置 |
+| `session_is_host_desktop` / `host_session_unknown` | 投递目标是用户桌面会话，或启动器太旧报不出宿主会话；换新启动器后重试，不要绕过闸门 |
+| `session_mismatch: pid=… real=… want=…` | 启动器把进程建到了别的会话，进程已被杀；查同一条日志里的 `set_session` 失败原因 |
+| `console_session_refused` | `--exec-once` / `--input-relay` 被起在了 console 会话；这两条通道只用于子会话 |
 | `OnConnecting` 后约 16 秒 `OnDisconnected reason=516` | 传输阶段失败，同上 |
 | `Connect hr=0` 之后 60 秒连 `OnConnecting` 都没有 | 机器 churn，换一次干净启动再判 |
 | `spawn_failed: 267` | 服务按会话号挑到的令牌不可用；改传 pid |
@@ -111,7 +127,8 @@
 
 ## 证据与相关文件
 
-- 代码：`lib/native-stage.js`、`lib/session.js`（plan / `#serviceRoutes` / `#spawnHelperInSession`）、
-  `lib/sidecar.js`（delivery / `identity` 事件）、`native/launch/Launch.cs`（`SpawnInSession`、`TokenFromSession`）。
+- 代码：`lib/native-stage.js`、`lib/session.js`（plan / `#serviceRoutes` / `#spawnHelperInSession` / `#assertChildSession`）、
+  `lib/desktop-guard.js`（会话闸门）、`lib/sidecar.js`（delivery / `identity` 事件）、`native/launch/Launch.cs`
+  （`SpawnInSession`、`TokenFromSession`、`SetSession`、`NoteClient`）。
 - 复跑：`pcwork-session-ctl.exe status|token`、`pcwork-launch.exe --status`；`npm test`（工具契约与边界）、
   `npm run test:live`（真机会话；需要空白子会话名额和可用的 `pcwork-launch`）。

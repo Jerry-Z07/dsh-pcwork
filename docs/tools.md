@@ -71,6 +71,8 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 `pcwork_exec { elevated: true }` 用管理员完整令牌执行命令。通道是已安装的 `pcwork-launch` 服务：它取当前会话用户的链接令牌，在同一个子会话里创建 High 进程，不弹 UAC。回包带 `elevated: true` 与实际的 `il`；启动器没装时回 `elevated_unavailable`。
 
+投递前核对目标会话不是用户此刻的桌面会话：对不上回 `session_is_host_desktop`，宿主会话未知回 `host_session_unknown`，两种都不起进程。老启动器不报宿主会话，升级后要先重装一次启动器。
+
 应用自己触发的 UAC 提示出现在发起提权的那个会话的 Winlogon 桌面上：控制台会话里的提权在控制台显示，虚拟桌面里的提权在虚拟桌面显示，两边互不可见。子会话里的 UAC 出现时，预览面会盖一层安全桌面，可以直接点击和输入；控制台会话的 UAC 由用户在主桌面处理。`pcwork_snapshot` 在子会话 UAC 活动期间优先返回这一帧。
 
 ### 高权限窗口输入

@@ -568,7 +568,7 @@ internal static class Launch
             if (_stopEvent.WaitOne(0)) { CloseHandle(pipe); break; }
 
             // 记录对端身份：Handle 里再比对一次，DACL/SACL 之外的第二道闸
-            _lastClientSid = ClientSidOfHandle(pipe);
+            NoteClient(pipe);
             try
             {
                 string line = ReadLine(pipe, 65536);
@@ -669,6 +669,7 @@ internal static class Launch
         if (op == "ping")
             return "{\"ok\":true,\"version\":\"" + Version + "\",\"pid\":" +
                    Process.GetCurrentProcess().Id + ",\"session\":" + CurrentSessionId() +
+                   ",\"clientSession\":" + _lastClientSession +
                    ",\"caps\":[\"spawn\",\"activate\",\"spawn-token\",\"secure-desktop\"]}";
 
         if (op == "spawn-token")
@@ -733,8 +734,10 @@ internal static class Launch
             Log("spawn failed: " + error);
             return "{\"ok\":false,\"error\":" + JsonStr(error) + "}";
         }
-        Log("spawned pid=" + pid + " session=" + session + " via " + mode);
-        return "{\"ok\":true,\"pid\":" + pid + ",\"session\":" + session +
+        int realSession = SessionOfPid(pid);
+        if (realSession < 0) realSession = session;
+        Log("spawned pid=" + pid + " session=" + realSession + " via " + mode);
+        return "{\"ok\":true,\"pid\":" + pid + ",\"session\":" + realSession +
                ",\"mode\":\"" + mode + "\",\"il\":\"" + il + "\"}";
     }
 
@@ -1300,6 +1303,17 @@ internal static class Launch
 
     private static string _lastClientSid;
 
+    // 调用方自己所在的会话，也就是用户此刻的桌面会话。插件侧拿它挡「动作落到主桌面」。
+    private static int _lastClientSession = -1;
+
+    // 记录对端身份：SID 用来授权，会话号用来判断目标桌面是不是用户自己的桌面
+    private static void NoteClient(IntPtr pipe)
+    {
+        _lastClientSid = ClientSidOfHandle(pipe);
+        uint pid;
+        _lastClientSession = GetNamedPipeClientProcessId(pipe, out pid) ? SessionOfPid((int)pid) : -1;
+    }
+
     // ---------- spawn-token：用密码换完整令牌，再投递到目标会话 ----------
     //
     // 为什么必须这么做：WTSQueryUserToken 在本机实测返回的是过滤后的 Medium 令牌
@@ -1387,8 +1401,11 @@ internal static class Launch
             }
         }
 
-        Log("spawn-token ok pid=" + pid + " session=" + session + " il=" + il + " via " + mode);
-        return "{\"ok\":true,\"pid\":" + pid + ",\"session\":" + session +
+        int realSession = SessionOfPid(pid);
+        if (realSession < 0) realSession = session;
+        Log("spawn-token ok pid=" + pid + " session=" + realSession + " il=" + il + " via " + mode);
+        return "{\"ok\":true,\"pid\":" + pid + ",\"session\":" + realSession +
+               ",\"requested\":" + session +
                ",\"mode\":\"" + mode + "\",\"il\":" + JsonStr(il) +
                ",\"user\":" + JsonStr(domain + "\\" + user) + "}";
     }
@@ -1490,8 +1507,10 @@ internal static class Launch
     {
         pid = 0;
         mode = modeName;
+        il = null;
         Log("spawn: token session before=" + TokenSession(primary) + " want=" + session);
-        SetSession(primary, session);
+        if (!SetSession(primary, session))
+            return "set_session(" + session + "): " + LastError();
         Log("spawn: token session after=" + TokenSession(primary));
         // 不碰完整性级别：要的就是令牌原本的完整性
         il = TokenIntegrity(primary);
@@ -1536,9 +1555,17 @@ internal static class Launch
             }
         }
         pid = pi.dwProcessId;
-        uint realSession;
-        if (ProcessIdToSessionId((uint)pid, out realSession))
-            Log("spawn: pid=" + pid + " realSession=" + realSession + " requested=" + session);
+        // 令牌会话设置成功不等于进程真的落在那个会话，落到别处就杀掉，宁可这次启动失败
+        int realSession = SessionOfPid(pid);
+        Log("spawn: pid=" + pid + " realSession=" + realSession + " requested=" + session);
+        if (realSession >= 0 && realSession != session)
+        {
+            TerminateProcess(pi.hProcess, 1);
+            if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return "session_mismatch: pid=" + pid + " real=" + realSession + " want=" + session;
+        }
         if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
@@ -1696,7 +1723,8 @@ internal static class Launch
         }
         try
         {
-            if (session >= 0) SetSession(primary, session);
+            if (session >= 0 && !SetSession(primary, session))
+                return "set_session(" + session + "): " + LastError();
             if (!SetIntegrity(primary, il))
                 return "SetIntegrity(" + il + "): " + LastError();
 
@@ -1726,6 +1754,19 @@ internal static class Launch
                     return "spawn_failed: " + LastError() + " (CreateProcessAsUser=" + first + ")";
             }
             pid = pi.dwProcessId;
+            if (session >= 0)
+            {
+                int realSession = SessionOfPid(pid);
+                Log("spawn: pid=" + pid + " realSession=" + realSession + " requested=" + session);
+                if (realSession >= 0 && realSession != session)
+                {
+                    TerminateProcess(pi.hProcess, 1);
+                    if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                    return "session_mismatch: pid=" + pid + " real=" + realSession + " want=" + session;
+                }
+            }
             if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
@@ -1835,16 +1876,29 @@ internal static class Launch
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    private static void SetSession(IntPtr token, int session)
+    // 令牌留在原会话时，CreateProcessAsUser 会把进程建到那个会话里，动作就跑到别的桌面上了。
+    // 所以这里返回成败，调用方必须中止而不是继续创建进程。
+    private static bool SetSession(IntPtr token, int session)
     {
         IntPtr buffer = Marshal.AllocHGlobal(sizeof(int));
         try
         {
             Marshal.WriteInt32(buffer, session);
             if (!SetTokenInformation(token, 12, buffer, sizeof(int)))
-                Log("warn: SetTokenInformation(TokenSessionId) failed: " + LastError());
+            {
+                Log("SetTokenInformation(TokenSessionId) failed: " + LastError());
+                return false;
+            }
+            return true;
         }
         finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    // 进程实际所在的会话；拿不到返回 -1（进程可能已经退出）
+    private static int SessionOfPid(int pid)
+    {
+        uint sid;
+        return ProcessIdToSessionId((uint)pid, out sid) ? (int)sid : -1;
     }
 
     private static bool SetIntegrity(IntPtr token, string il)
@@ -1950,7 +2004,7 @@ internal static class Launch
         if (pipe == InvalidHandle) throw new Exception("connect failed: " + LastError());
         try
         {
-            _lastClientSid = ClientSidOfHandle(pipe);
+            NoteClient(pipe);
             WriteLine(pipe, request);
             FlushFileBuffers(pipe);
             return ReadLine(pipe, 65536) ?? "";
@@ -2334,6 +2388,9 @@ internal static class Launch
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);

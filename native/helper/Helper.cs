@@ -732,6 +732,13 @@ internal static class HelperStub
     private static int InputRelay(string dir, string token)
     {
         if (string.IsNullOrEmpty(dir)) return 61;
+        // 中继在 console 会话里运行时，SendInput 打进的正是用户自己的桌面
+        if (InConsoleSession())
+        {
+            Log("refuse: input relay in console session");
+            WriteResult(Path.Combine(dir, "ready.json"), "{\"ok\":false,\"error\":\"console_session_refused\"}");
+            return 64;
+        }
         uint sessionId;
         if (!ProcessIdToSessionId(GetCurrentProcessId(), out sessionId)) sessionId = 0;
         Directory.CreateDirectory(dir);
@@ -908,8 +915,22 @@ internal static class HelperStub
 
     // 提权执行的一次性入口：请求 JSON 由宿主写在文件里，避免命令行再套一层引号。
     // promote=true 时 Exec 会很快回包，这里必须活到 status.json 落盘，否则 waiter 随进程退出。
+    // 一次性 High 进程同样只在子会话里跑：落在 console 会话时它就在用户自己的桌面上。
+    private static bool InConsoleSession()
+    {
+        uint sid;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), out sid)) return false;
+        return sid == WTSGetActiveConsoleSessionId();
+    }
+
     private static int ExecOnce(string requestPath, string resultPath)
     {
+        if (InConsoleSession())
+        {
+            Log("refuse: exec-once in console session");
+            WriteResult(resultPath, "{\"ok\":false,\"error\":\"console_session_refused\"}");
+            return 63;
+        }
         string line;
         try
         {
