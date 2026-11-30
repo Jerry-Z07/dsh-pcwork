@@ -118,7 +118,7 @@
 
 ## 已闭合
 
-- `%LOCALAPPDATA%\dsh-pcwork\bin-*` 按 exe 指纹分目录，`native/out` 更新后旧目录自动清理；旧进程还占着文件时删不掉，只记警告。
+- `%LOCALAPPDATA%\dsh-pcwork\bin-*` 按 exe 指纹分目录，`native/out` 更新后旧目录留一天再清理，别的会话可能还在用自己的副本；暂存目录被清掉时，`ensureStaged` 在 `setup` 与 `openSession` 里补搬一次。
 
 ## 未闭合
 

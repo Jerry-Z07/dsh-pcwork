@@ -19,7 +19,7 @@
 
 投影缺失时，脚本按当前安装的 Windows SDK 生成 C++/WinRT 投影，再调用 `csc.exe` 与 `cl.exe`。需要先装 Visual Studio 的 C++ 桌面工作负载、Windows SDK 与 .NET Framework 4.7.2 目标包。`-OutDir <目录>` 改输出位置，`-ForceProjection` 强制重新生成投影。
 
-重建原生程序后要重启 DSH：原生程序只在插件启动时搬一次家，搬完的目录名认的是当时的文件大小与 mtime。不重启就覆盖 `%LOCALAPPDATA%\dsh-pcwork\bin-<指纹>` 里的同名文件，否则跑的还是旧二进制。
+重建原生程序后要重启 DSH：已经在跑的进程用着 `%LOCALAPPDATA%\dsh-pcwork\bin-<指纹>` 里的旧二进制，目录名认的是搬家时的文件大小与 mtime，重启才会换到新目录。暂存目录被别的会话清掉时插件会自己补搬，但正在跑的那个 exe 不会换。
 
 会话服务在进程入口声明 `PerMonitorV2` DPI 感知；`pcwork-stream.exe` 同样声明。没有这步时，150% 缩放下 `PrintWindow` 只把画面画进位图的左上角，其余留白。
 
