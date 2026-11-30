@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 发版前的机械检查：静态闸门、单元测试、打包清单、版本与更新记录。
-// 真机 e2e 依赖本机桌面与子会话名额，默认不跑，用 --e2e=live,remote,desktop 指定。
+// 真机 e2e 依赖本机桌面与子会话名额，默认不跑，用 --e2e=live,remote,desktop,app 指定。
 
 import { spawnSync } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
@@ -19,7 +19,7 @@ const exes = [
   'pcwork-launch'
 ]
 const forbiddenEntry = /(^|\/)(node_modules|test|e2e|\.tmp)\/|\.(obj|bak|log|pdb|user)$/
-const e2eNames = ['live', 'remote', 'desktop']
+const e2eNames = ['live', 'remote', 'desktop', 'app']
 
 const { values: options } = parseArgs({
   options: {
@@ -30,11 +30,11 @@ const { values: options } = parseArgs({
 })
 
 if (options.help) {
-  console.log(`用法：npm run release:check [-- --release] [-- --e2e=live,remote,desktop]
+  console.log(`用法：npm run release:check [-- --release] [-- --e2e=live,remote,desktop,app]
 
 默认跑静态闸门、单元测试、打包清单与包元数据。
 --release 额外要求工作树干净、版本未发布、CHANGELOG 有当前版本小节、tag 未占用。
---e2e 指定要跑的真机测试，可组合，live 与 desktop 会占用桌面会话。`)
+--e2e 指定要跑的真机测试，可组合，live 与 desktop 会占用桌面会话，app 需要桌面端未运行。`)
   process.exit(0)
 }
 
@@ -273,6 +273,7 @@ if (options.release) {
 // 真机用例靠环境变量 opt-in。这里显式跑到哪个就替用户设好，跳过时按用例给下一步。
 const e2eSetup = {
   desktop: { env: { PCWORK_E2E_DESKTOP: '1' }, hint: '先跑 npm run build:native 并确认机器登录过桌面' },
+  app: { env: { PCWORK_APP_E2E: '1' }, hint: '先退出桌面端并确认 native/out 里有 sidecar' },
 }
 
 for (const name of requestedE2e) {
@@ -292,7 +293,7 @@ for (const item of results) {
 }
 
 if (requestedE2e.length === 0) {
-  console.log('· 真机测试未运行，需要时加 --e2e=live,remote,desktop')
+  console.log('· 真机测试未运行，需要时加 --e2e=live,remote,desktop,app')
 }
 
 const failed = results.filter((item) => item.level === 'fail')
