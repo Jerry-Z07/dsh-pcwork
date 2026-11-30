@@ -1,0 +1,422 @@
+// WebRTC 主路径的客户端契约：信令、候选转发、绘制、超时回退和停止清理。
+// 这里用 vm 执行 client.js 的信封，假的 WebSocket、RTCPeerConnection、定时器和 rAF
+// 让连接过程完全可观测，不碰真实网络和真实计时器。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+/** 连等几个微任务，等 setRemoteDescription→createAnswer→setLocalDescription 这条链走完。 */
+async function flush() {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve()
+}
+
+function createTimers() {
+  let nextId = 1
+  const entries = []
+  return {
+    setTimeout(fn, ms) {
+      const entry = { id: nextId, fn, ms }
+      nextId += 1
+      entries.push(entry)
+      return entry.id
+    },
+    clearTimeout(id) {
+      const index = entries.findIndex((entry) => entry.id === id)
+      if (index >= 0) entries.splice(index, 1)
+    },
+    runAll() {
+      const pending = entries.splice(0)
+      for (const entry of pending) entry.fn()
+    },
+    get entries() {
+      return entries
+    },
+  }
+}
+
+function createFrames() {
+  let nextId = 1
+  const pending = new Map()
+  return {
+    requestAnimationFrame(fn) {
+      const id = nextId
+      nextId += 1
+      pending.set(id, fn)
+      return id
+    },
+    cancelAnimationFrame(id) {
+      pending.delete(id)
+    },
+    runNext() {
+      const first = pending.entries().next()
+      if (first.done) return false
+      pending.delete(first.value[0])
+      first.value[1]()
+      return true
+    },
+    size() {
+      return pending.size
+    },
+  }
+}
+
+function createCanvas() {
+  const draws = []
+  return {
+    width: 320,
+    height: 180,
+    style: {},
+    draws,
+    getContext() {
+      return {
+        drawImage(...args) {
+          draws.push(args)
+        },
+      }
+    },
+  }
+}
+
+function createVideo() {
+  return {
+    style: {},
+    muted: false,
+    playsInline: false,
+    autoplay: false,
+    srcObject: null,
+    readyState: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    removed: false,
+    played: false,
+    setAttribute() {},
+    play() {
+      this.played = true
+      return Promise.resolve()
+    },
+    remove() {
+      this.removed = true
+    },
+  }
+}
+
+/** 加载 client.js 的 factory，返回 __testing 与所有可观测的假对象。 */
+function loadClient({ withPeerConnection = true, withVideoDecoder = false, previewKey = 'test key' } = {}) {
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const box = { loaded: null }
+  const timers = createTimers()
+  const frames = createFrames()
+  const sockets = []
+  const peers = []
+  const videos = []
+  const appended = []
+
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url
+      this.readyState = 0
+      this.sent = []
+      this.closed = false
+      sockets.push(this)
+    }
+
+    send(data) {
+      if (this.readyState !== 1) throw new Error('socket not open')
+      this.sent.push(JSON.parse(data))
+    }
+
+    close(code) {
+      this.closed = true
+      this.readyState = 3
+      this.onclose?.({ code })
+    }
+
+    open() {
+      this.readyState = 1
+      this.onopen?.()
+    }
+
+    emit(message) {
+      this.onmessage?.({ data: JSON.stringify(message) })
+    }
+  }
+
+  class FakeRTCPeerConnection {
+    constructor(config) {
+      this.config = config
+      this.remoteDescription = null
+      this.localDescription = null
+      this.candidates = []
+      this.receivers = []
+      this.closed = false
+      peers.push(this)
+    }
+
+    async setRemoteDescription(description) {
+      this.remoteDescription = description
+    }
+
+    async createAnswer() {
+      return { type: 'answer', sdp: 'answer-sdp' }
+    }
+
+    async setLocalDescription(description) {
+      this.localDescription = description
+    }
+
+    async addIceCandidate(candidate) {
+      this.candidates.push(candidate)
+    }
+
+    getReceivers() {
+      return this.receivers
+    }
+
+    close() {
+      this.closed = true
+    }
+  }
+
+  const document = {
+    querySelector: () => ({}),
+    createElement(tag) {
+      if (tag === 'video') {
+        const video = createVideo()
+        videos.push(video)
+        return video
+      }
+      return { textContent: '', setAttribute() {} }
+    },
+    head: { appendChild() {} },
+    body: {
+      appendChild(node) {
+        appended.push(node)
+      },
+    },
+  }
+
+  const context = vm.createContext({
+    URL,
+    document,
+    __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:9/' },
+    pcworkBoot: { previewKey },
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    requestAnimationFrame: frames.requestAnimationFrame,
+    cancelAnimationFrame: frames.cancelAnimationFrame,
+    WebSocket: FakeWebSocket,
+    ...(withPeerConnection ? { RTCPeerConnection: FakeRTCPeerConnection } : {}),
+    ...(withVideoDecoder ? { VideoDecoder: class FakeVideoDecoder {} } : {}),
+    window: { __ModuleLoader__: { load: (mod) => { box.loaded = mod } } },
+  })
+  vm.runInContext(source, context, { filename: 'lib/client.js' })
+  assert.equal(typeof box.loaded?.factory, 'function', '信封没有交回 factory')
+
+  const react = {
+    createElement: (...args) => ({ type: args[0], props: args[1] ?? {}, children: args.slice(2) }),
+    useState: () => [null, () => {}],
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useRef: (value) => ({ current: value }),
+  }
+  const client = box.loaded.factory((name) => {
+    if (name === 'react') return react
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${name}`)
+  })
+
+  return {
+    api: client.__testing,
+    timers,
+    frames,
+    sockets,
+    peers,
+    videos,
+    appended,
+    canvas: createCanvas(),
+  }
+}
+
+test('offer 返回 answer，候选双向转发', async () => {
+  const env = loadClient()
+  const states = []
+  let fellBack = false
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws?x=1', {
+    onState: (state) => states.push(state),
+    onFallback: () => { fellBack = true },
+  })
+
+  assert.equal(env.sockets.length, 1)
+  assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/webrtc.ws?x=1&k=test%20key')
+  assert.deepEqual(states, ['connecting'])
+
+  env.sockets[0].open()
+  assert.deepEqual(env.sockets[0].sent, [{ type: 'ready' }])
+
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+  const peer = env.peers[0]
+  assert.equal(peer.remoteDescription.type, 'offer')
+  assert.equal(peer.remoteDescription.sdp, 'offer-sdp')
+  assert.equal(peer.localDescription.sdp, 'answer-sdp')
+  assert.deepEqual(env.sockets[0].sent.at(-1), { type: 'answer', sdp: 'answer-sdp' })
+
+  env.sockets[0].emit({ type: 'candidate', candidate: 'server-cand', mid: '0' })
+  await flush()
+  assert.equal(peer.candidates.length, 1)
+  assert.equal(peer.candidates[0].candidate, 'server-cand')
+  assert.equal(peer.candidates[0].sdpMid, '0')
+
+  peer.onicecandidate({ candidate: { candidate: 'local-cand', sdpMid: '0' } })
+  assert.deepEqual(env.sockets[0].sent.at(-1), { type: 'candidate', candidate: 'local-cand', mid: '0' })
+
+  assert.equal(fellBack, false)
+  stop()
+})
+
+test('ontrack 后把视频帧画到画布并上报 live', async () => {
+  const env = loadClient()
+  const states = []
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onState: (state) => states.push(state),
+    onFallback: () => assert.fail('不应回退'),
+  })
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+
+  const video = env.videos[0]
+  assert.equal(video.muted, true)
+  assert.equal(video.playsInline, true)
+  assert.equal(env.appended[0], video)
+
+  const stream = { id: 'remote-stream' }
+  env.peers[0].ontrack({ streams: [stream], track: { kind: 'video' } })
+  assert.equal(video.srcObject, stream)
+  assert.equal(video.played, true)
+  assert.equal(states.at(-1), 'live')
+  assert.equal(env.timers.entries.length, 0, '收到轨道后要取消超时定时器')
+  env.peers[0].ontrack({ streams: [stream], track: { kind: 'audio' } })
+  assert.equal(env.frames.size(), 1, '重复的 ontrack 不叠加绘制循环')
+
+  video.readyState = 2
+  video.videoWidth = 640
+  video.videoHeight = 480
+  assert.equal(env.frames.runNext(), true)
+  assert.equal(env.canvas.width, 640)
+  assert.equal(env.canvas.height, 480)
+  assert.equal(env.canvas.draws.length, 1)
+  assert.equal(env.canvas.draws[0][0], video)
+  stop()
+})
+
+test('8 秒内没有 ontrack 触发 onFallback 并清理连接', () => {
+  const env = loadClient()
+  let fellBack = 0
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => { fellBack += 1 },
+  })
+
+  assert.equal(env.timers.entries.length, 1)
+  assert.equal(env.timers.entries[0].ms, 8000)
+  env.timers.runAll()
+
+  assert.equal(fellBack, 1)
+  assert.equal(env.sockets[0].closed, true)
+  assert.equal(env.videos[0].removed, true)
+  stop()
+})
+
+test('信令 error 立即回退，不会重复回调', async () => {
+  const env = loadClient()
+  let fellBack = 0
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => { fellBack += 1 },
+  })
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'error', message: 'boom' })
+  await flush()
+  assert.equal(fellBack, 1)
+  assert.equal(env.sockets[0].closed, true)
+  stop()
+  assert.equal(fellBack, 1, 'stop() 不应再次触发回退')
+})
+
+test('没有 RTCPeerConnection 时直接回退', () => {
+  const env = loadClient({ withPeerConnection: false })
+  let fellBack = 0
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => { fellBack += 1 },
+  })
+  assert.equal(fellBack, 1)
+  assert.equal(env.sockets.length, 0)
+  stop()
+})
+
+test('stop() 关闭信令与 PeerConnection，并停止 rAF', async () => {
+  const env = loadClient()
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => assert.fail('不应回退'),
+  })
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+  env.peers[0].ontrack({ streams: [{ id: 'remote' }], track: { kind: 'video' } })
+  assert.equal(env.frames.size(), 1)
+
+  stop()
+  assert.equal(env.sockets[0].closed, true)
+  assert.equal(env.peers[0].closed, true)
+  assert.equal(env.videos[0].removed, true)
+  assert.equal(env.frames.size(), 0)
+})
+
+test('connectDesktopStream 在 WebRTC 不可用时回退 WebCodecs', () => {
+  const env = loadClient({ withVideoDecoder: true })
+  const notes = []
+  const errors = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: false,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: {
+      onFallback: () => notes.push('fallback'),
+      onError: (message) => errors.push(message),
+    },
+  })
+  assert.deepEqual(notes, ['fallback'])
+  assert.equal(env.sockets.length, 1)
+  assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
+  assert.deepEqual(errors, [])
+  stop()
+})
+
+test('没有 WebCodecs 时把原因上报为错误', () => {
+  const env = loadClient()
+  const errors = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: false,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: { onError: (message) => errors.push(message) },
+  })
+  assert.deepEqual(errors, ['当前浏览器不支持 WebCodecs，无法显示预览。'])
+  stop()
+})
+
+test('connectDesktopStream 优先走 WebRTC，stop 后连接关闭', () => {
+  const env = loadClient()
+  const states = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: { onState: (state) => states.push(state) },
+  })
+  assert.equal(env.sockets.length, 1)
+  assert.deepEqual(states, ['connecting'])
+  stop()
+  assert.equal(env.sockets[0].closed, true)
+})
