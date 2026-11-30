@@ -198,7 +198,7 @@ AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保�
 | `hevc_nvenc` | 1280×720、30 fps、8 Mbps | 9 fps（画面变化少） | 0.6–2.3 Mbps |
 | `av1_nvenc` | 1920×1080、60 fps、8 Mbps | 35–45 fps | 4–7 Mbps |
 
-`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC 三档走 GPU 直连，其它硬件档走 ffmpeg，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道只支持 H.264，选 `hevc` 或 `av1` 时画面走 WebCodecs。
+`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC 三档走 GPU 直连，其它硬件档走 ffmpeg，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
 
 截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket，见上文。
 

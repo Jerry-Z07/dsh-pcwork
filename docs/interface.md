@@ -18,7 +18,7 @@ PCWork 在 Web GUI 右侧提供面板、画中画、接管窗口与状态牌。
 <summary>技术细节</summary>
 
 - 预览走 `<previewRoute>/stream.ws`，H.264 / HEVC / AV1 由浏览器 WebCodecs 解码。
-- 独立桌面的画面优先走 WebRTC（`<previewRoute>/webrtc.ws` 信令，只支持 H.264）；浏览器不支持、ICE 不通或编码不是 H.264 时回退 `stream.ws` 加 WebCodecs，面板会写明已回退。
+- 独立桌面的画面优先走 WebRTC（`<previewRoute>/webrtc.ws` 信令，支持 H.264 / HEVC / AV1）；浏览器解不了当前编码器、ICE 不通或媒体通道掉线时回退 `stream.ws` 加 WebCodecs，面板会写明已回退。
 - 面板每 2 秒轮询一次状态；tab 隐藏或面板卸载时断开预览流并释放解码器。面板不直连会话服务端口，只走宿主同源路由。
 
 </details>
