@@ -3,7 +3,7 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { WebRtcHub, lengthPrefixedNals, spsProfile, splitAnnexB } from '../lib/webrtc.js'
+import { WebRtcHub, createPacketizer, lengthPrefixedNals, spsProfile, splitAnnexB } from '../lib/webrtc.js'
 
 const ndc = createRequire(import.meta.url)('node-datachannel')
 after(() => { ndc.cleanup?.() })
@@ -112,4 +112,12 @@ test('AV1 关键帧是裸 OBU，直接整包交给 packetizer', async () => {
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(hub.viewers, 1)
   hub.close()
+})
+
+test('createPacketizer 按编码器选打包方式，未知编码器返回 undefined', () => {
+  const rtp = new ndc.RtpPacketizationConfig(1, 'pcwork', 96, 90000)
+  assert.ok(createPacketizer(ndc, 'h264', rtp) instanceof ndc.H264RtpPacketizer)
+  assert.ok(createPacketizer(ndc, 'hevc', rtp) instanceof ndc.H265RtpPacketizer)
+  assert.ok(createPacketizer(ndc, 'av1', rtp) instanceof ndc.AV1RtpPacketizer)
+  assert.equal(createPacketizer(ndc, 'vp9', rtp), undefined)
 })
