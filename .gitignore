@@ -8,6 +8,10 @@
 *.ilk
 *.pdb
 
+# Python 字节码（scripts/publish 运行时生成）
+__pycache__/
+*.pyc
+
 # 构建产物：由 native/ 下源码 + npm run build:native 重新生成
 native/out/
 native/bin/
