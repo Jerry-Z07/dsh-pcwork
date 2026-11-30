@@ -29,6 +29,19 @@
 
 WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-stream.exe` 或 `wgc_probe.exe` 时，命令沙箱会把进程降到 Low，`CreateForMonitor` 返回 `0x80070005`；把 exe 复制到 `%TEMP%` 再跑可以排除这个变量。降级跟着可执行文件的路径走，不跟 shell 的令牌：2026-11-30 实测同一条 shell 里 `whoami /groups` 报 `S-1-16-8192`（Medium），从工作区启动的流进程仍是 `integrity=low`，把同一份 exe 复制到 `%TEMP%` 启动就变成 `integrity=medium`、`capture wgc 2560x1440`。判断 WGC 是否可用只看流进程自己启动日志里的 `integrity=`，不要看 shell 的完整性级别。2026-11-29 实测同一份 `pcwork-stream.exe`：工作区里 `integrity=low`、`capture wgc failed hr=0x80070005`、退回 `capture gdi 2560x1440`；`%TEMP%` 下 `integrity=medium`、`capture wgc 2560x1440`、`encode path=gpu-nvenc`，2 秒出 48 帧。
 
+## UIA 观测与动作
+
+`native/helper/Helper.cs` 的 `Collect` 一次遍历同时产出节点、`cut`/`cc`、匹配数与耗时。验证顺序：
+
+1. `npm run build:native` 后重启 DSH，确认暂存目录里的 `pcwork-helper.exe` 与 `native/out` 同大小；运行中的进程不会自动换二进制。
+2. 开独立桌面，`pcwork_ui tree` 读记事本，`complete=true`、`cut=0`、行首有 `*` 与缩进；再对资源管理器这类深树读一次，应出现 `cut` 与 `complete=false`。
+3. `pcwork_ui tree { root: "<cut 节点 token>" }` 只回该子树；传已失效 token 应回整窗并带 `degraded=true`。
+4. 同一参数连续读两次，第二次带 `since: "latest"`，回 `delta` 与 `sinceStatus: "delta"`；改 `query` 后应回 `full:query`。
+5. `pcwork_ui click` 后看 `effect` 与 `surfaces`；点开菜单应出现新顶层窗口，`delivery=delivered_unverified`、`retry=unsafe`。
+6. `pcwork_ui get` 与 `wait` 用 `ui_steps` 的 `expect` 验证输入框，比整树轮询少读一整个窗口。
+
+`test/ui-render.test.js` 锁渲染投影，`test/action-bus.test.js` 锁 `delivery`/`retry`，`test/metrics.test.js` 锁 tree 埋点字段。真机验证走 `npm run test:live`，两次运行间隔不少于 60 秒。
+
 ## 安全桌面与 UAC 验证
 
 启动器安装时会把 `pcwork-helper.exe` 复制到 `C:\ProgramData\PCWork\bin`。安全桌面的 helper 由 SYSTEM 在 `winsta0\Winlogon` 启动，只从这个受信任路径取，不能执行用户目录里的副本。面板安装会把两件一起复制到临时目录再提权，安装器只从自己旁边找 helper。

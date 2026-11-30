@@ -1,0 +1,65 @@
+// tree 渲染：缩进、可操作标记、字符预算与翻页。只测纯函数，不碰真桌面。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { renderTreeText } from '../lib/index.js'
+
+function node(index, depth, overrides = {}) {
+  return {
+    i: index,
+    tok: `s1:${index}`,
+    d: depth,
+    t: 'Button',
+    n: `按钮${index}`,
+    r: [index, index, 80, 30],
+    p: ['Invoke'],
+    ...overrides,
+  }
+}
+
+test('tree 按深度缩进，可操作节点带标记，默认省略矩形', () => {
+  const text = renderTreeText({}, {
+    snapshot: 's1',
+    count: 2,
+    deepest: 1,
+    elapsedMs: 3,
+    nodes: [
+      node(0, 0, { t: 'Window', n: '记事本', p: [] }),
+      node(1, 1, { n: '确定', aid: 'OkButton' }),
+    ],
+  })
+  const lines = text.split('\n')
+  assert.match(lines[0], /pcwork_ui tree s1 2 节点 深度 1 显示 0-1\/2 3ms/)
+  assert.equal(lines[1], '  s1:0 Window 记事本')
+  assert.equal(lines[2], '  * s1:1 Button 确定 #OkButton {Invoke}')
+  assert.doesNotMatch(text, /\[0,0,80,30\]/)
+})
+
+test('compact=false 时给出矩形，供像素点击算坐标', () => {
+  const text = renderTreeText({ compact: false }, { count: 1, nodes: [node(0, 0)] })
+  assert.match(text, /\[0,0,80,30\]/)
+})
+
+test('字符预算会在节点边界停下，并给出下一页 offset', () => {
+  const nodes = Array.from({ length: 100 }, (_, index) => node(index, 0, { n: `条目${'x'.repeat(30)}` }))
+  const first = renderTreeText({ limit: 1000 }, { count: nodes.length, nodes })
+  assert.ok(first.length < 1400)
+  const tail = first.split('\n').at(-1)
+  const match = tail.match(/还有 (\d+) 个节点，offset=(\d+) 继续/)
+  assert.ok(match, tail)
+  const nextOffset = Number(match[2])
+  assert.ok(nextOffset > 0 && nextOffset < nodes.length)
+
+  const second = renderTreeText({ limit: 1000, offset: nextOffset }, { count: nodes.length, nodes })
+  assert.match(second.split('\n')[1], new RegExp(`^\\* s1:${nextOffset} `))
+})
+
+test('offset 超过节点数时回空页，不报错', () => {
+  const text = renderTreeText({ offset: 50 }, { count: 2, nodes: [node(0, 0), node(1, 0)] })
+  assert.match(text, /显示 0\/2/)
+  assert.match(text, /\(空\)/)
+})
+
+test('query 投影后 count 与匹配数不同时两个都给', () => {
+  const text = renderTreeText({}, { count: 12, matched: 1, query: '按钮', nodes: [node(0, 0)] })
+  assert.match(text, /12 节点 匹配 1/)
+})

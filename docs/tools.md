@@ -11,7 +11,7 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_browser` | 打开、关闭、查看或交接浏览器。默认在独立桌面，`desktop: "main"` 在宿主会话里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
-| `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写。 |
+| `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
 | `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
 | `pcwork_grant` | 签发、查看或撤销主桌面授权，供子代理使用主桌面时携带。 |
@@ -32,6 +32,10 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `lane` | 实际通道，如 `low`、`medium`、`cmd`、`cdp` |
 | `replaySafe` | 只读动作，重放不改变状态 |
 | `degraded` | 动作退到了次级通道 |
+| `delivery` | 动作有没有发出去：`not_delivered`、`delivery_uncertain`、`delivered_unverified`、`delivered_verified`、`unknown`；读类命令不带 |
+| `retry` | 重试是否安全：`safe`、`unsafe`、`unknown`。只有 `not_delivered` 是 `safe` |
+| `effect` | 变更类动作后有没有可见变化：`changed`、`no_change`、`unknown`。空 diff 只说明没有可见变化，不改 `delivery` |
+| `surfaces` | 动作后新出现的顶层窗口：`hwnd`、`class`、`title`、`kind`（`menu` / `dialog` / `window`） |
 | `channel` / `app` | 通道与目标程序 |
 | `ms` | 本次工具调用耗时 |
 
@@ -56,6 +60,8 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 前后有依赖的界面流程 | `pcwork_ui_steps`，默认首错即停，读类步骤可带断言与轮询 |
 | 需要按中间结果分支或循环 | 写代码，不要用批量调用或 `pcwork_ui_steps` |
 | 五六步以上的界面任务 | `pcwork_task`，管理步数预算、历史与完成证据 |
+
+单元素状态用 `pcwork_ui get` 或 `wait` 读，比每次重读整棵树便宜；`pcwork_ui_steps` 里 `get` 配 `tryMs` 可以轮询，`wait` 步只是等待，不碰界面。
 
 `pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
 
@@ -133,7 +139,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 <summary>主桌面详细规则</summary>
 
 - `pcwork_ui probe` 找窗口，拿到 `hwnd` 后用 `pcwork_snapshot { desktop: "main", hwnd }` 只抓这个窗口。默认走 WGC，被遮挡也能抓；失败退 PrintWindow 并把 `degraded` 置真。回包带 `origin`、`clientOrigin`、`clientSize` 与 `dpiScale`，像素换算按这三个值算，不要假定 100%。
-- `pcwork_ui tree/click/set` 走 UIA 语义档，使用 `Invoke`、`Toggle`、`SelectionItem`、`ExpandCollapse` 打默认动作，不碰前台。元素自己没有模式时会上溯最多 5 层祖先再试。
+- `pcwork_ui tree/click/dblclick/focus/select/set/get/wait` 走 UIA 语义档：`click` 依次试 `Invoke`、`Toggle`、`SelectionItem`，`focus` 与 `select` 只走对应模式，不碰前台。元素自己没有模式时才退回矩形中心像素点击。
 - `pcwork_input` 的坐标档支持 `lane: auto | automation | pen | message | foreground`。`pen` 会把后台窗口提到前台，默认拒绝，要显式给 `allowForeground: true`；`message` 只在目标已是前台时可用。
 - 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
@@ -158,9 +164,15 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 
 CDP 的用法：`pcwork_browser` 回包给 `cdpUrl` 与 `attachCommand`，照 `attachCommand` 接上后，把整段流程一次跑完。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
 
-UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token 与矩形，按 token `click` / `set`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
+UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
 
-UIA 语义点击走元素引用，窗口挪位置也不影响；但它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用的是快照当时记下的矩形，界面重排就会点偏，`mode` 一定要看：`invoke` / `value` 可靠，`pixel` 只当兜底。
+`tree` 按节点深度缩进，可操作节点行首带 `*`，默认不输出矩形；一页默认 8000 字符，末尾给下一页的 `offset`，`limit` 可在 1000-40000 之间调。要按矩形做像素点击时传 `compact: false`。`query` 只回匹配节点，`count` 是访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的匹配行数。
+
+`tree` 的节点带 `cut` 与 `cc` 时表示该节点还有未展开的子级，回包同时给 `cut` 总数与 `complete=false`。用 `root: "<token>"` 从该节点下钻，只遍历它的子树；`root` 失效时回退整窗并带 `degraded=true`。同一窗口、同一 `query` / `depth` / `maxNodes` / `root` 连续读取可传 `since: "latest"` 或上次的 snapshot id，只回 `+` 新增、`~` 变化、`-` 删除三类行，`sinceStatus` 说明是否降级为全量读。
+
+UIA 语义点击走元素引用，`click`、`dblclick`、`focus`、`select` 分别对应默认动作、双击、聚焦与选中；`click` 不再拿 `ExpandCollapse` 兜底。动作前会重新读一次元素矩形并检查可见性，元素失效回 `stale_ref`，不可见回 `offscreen`，不再用旧矩形点偏。它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用动作前的当前矩形，`mode` 一定要看：`invoke` / `value` / `focus` / `select` 可靠，`pixel` 只当兜底。
+
+`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value` 与 `patterns`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
 
 `pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表。
 

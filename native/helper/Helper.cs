@@ -607,6 +607,10 @@ internal static class HelperStub
                 return ReplyAct(id, UiClickBody(line));
             if (cmd == "ui_value")
                 return ReplyAct(id, UiValueBody(line));
+            if (cmd == "ui_get")
+                return ReplyAct(id, UiGetBody(line));
+            if (cmd == "ui_wait")
+                return ReplyAct(id, UiWaitBody(line));
 
             if (cmd == "logoff")
             {
@@ -1580,14 +1584,18 @@ internal static class HelperStub
         public bool Enabled;
         public string[] Patterns;
         public AutomationElement Element;
+        public bool Cut;
+        public int Cc;
     }
 
     private sealed class UiStats
     {
+        public int Visited;
         public int Nodes;
         public int Deepest;
         public int AutomationIds;
         public int Named;
+        public int Cuts;
         public bool Truncated;
         public bool BudgetHit;
         public readonly Dictionary<string, int> Types = new Dictionary<string, int>();
@@ -1677,82 +1685,183 @@ internal static class HelperStub
     }
 
     // 递归走树：节点数 / 深度 / 时间三重上限，任一触顶就停并标记
-    private static void Collect(AutomationElement element, int depth, int maxDepth, int maxNodes, int budgetMs,
-        System.Diagnostics.Stopwatch clock, List<UiNode> nodes, UiStats stats, bool withPatterns)
+    // query 非空时只把匹配节点加入列表，maxNodes 限制的是匹配数，避免先截断后过滤
+    private static bool Collect(AutomationElement element, int depth, int maxDepth, int maxNodes, int budgetMs,
+        System.Diagnostics.Stopwatch clock, List<UiNode> nodes, UiStats stats, bool withPatterns, string query, int parentIndex)
     {
-        if (stats.Truncated || stats.BudgetHit) return;
-        if (nodes.Count >= maxNodes) { stats.Truncated = true; return; }
-        if (clock.ElapsedMilliseconds > budgetMs) { stats.BudgetHit = true; return; }
+        if (stats.Truncated || stats.BudgetHit) return false;
+        if (clock.ElapsedMilliseconds > budgetMs) { stats.BudgetHit = true; return false; }
 
         AutomationElement.AutomationElementInformation cur;
         try { cur = element.Current; }
-        catch (Exception) { return; }
+        catch (Exception) { return false; }
 
-        UiNode node = new UiNode();
-        node.Element = element;
-        node.Index = nodes.Count;
-        node.Depth = depth;
-        node.Name = cur.Name ?? "";
-        node.Type = ShortType(cur.ControlType);
-        node.AutomationId = cur.AutomationId ?? "";
-        System.Windows.Rect rect = cur.BoundingRectangle;
-        node.X = (int)Math.Round(rect.X);
-        node.Y = (int)Math.Round(rect.Y);
-        node.W = (int)Math.Round(rect.Width);
-        node.H = (int)Math.Round(rect.Height);
-        node.Enabled = cur.IsEnabled;
-        if (withPatterns && stats.Patterns.Count < 8)
+        string name = cur.Name ?? "";
+        string type = ShortType(cur.ControlType);
+        string aid = cur.AutomationId ?? "";
+        bool matched = string.IsNullOrEmpty(query) ||
+            name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+            type.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+            aid.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        stats.Visited++;
+        int myIndex = parentIndex;
+        UiNode node = null;
+        if (matched)
         {
-            try
+            if (nodes.Count >= maxNodes)
             {
-                AutomationPattern[] patterns = element.GetSupportedPatterns();
-                string[] names = new string[patterns.Length];
-                for (int i = 0; i < patterns.Length; i++) names[i] = ShortPattern(patterns[i]);
-                node.Patterns = names;
+                stats.Truncated = true;
+                // 预算在某个子节点上耗尽时，被截断的是父节点尚未收集的兄弟，不是这个子节点自己的子级
+                MarkCut(nodes, stats, parentIndex, element, 1);
+                return true;
             }
-            catch (Exception) { node.Patterns = new string[0]; }
-        }
-        nodes.Add(node);
+            node = new UiNode();
+            node.Element = element;
+            node.Index = nodes.Count;
+            node.Depth = depth;
+            node.Name = name;
+            node.Type = type;
+            node.AutomationId = aid;
+            System.Windows.Rect rect = cur.BoundingRectangle;
+            node.X = (int)Math.Round(rect.X);
+            node.Y = (int)Math.Round(rect.Y);
+            node.W = (int)Math.Round(rect.Width);
+            node.H = (int)Math.Round(rect.Height);
+            node.Enabled = cur.IsEnabled;
+            if (withPatterns && stats.Patterns.Count < 8)
+            {
+                try
+                {
+                    AutomationPattern[] patterns = element.GetSupportedPatterns();
+                    string[] names = new string[patterns.Length];
+                    for (int i = 0; i < patterns.Length; i++) names[i] = ShortPattern(patterns[i]);
+                    node.Patterns = names;
+                }
+                catch (Exception) { node.Patterns = new string[0]; }
+            }
+            nodes.Add(node);
+            myIndex = node.Index;
 
-        stats.Nodes++;
-        if (depth > stats.Deepest) stats.Deepest = depth;
-        if (!stats.Types.ContainsKey(node.Type)) stats.Types[node.Type] = 0;
-        stats.Types[node.Type] = stats.Types[node.Type] + 1;
-        if (!string.IsNullOrEmpty(node.AutomationId)) stats.AutomationIds++;
-        if (!string.IsNullOrEmpty(node.Name)) stats.Named++;
-        if (node.Patterns != null)
+            stats.Nodes++;
+            if (depth > stats.Deepest) stats.Deepest = depth;
+            if (!stats.Types.ContainsKey(node.Type)) stats.Types[node.Type] = 0;
+            stats.Types[node.Type] = stats.Types[node.Type] + 1;
+            if (!string.IsNullOrEmpty(node.AutomationId)) stats.AutomationIds++;
+            if (!string.IsNullOrEmpty(node.Name)) stats.Named++;
+            if (node.Patterns != null)
+            {
+                foreach (string pattern in node.Patterns)
+                    if (!stats.Patterns.Contains(pattern) && stats.Patterns.Count < 8) stats.Patterns.Add(pattern);
+            }
+        }
+
+        if (depth >= maxDepth)
         {
-            foreach (string pattern in node.Patterns)
-                if (!stats.Patterns.Contains(pattern) && stats.Patterns.Count < 8) stats.Patterns.Add(pattern);
+            int childCount = CountChildren(element);
+            if (childCount > 0) MarkCut(nodes, stats, myIndex, element, childCount);
+            return false;
         }
-
-        if (depth >= maxDepth) return;
         TreeWalker walker = TreeWalker.RawViewWalker;
         AutomationElement child;
         try { child = walker.GetFirstChild(element); }
-        catch (Exception) { return; }
+        catch (Exception) { return false; }
         while (child != null)
         {
-            Collect(child, depth + 1, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns);
-            if (stats.Truncated || stats.BudgetHit) return;
+            bool budgetCut = Collect(child, depth + 1, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns, query, myIndex);
+            if (budgetCut) return false;
+            if (stats.BudgetHit) return false;
             try { child = walker.GetNextSibling(child); }
             catch (Exception) { child = null; }
         }
+        return false;
     }
 
-    private static string UiTreeBody(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, string query, bool withPatterns)
+    private static int CountChildren(AutomationElement element)
+    {
+        try
+        {
+            AutomationElementCollection children = element.FindAll(TreeScope.Children, Condition.TrueCondition);
+            return children == null ? 0 : children.Count;
+        }
+        catch (Exception) { return 0; }
+    }
+
+    // cut 只标在最近的匹配祖先上，最多 32 个，避免回包被边界信息撑大
+    private static void MarkCut(List<UiNode> nodes, UiStats stats, int index, AutomationElement element, int childCount)
+    {
+        if (stats.Cuts >= 32) return;
+        int count = childCount >= 0 ? childCount : CountChildren(element);
+        if (count <= 0) return;
+        if (index >= 0 && index < nodes.Count)
+        {
+            nodes[index].Cut = true;
+            nodes[index].Cc = count;
+            stats.Cuts++;
+        }
+    }
+
+    private static string UiTreeBody(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, string query, bool withPatterns, string rootToken)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         AutomationElement root;
-        try { root = AutomationElement.FromHandle(hwnd); }
-        catch (Exception ex)
+        bool degraded = false;
+        if (!string.IsNullOrEmpty(rootToken))
         {
-            return "\"error\":\"from_handle_failed\",\"detail\":" + Str(ex.GetType().Name) + ",\"elapsedMs\":" + clock.ElapsedMilliseconds;
+            string detail;
+            SnapRef anchor = ResolveToken(rootToken, out detail);
+            if (anchor == null || anchor.Element == null)
+            {
+                try { root = AutomationElement.FromHandle(hwnd); }
+                catch (Exception ex)
+                {
+                    return "\"error\":\"from_handle_failed\",\"detail\":" + Str(ex.GetType().Name) + ",\"elapsedMs\":" + clock.ElapsedMilliseconds;
+                }
+                degraded = true;
+            }
+            else
+            {
+                try
+                {
+                    AutomationElement.AutomationElementInformation check = anchor.Element.Current;
+                    root = anchor.Element;
+                }
+                catch (Exception)
+                {
+                    try { root = AutomationElement.FromHandle(hwnd); }
+                    catch (Exception ex)
+                    {
+                        return "\"error\":\"from_handle_failed\",\"detail\":" + Str(ex.GetType().Name) + ",\"elapsedMs\":" + clock.ElapsedMilliseconds;
+                    }
+                    degraded = true;
+                }
+            }
+        }
+        else
+        {
+            try { root = AutomationElement.FromHandle(hwnd); }
+            catch (Exception ex)
+            {
+                return "\"error\":\"from_handle_failed\",\"detail\":" + Str(ex.GetType().Name) + ",\"elapsedMs\":" + clock.ElapsedMilliseconds;
+            }
         }
 
         var nodes = new List<UiNode>();
         var stats = new UiStats();
-        Collect(root, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns);
+        Collect(root, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns, query, -1);
+        // 锚点元素已失效时退回整窗读取，回包保留 degraded 让模型知道下钻没生效
+        if (nodes.Count == 0 && !string.IsNullOrEmpty(rootToken) && !degraded)
+        {
+            try
+            {
+                root = AutomationElement.FromHandle(hwnd);
+                nodes.Clear();
+                stats = new UiStats();
+                Collect(root, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns, query, -1);
+                degraded = true;
+            }
+            catch (Exception) { }
+        }
         string elapsedMs = clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
 
         _snapshotSeq++;
@@ -1781,6 +1890,7 @@ internal static class HelperStub
                 .Append(node.H.ToString(CultureInfo.InvariantCulture)).Append(']')
                 .Append(",\"en\":").Append(node.Enabled ? "true" : "false");
             if (!string.IsNullOrEmpty(node.AutomationId)) list.Append(",\"aid\":").Append(Str(node.AutomationId));
+            if (node.Cut) list.Append(",\"cut\":true,\"cc\":").Append(node.Cc.ToString(CultureInfo.InvariantCulture));
             if (node.Patterns != null && node.Patterns.Length > 0)
             {
                 list.Append(",\"p\":[");
@@ -1807,11 +1917,16 @@ internal static class HelperStub
             .Append(",\"pid\":").Append(WindowPid(hwnd).ToString(CultureInfo.InvariantCulture))
             .Append(",\"class\":").Append(Str(WindowClass(hwnd)))
             .Append(",\"title\":").Append(Str(WindowTitle(hwnd)))
-            .Append(",\"count\":").Append(nodes.Count.ToString(CultureInfo.InvariantCulture))
-            .Append(",\"emitted\":").Append(emitted.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"count\":").Append(stats.Visited.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"matched\":").Append(nodes.Count.ToString(CultureInfo.InvariantCulture));
+        if (!string.IsNullOrEmpty(query)) body.Append(",\"query\":").Append(Str(query));
+        body.Append(",\"emitted\":").Append(emitted.ToString(CultureInfo.InvariantCulture))
             .Append(",\"deepest\":").Append(stats.Deepest.ToString(CultureInfo.InvariantCulture))
             .Append(",\"truncated\":").Append(stats.Truncated || stats.BudgetHit ? "true" : "false")
             .Append(",\"budgetHit\":").Append(stats.BudgetHit ? "true" : "false")
+            .Append(",\"cut\":").Append(stats.Cuts.ToString(CultureInfo.InvariantCulture))
+            .Append(",\"complete\":").Append(stats.Truncated || stats.BudgetHit || stats.Cuts > 0 ? "false" : "true")
+            .Append(",\"degraded\":").Append(degraded ? "true" : "false")
             .Append(",\"aids\":").Append(stats.AutomationIds.ToString(CultureInfo.InvariantCulture))
             .Append(",\"types\":").Append(TypeJson(stats))
             .Append(",\"patterns\":").Append(ListJson(stats.Patterns))
@@ -1893,12 +2008,40 @@ internal static class HelperStub
         catch (Exception) { return false; }
     }
 
-    private static bool TryAct(SnapRef node, out string mode, out string problem)
+    private static bool TryAct(SnapRef node, string gesture, out string mode, out string problem)
     {
         mode = null;
         problem = null;
         AutomationElement element = node.Element;
         if (element == null) { problem = "no_element"; return false; }
+
+        if (gesture == "focus")
+        {
+            try
+            {
+                element.SetFocus();
+                mode = "focus";
+                return true;
+            }
+            catch (Exception ex) { problem = "focus:" + ex.GetType().Name; return false; }
+        }
+
+        if (gesture == "select")
+        {
+            SelectionItemPattern selectOnly;
+            try
+            {
+                if (TryPattern<SelectionItemPattern>(element, SelectionItemPattern.Pattern, out selectOnly))
+                {
+                    selectOnly.Select();
+                    mode = "select";
+                    return true;
+                }
+            }
+            catch (Exception ex) { problem = "select:" + ex.GetType().Name; }
+            if (problem == null) problem = "no_selection_pattern";
+            return false;
+        }
 
         InvokePattern invoke;
         try
@@ -1938,20 +2081,6 @@ internal static class HelperStub
         }
         catch (Exception ex) { problem = Join(problem, "select:" + ex.GetType().Name); }
 
-        ExpandCollapsePattern expand;
-        try
-        {
-            if (TryPattern<ExpandCollapsePattern>(element, ExpandCollapsePattern.Pattern, out expand))
-            {
-                if (expand.Current.ExpandCollapseState == ExpandCollapseState.Expanded) expand.Collapse();
-                else expand.Expand();
-                mode = "expand";
-                problem = null;
-                return true;
-            }
-        }
-        catch (Exception ex) { problem = Join(problem, "expand:" + ex.GetType().Name); }
-
         if (problem == null) problem = "no_action_pattern";
         return false;
     }
@@ -1961,14 +2090,31 @@ internal static class HelperStub
         return string.IsNullOrEmpty(head) ? tail : head + " " + tail;
     }
 
-    private static string ClickPixel(int[] rect, string button)
+    // 像素回退用动作发生时的矩形，建树时的矩形在窗口移动后会把点打偏
+    private static string ClickPixel(SnapRef node, string button, int times)
     {
+        int[] rect = node == null ? null : node.Rect;
+        if (node != null && node.Element != null)
+        {
+            try
+            {
+                AutomationElement.AutomationElementInformation cur = node.Element.Current;
+                if (cur.IsOffscreen) return "offscreen";
+                System.Windows.Rect now = cur.BoundingRectangle;
+                rect = new int[] { (int)Math.Round(now.X), (int)Math.Round(now.Y), (int)Math.Round(now.Width), (int)Math.Round(now.Height) };
+            }
+            catch (Exception) { return "stale_ref"; }
+        }
         if (rect == null || rect[2] <= 0 || rect[3] <= 0) return "no_rect";
         int x = rect[0] + rect[2] / 2;
         int y = rect[1] + rect[3] / 2;
         if (!MoveTo(x, y)) return "cursor_failed";
         System.Threading.Thread.Sleep(30);
-        if (!Click(string.IsNullOrEmpty(button) ? "left" : button)) return "send_input_failed";
+        for (int i = 0; i < times; i++)
+        {
+            if (!Click(string.IsNullOrEmpty(button) ? "left" : button)) return "send_input_failed";
+            if (i + 1 < times) System.Threading.Thread.Sleep(90);
+        }
         return null;
     }
 
@@ -1982,12 +2128,39 @@ internal static class HelperStub
         return Reply(id, true, body);
     }
 
+    // 动作前看到的可见顶层窗口集合，动作后拿它做差集，只报新出现的窗口
+    private static string SurfacesJson(HashSet<IntPtr> before, uint ownerPid)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("[");
+        bool first = true;
+        EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+        {
+            if (before.Contains(hWnd) || !IsWindowVisible(hWnd)) return true;
+            if (ownerPid != 0 && WindowPid(hWnd) != ownerPid) return true;
+            string cls = WindowClass(hWnd);
+            string kind = cls == "#32768" ? "menu" : cls == "#32770" ? "dialog" : "window";
+            if (!first) sb.Append(',');
+            first = false;
+            sb.Append("{\"hwnd\":").Append(hWnd.ToInt64().ToString(CultureInfo.InvariantCulture))
+                .Append(",\"class\":").Append(Str(cls))
+                .Append(",\"title\":").Append(Str(WindowTitle(hWnd)))
+                .Append(",\"kind\":").Append(Str(kind))
+                .Append('}');
+            return true;
+        }, IntPtr.Zero);
+        sb.Append(']');
+        return sb.ToString();
+    }
+
     private static string UiClickBody(string line)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         string token = Field(line, "token");
         string button = Field(line, "button");
-        bool preferPixel = string.Equals(Field(line, "pixel"), "true", StringComparison.OrdinalIgnoreCase);
+        string gesture = Field(line, "gesture") ?? "click";
+        if (gesture != "dblclick" && gesture != "focus" && gesture != "select") gesture = "click";
+        bool preferPixel = string.Equals(Field(line, "pixel"), "true", StringComparison.OrdinalIgnoreCase) || gesture == "dblclick";
         string detail;
         SnapRef node = ResolveToken(token, out detail);
         if (node == null)
@@ -2004,12 +2177,36 @@ internal static class HelperStub
             preferPixel = true;
         }
 
+        if (node.Element != null)
+        {
+            try
+            {
+                AutomationElement.AutomationElementInformation cur = node.Element.Current;
+                if (cur.IsOffscreen)
+                    return "\"ok\":false,\"mode\":\"offscreen\",\"token\":" + Str(token)
+                        + ",\"detail\":" + Str("元素当前不可见")
+                        + ",\"hint\":" + Str("重新 ui_tree 取新 token，或先把窗口滚到该元素")
+                        + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return "\"ok\":false,\"mode\":\"stale_ref\",\"token\":" + Str(token)
+                    + ",\"detail\":" + Str("元素已失效")
+                    + ",\"hint\":" + Str("重新 ui_tree 取新 token")
+                    + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+
+        int clickHwnd;
+        int.TryParse(Field(line, "hwnd") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out clickHwnd);
+        uint clickPid = clickHwnd > 0 ? WindowPid(new IntPtr(clickHwnd)) : 0;
+        HashSet<IntPtr> beforeWindows = SnapshotWindows();
         string mode = null;
         string problem = null;
-        if (!preferPixel) TryAct(node, out mode, out problem);
+        if (!preferPixel) TryAct(node, gesture, out mode, out problem);
         if (mode == null)
         {
-            string pixelProblem = ClickPixel(node.Rect, button);
+            string pixelProblem = ClickPixel(node, button, gesture == "dblclick" ? 2 : 1);
             if (pixelProblem == null) mode = "pixel";
             else problem = Join(problem, pixelProblem);
         }
@@ -2017,11 +2214,13 @@ internal static class HelperStub
         StringBuilder body = new StringBuilder();
         body.Append("\"ok\":").Append(mode == null ? "false" : "true")
             .Append(",\"mode\":").Append(Str(mode ?? "failed"))
+            .Append(",\"gesture\":").Append(Str(gesture))
             .Append(",\"token\":").Append(Str(token))
             .Append(",\"rect\":").Append(RectJson(node.Rect))
+            .Append(",\"surfaces\":").Append(SurfacesJson(beforeWindows, clickPid))
             .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
         if (problem != null) body.Append(",\"detail\":").Append(Str(problem));
-        Log("ui_click " + (token ?? "xy") + " mode=" + (mode ?? "failed"));
+        Log("ui_click " + (token ?? "xy") + " gesture=" + gesture + " mode=" + (mode ?? "failed"));
         return body.ToString();
     }
 
@@ -2051,8 +2250,131 @@ internal static class HelperStub
         }
 
         Log("ui_value " + token + " chars=" + value.Length.ToString(CultureInfo.InvariantCulture));
+        bool verified = false;
+        try { verified = string.Equals(valuePattern.Current.Value ?? "", value, StringComparison.Ordinal); }
+        catch (Exception) { }
         return "\"ok\":true,\"mode\":\"value\",\"token\":" + Str(token)
             + ",\"chars\":" + value.Length.ToString(CultureInfo.InvariantCulture)
+            + ",\"verified\":" + (verified ? "true" : "false")
+            + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string UiGetBody(string line)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string token = Field(line, "token");
+        string detail;
+        SnapRef node = ResolveToken(token, out detail);
+        if (node == null || node.Element == null)
+            return "\"ok\":false,\"mode\":\"unresolved\",\"detail\":" + Str(node == null ? detail : "no_element")
+                + ",\"hint\":" + Str("重新 ui_tree 取新 token")
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+        try
+        {
+            AutomationElement.AutomationElementInformation cur = node.Element.Current;
+            System.Windows.Rect rect = cur.BoundingRectangle;
+            string[] patterns = new string[0];
+            try
+            {
+                AutomationPattern[] supported = node.Element.GetSupportedPatterns();
+                patterns = new string[supported.Length];
+                for (int i = 0; i < supported.Length; i++) patterns[i] = ShortPattern(supported[i]);
+            }
+            catch (Exception) { }
+            string value = null;
+            ValuePattern valuePattern;
+            if (TryPattern<ValuePattern>(node.Element, ValuePattern.Pattern, out valuePattern))
+            {
+                try { value = valuePattern.Current.Value ?? ""; } catch (Exception) { }
+            }
+            return "\"ok\":true,\"mode\":\"get\",\"token\":" + Str(token)
+                + ",\"name\":" + Str(cur.Name ?? "")
+                + ",\"type\":" + Str(ShortType(cur.ControlType))
+                + ",\"aid\":" + Str(cur.AutomationId ?? "")
+                + ",\"enabled\":" + (cur.IsEnabled ? "true" : "false")
+                + ",\"offscreen\":" + (cur.IsOffscreen ? "true" : "false")
+                + ",\"rect\":[" + ((int)Math.Round(rect.X)).ToString(CultureInfo.InvariantCulture) + ","
+                + ((int)Math.Round(rect.Y)).ToString(CultureInfo.InvariantCulture) + ","
+                + ((int)Math.Round(rect.Width)).ToString(CultureInfo.InvariantCulture) + ","
+                + ((int)Math.Round(rect.Height)).ToString(CultureInfo.InvariantCulture) + "]"
+                + (value == null ? "" : ",\"value\":" + Str(value))
+                + ",\"patterns\":" + ListJson(new List<string>(patterns))
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception)
+        {
+            return "\"ok\":false,\"mode\":\"stale_ref\",\"detail\":" + Str("元素已失效")
+                + ",\"hint\":" + Str("重新 ui_tree 取新 token")
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    private static string UiWaitBody(string line)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string token = Field(line, "token");
+        string predicate = Field(line, "predicate") ?? "exists";
+        string expected = Field(line, "value") ?? "";
+        int timeoutMs = ParseClamped(Field(line, "timeoutMs"), 2000, 0, 10000);
+        string detail;
+        SnapRef node = ResolveToken(token, out detail);
+        if (node == null || node.Element == null)
+            return "\"ok\":false,\"mode\":\"unresolved\",\"detail\":" + Str(node == null ? detail : "no_element")
+                + ",\"hint\":" + Str("重新 ui_tree 取新 token")
+                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+
+        bool satisfied = false;
+        string actual = null;
+        while (true)
+        {
+            try
+            {
+                AutomationElement.AutomationElementInformation cur = node.Element.Current;
+                actual = cur.Name ?? "";
+                if (predicate == "exists") satisfied = true;
+                else if (predicate == "enabled") satisfied = cur.IsEnabled;
+                else if (predicate == "visible") satisfied = !cur.IsOffscreen;
+                else if (predicate == "offscreen") satisfied = cur.IsOffscreen;
+                else if (predicate == "value" || predicate == "name")
+                {
+                    ValuePattern valuePattern;
+                    string current = predicate == "name" ? (cur.Name ?? "") : null;
+                    if (predicate == "value" && TryPattern<ValuePattern>(node.Element, ValuePattern.Pattern, out valuePattern))
+                    {
+                        try { current = valuePattern.Current.Value ?? ""; } catch (Exception) { }
+                    }
+                    if (current != null) actual = current;
+                    satisfied = current != null && current.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                else
+                {
+                    return "\"ok\":false,\"mode\":\"wait_bad_predicate\",\"detail\":" + Str(predicate)
+                        + ",\"hint\":" + Str("predicate 可用 exists/enabled/visible/offscreen/value/name")
+                        + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+                }
+            }
+            catch (Exception)
+            {
+                if (predicate == "gone") { satisfied = true; actual = null; }
+                else
+                {
+                    return "\"ok\":false,\"mode\":\"stale_ref\",\"detail\":" + Str("元素已失效")
+                        + ",\"hint\":" + Str("重新 ui_tree 取新 token")
+                        + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+                }
+            }
+            if (satisfied || clock.ElapsedMilliseconds >= timeoutMs) break;
+            System.Threading.Thread.Sleep(100);
+        }
+        if (predicate == "gone" && !satisfied)
+        {
+            try { node.Element.Current.Name.ToString(); }
+            catch (Exception) { satisfied = true; }
+        }
+        return "\"ok\":true,\"mode\":\"wait\",\"token\":" + Str(token)
+            + ",\"predicate\":" + Str(predicate)
+            + ",\"satisfied\":" + (satisfied ? "true" : "false")
+            + (actual == null ? "" : ",\"actual\":" + Str(actual))
             + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
     }
 
@@ -2066,7 +2388,7 @@ internal static class HelperStub
             stage = "collect";
             var nodes = new List<UiNode>();
             var stats = new UiStats();
-            Collect(element, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns);
+            Collect(element, 0, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns, null, -1);
             bool rich = stats.Patterns.Count > 0 || stats.AutomationIds > 0;
             if (!rich)
             {
@@ -2226,7 +2548,7 @@ internal static class HelperStub
         int maxDepth = ParseClamped(Field(line, "depth"), 25, 0, 50);
         int budgetMs = ParseClamped(Field(line, "budgetMs"), 1500, 100, 5000);
         bool withPatterns = (Field(line, "withPatterns") ?? "true") == "true";
-        return Reply(id, true, UiTreeBody(hwnd, maxNodes, maxDepth, budgetMs, Field(line, "query"), withPatterns));
+        return Reply(id, true, UiTreeBody(hwnd, maxNodes, maxDepth, budgetMs, Field(line, "query"), withPatterns, Field(line, "root")));
     }
 
     private static bool MoveTo(int x, int y)

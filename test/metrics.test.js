@@ -103,3 +103,23 @@ test('createTimed 把 ok:false 失败信封记成失败，并留下原因与说�
   assert.equal(entries[0].error, 'stale')
   assert.equal(entries[0].detail, '窗口已经不在了')
 })
+
+test('createTimed 给 pcwork_ui tree 记规模字段，不记标题', async () => {
+  const entries = []
+  const timed = createTimed({ record: (entry) => entries.push(entry) })
+  await timed('pcwork_ui', 'tree', async () => ({
+    ok: true,
+    class: 'Notepad',
+    title: '无标题 - 记事本',
+    count: 42,
+    emitted: 42,
+    deepest: 7,
+    truncated: true,
+  }))
+  assert.equal(entries[0].class, 'Notepad')
+  assert.equal(entries[0].nodes, 42)
+  assert.equal(entries[0].emitted, 42)
+  assert.equal(entries[0].deepest, 7)
+  assert.equal(entries[0].truncated, true)
+  assert.equal(entries[0].title, undefined)
+})

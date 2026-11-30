@@ -14,3 +14,4 @@ durable contracts：短、可执行；放「下次必须遵守的边界」。
 | [content-policy.md](./content-policy.md) | 内容范围：只描述本项目自身的行为、接口与平台约束；不写无关产品名称、功能对比与宣传性描述 | 写文档、注释、提交信息，或新增文件名、变量名、环境变量之前 |
 | [maintainer-gate.md](./maintainer-gate.md) | 提交闸门：文档、UI/UX、注释的硬标准，自动检查，停止条件与交付证据 | 改任何用户可见文案、文档、注释、交互，或判断一次改动能否交付之前 |
 | [tool-envelope.md](./tool-envelope.md) | 工具回包的硬规则：不带 `undefined` 键、render 先说失败原因、失败信封也过 schema、被闸门拦下不写埋点 | 新增或修改任何 `pcwork_*` 工具的 output / render / 埋点之前 |
+| [uia-observation.md](./uia-observation.md) | UIA 引用生命周期、cut 与 root 下钻、since 增量、delivery 与 effect 映射、surfaces 与回包边界 | 改树遍历、树渲染、`pcwork_ui` 动作回包或 `pcwork_ui_steps` 之前 |

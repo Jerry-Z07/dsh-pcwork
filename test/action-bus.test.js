@@ -136,3 +136,53 @@ test('主桌面只给主 agent：子代理会话被拒，主 agent 与取不到�
   assert.equal(mainDesktopBlocked('main', undefined), undefined)
   assert.equal(mainDesktopBlocked('virtual', { origin: 'subagent' }), undefined)
 })
+test('成功动作标 delivered_unverified，发出去了就不能重试', async () => {
+  const virtual = fakeBackend()
+  const result = await busFor({ virtual }).dispatch({ command: 'uiClick' })
+  assert.equal(result.delivery, 'delivered_unverified')
+  assert.equal(result.retry, 'unsafe')
+})
+
+test('后端回读状态后可升到 delivered_verified', async () => {
+  const virtual = fakeBackend({ run: async () => ({ ok: true, delivery: 'delivered_verified' }) })
+  const result = await busFor({ virtual }).dispatch({ command: 'uiSetValue' })
+  assert.equal(result.delivery, 'delivered_verified')
+  assert.equal(result.retry, 'unsafe')
+})
+
+test('helper 用 mode 报元素失效时算没投递，可以安全重试', async () => {
+  const virtual = fakeBackend({ run: async () => ({ ok: true, mode: 'stale_ref', detail: '元素已失效' }) })
+  const result = await busFor({ virtual }).dispatch({ command: 'uiClick' })
+  assert.equal(result.delivery, 'not_delivered')
+  assert.equal(result.retry, 'safe')
+})
+
+test('被拦下的动作标 not_delivered，可以安全重试', async () => {
+  const virtual = fakeBackend({ isStale: () => true })
+  const stale = await busFor({ virtual }).dispatch({ command: 'uiClick', observation: 'obs-old' })
+  assert.equal(stale.delivery, 'not_delivered')
+  assert.equal(stale.retry, 'safe')
+
+  const unsupported = await busFor({ virtual: fakeBackend({ supports: () => false }) }).dispatch({ command: 'exec' })
+  assert.equal(unsupported.delivery, 'not_delivered')
+  assert.equal(unsupported.retry, 'safe')
+})
+
+test('超时与后端抛错不知道有没有落地，标 unknown', async () => {
+  const slow = fakeBackend({ run: async () => new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 500)) })
+  const timeout = await busFor({ virtual: slow }).dispatch({ command: 'uiClick' })
+  assert.equal(timeout.delivery, 'unknown')
+  assert.equal(timeout.retry, 'unknown')
+
+  const broken = fakeBackend({ run: async () => { throw new Error('boom') } })
+  const failed = await busFor({ virtual: broken }).dispatch({ command: 'uiClick' })
+  assert.equal(failed.delivery, 'unknown')
+  assert.equal(failed.retry, 'unknown')
+})
+
+test('只读命令不带投递语义', async () => {
+  const result = await busFor({ virtual: fakeBackend() }).dispatch({ command: 'uiTree' })
+  assert.equal(result.ok, true)
+  assert.equal(result.delivery, undefined)
+  assert.equal(result.retry, undefined)
+})

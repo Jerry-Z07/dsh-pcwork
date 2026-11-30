@@ -155,6 +155,20 @@ test('接桌面的工具都声明 desktop，能发动作的还声明 observation
   }
 })
 
+test('pcwork_ui 的 UIA 动作与分页参数齐全', () => {
+  const tool = tools.get('pcwork_ui')
+  assert.deepEqual(
+    [...tool.parameters.properties.action.enum].sort(),
+    ['click', 'dblclick', 'focus', 'get', 'probe', 'select', 'set', 'tree', 'wait'],
+  )
+  for (const name of ['root', 'since', 'predicate', 'timeoutMs', 'offset', 'limit', 'compact']) {
+    assert.ok(tool.parameters.properties[name], `pcwork_ui 缺少参数 ${name}`)
+  }
+  const steps = tools.get('pcwork_ui_steps')
+  const treeStep = steps.parameters.properties.steps.items.properties
+  for (const name of ['root', 'since']) assert.ok(treeStep[name], `pcwork_ui_steps 的步骤缺少参数 ${name}`)
+})
+
 test('pcwork_browser 的动作齐全，且能指定桌面', () => {
   const tool = tools.get('pcwork_browser')
   assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['close', 'handoff', 'open', 'resume', 'status'])
