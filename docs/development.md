@@ -27,7 +27,7 @@
 
 接手页的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。新观看端就绪后，`previewStream.requestKeyframe()` 向流进程发一字节命令，NVENC 与 oneVPL 在下一帧强制 IDR；其它编码器仍靠 2 秒 GOP。node-datachannel 加载失败、ICE 不通或浏览器解不了当前编码器时回 WebCodecs。同一张接手票只保留最新控制连接，旧连接以 4001 关闭；控制 WS 与 WebRTC 信令都有心跳，30 秒收不到入站帧就断开。面板主画布与画中画优先 WebRTC，失败时回 WebCodecs。
 
-WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-stream.exe` 或 `wgc_probe.exe` 时，命令沙箱会把进程降到 Low，`CreateForMonitor` 返回 `0x80070005`；把 exe 复制到 `%TEMP%` 再跑可以排除这个变量。2026-11-29 实测同一份 `pcwork-stream.exe`：工作区里 `integrity=low`、`capture wgc failed hr=0x80070005`、退回 `capture gdi 2560x1440`；`%TEMP%` 下 `integrity=medium`、`capture wgc 2560x1440`、`encode path=gpu-nvenc`，2 秒出 48 帧。子会话里的流进程也要看启动日志的 `integrity=` 才能判断 WGC 是否可用。
+WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-stream.exe` 或 `wgc_probe.exe` 时，命令沙箱会把进程降到 Low，`CreateForMonitor` 返回 `0x80070005`；把 exe 复制到 `%TEMP%` 再跑可以排除这个变量。降级跟着可执行文件的路径走，不跟 shell 的令牌：2026-11-30 实测同一条 shell 里 `whoami /groups` 报 `S-1-16-8192`（Medium），从工作区启动的流进程仍是 `integrity=low`，把同一份 exe 复制到 `%TEMP%` 启动就变成 `integrity=medium`、`capture wgc 2560x1440`。判断 WGC 是否可用只看流进程自己启动日志里的 `integrity=`，不要看 shell 的完整性级别。2026-11-29 实测同一份 `pcwork-stream.exe`：工作区里 `integrity=low`、`capture wgc failed hr=0x80070005`、退回 `capture gdi 2560x1440`；`%TEMP%` 下 `integrity=medium`、`capture wgc 2560x1440`、`encode path=gpu-nvenc`，2 秒出 48 帧。
 
 ## 安全桌面与 UAC 验证
 
