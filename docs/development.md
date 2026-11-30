@@ -23,9 +23,9 @@
 
 会话服务在进程入口声明 `PerMonitorV2` DPI 感知；`pcwork-stream.exe` 同样声明。没有这步时，150% 缩放下 `PrintWindow` 只把画面画进位图的左上角，其余留白。
 
-`lib/session.js` 的 `#openStream` 会在启动流之前跑一次 `pcwork-stream --probe`，按适配器和 codec 去掉 NVENC 不支持的候选、以及没有对应厂商适配器的 QSV/AMF 候选；探测失败时退回原来的逐个尝试顺序。单独排查仍可直接跑 `native/out/pcwork-stream.exe --probe`：输出 DXGI 适配器、每个适配器的 `outputs`、主显示器对应的 `primaryAdapter`、NVENC 支持的 codec 与上限，以及 oneVPL/AMF 运行时是否在位，不需要 `--ffmpeg`，也不进入抓帧。运行期先在驱动主显示器的适配器上建 D3D11 device，编码器厂商不一致时再退到对应厂商的适配器，启动日志会打印 `adapter monitor=… encode=…`。
+`lib/session.js` 的 `#openStream` 会在启动流之前跑一次 `pcwork-stream --probe`，按适配器和 codec 去掉 NVENC 不支持的候选、以及没有对应厂商适配器的 QSV/AMF 候选；探测失败时退回原来的逐个尝试顺序。单独排查仍可直接跑 `native/out/pcwork-stream.exe --probe`：输出 DXGI 适配器、每个适配器的 `outputs`、主显示器对应的 `primaryAdapter`、NVENC 支持的 codec 与上限，以及 Intel 适配器上 oneVPL 逐档建会话与 Init 的结果（`backends[].codecs`），不需要 `--ffmpeg`，也不进入抓帧。运行期先在驱动主显示器的适配器上建 D3D11 device，编码器厂商不一致时再退到对应厂商的适配器，启动日志会打印 `adapter monitor=… encode=…`。
 
-接手页的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。新观看端就绪后，`previewStream.requestKeyframe()` 向流进程发一字节命令，NVENC 在下一帧强制 IDR；非 NVENC 编码器仍靠 2 秒 GOP。node-datachannel 加载失败、ICE 不通或浏览器解不了当前编码器时回 WebCodecs。同一张接手票只保留最新控制连接，旧连接以 4001 关闭；控制 WS 与 WebRTC 信令都有心跳，30 秒收不到入站帧就断开。面板主画布与画中画优先 WebRTC，失败时回 WebCodecs。
+接手页的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。新观看端就绪后，`previewStream.requestKeyframe()` 向流进程发一字节命令，NVENC 与 oneVPL 在下一帧强制 IDR；其它编码器仍靠 2 秒 GOP。node-datachannel 加载失败、ICE 不通或浏览器解不了当前编码器时回 WebCodecs。同一张接手票只保留最新控制连接，旧连接以 4001 关闭；控制 WS 与 WebRTC 信令都有心跳，30 秒收不到入站帧就断开。面板主画布与画中画优先 WebRTC，失败时回 WebCodecs。
 
 WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-stream.exe` 或 `wgc_probe.exe` 时，命令沙箱会把进程降到 Low，`CreateForMonitor` 返回 `0x80070005`；把 exe 复制到 `%TEMP%` 再跑可以排除这个变量。2026-11-29 实测同一份 `pcwork-stream.exe`：工作区里 `integrity=low`、`capture wgc failed hr=0x80070005`、退回 `capture gdi 2560x1440`；`%TEMP%` 下 `integrity=medium`、`capture wgc 2560x1440`、`encode path=gpu-nvenc`，2 秒出 48 帧。子会话里的流进程也要看启动日志的 `integrity=` 才能判断 WGC 是否可用。
 

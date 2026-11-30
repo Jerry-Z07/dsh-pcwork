@@ -68,9 +68,9 @@
 | `pipMode` | `auto` | 画中画出现时机：`auto` 有新画面就出现，`manual` 只在侧栏点「显示画中画」之后出现 |
 | `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
-| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有非 NVENC 硬件或软件编码需要它，找不到时 NVENC 直连仍可用，其它编码器报 `ffmpeg_missing` |
+| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有走 ffmpeg 的编码器（AMD AMF、软件编码）需要它，找不到时 NVENC 与 Intel oneVPL 直连仍可用，其它编码器报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
-| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。NVENC GPU 路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
+| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
 | `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
 | `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数，NVENC GPU 路径不使用 |
 | `streamProbeMs` | `5000` | 启动流之前跑一次 `pcwork-stream --probe` 的超时；探测失败就按原顺序逐个尝试编码器 |
@@ -181,16 +181,16 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 
 ## 画质与带宽
 
-面板按 `streamCodec` 和当前 GPU 选择编码后端。NVENC 可用的 H.264/HEVC/AV1 都走 GPU 零拷贝链路：WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。NVENC 启动失败时，H.264 再试 Microsoft AVC DX12 MFT，仍失败则退 ffmpeg；HEVC/AV1 没有 MFT 后备，直接退 ffmpeg，并在 `stream.log` 写明原因。AMD、Intel 和软件兜底仍由 ffmpeg 编码，保留 CPU 回读。
+面板按 `streamCodec` 和当前 GPU 选择编码后端。NVENC 可用的 H.264/HEVC/AV1 都走 GPU 零拷贝链路：WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。NVENC 启动失败时先试 Intel oneVPL 直连（`libvpl.dll`，编码表面由运行时分配，每帧在 GPU 内拷贝一次），再给 H.264 试 Microsoft AVC DX12 MFT，都失败则退 ffmpeg；HEVC/AV1 没有 MFT 后备，直接退 ffmpeg，并在 `stream.log` 写明原因。AMD 和软件兜底仍由 ffmpeg 编码，保留 CPU 回读。
 
 | GPU | 编码后端 | 零拷贝 | 说明 |
 | --- | --- | --- | --- |
 | NVIDIA | NVENC（H.264/HEVC/AV1） | 是 | NVENC 不可用时 H.264 再试 Microsoft AVC DX12 MFT |
 | AMD | ffmpeg（`*_amf`） | 否 | 硬件编码，保留 CPU 回读 |
-| Intel | ffmpeg（`*_qsv`） | 否 | 硬件编码，保留 CPU 回读 |
+| Intel | oneVPL（`*_qsv`） | 是 | 硬件编码，GPU 内拷贝到编码表面 |
 | 无硬件编码器 | `libx264`（ffmpeg） | 否 | 软件编码 |
 
-AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保持可用，但延迟不会达到 NVENC 的 6–8ms。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
+AMD 的 AMF 直连尚未接入，`*_amf` 仍走 ffmpeg；Intel 已走 oneVPL 直连。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
 
 | 编码 | 条件 | 出帧 | 带宽 |
 | --- | --- | --- | --- |
@@ -198,11 +198,11 @@ AMD、Intel 的共享纹理零拷贝后端尚未接入；它们的预览流保�
 | `hevc_nvenc` | 1280×720、30 fps、8 Mbps | 9 fps（画面变化少） | 0.6–2.3 Mbps |
 | `av1_nvenc` | 1920×1080、60 fps、8 Mbps | 35–45 fps | 4–7 Mbps |
 
-`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC 三档走 GPU 直连，其它硬件档走 ffmpeg，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
+`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC 三档与 Intel QSV 走 GPU 直连，其它硬件档走 ffmpeg，最后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
 
 截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket，见上文。
 
-`POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。NVENC GPU 路径的分辨率缩放由 VideoProcessor 做，其它路径在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
+`POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。GPU 直连路径的分辨率缩放由 VideoProcessor 做，其它路径在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
 
 采集优先用 WGC；进程令牌为 Low 时 `CreateForMonitor` 会返回 `0x80070005`，自动退回 GDI BitBlt，链路照样出流。GDI 读的是桌面 DC，抓不到 GPU 合成层，WebGL/Canvas 区域会退化成页面背景，帧率也低，只是保底路径。`pcwork-stream` 启动日志里的 `integrity=` 可以直接看出当前是哪一种令牌。
 

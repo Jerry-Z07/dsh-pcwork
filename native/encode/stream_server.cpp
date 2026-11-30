@@ -43,6 +43,8 @@
 #include <avrt.h>
 #include <appmodel.h>
 #include "nvEncodeAPI.h"
+#include "vpl/mfxdispatcher.h"
+#include "vpl/mfxvideo.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -66,6 +68,7 @@ using winrt::get_activation_factory;
 
 static FILE *g_log = nullptr;
 static std::mutex g_logLock;
+static std::atomic<bool> g_quiet{ false };
 
 static void Log(const char *fmt, ...)
 {
@@ -75,7 +78,7 @@ static void Log(const char *fmt, ...)
     vsnprintf(line, sizeof(line), fmt, args);
     va_end(args);
     std::lock_guard<std::mutex> guard(g_logLock);
-    printf("%s\n", line);
+    if (!g_quiet) printf("%s\n", line);
     if (g_log) { fprintf(g_log, "%s\n", line); fflush(g_log); }
 }
 
@@ -592,6 +595,270 @@ private:
     char lastError_[256] = {};
 };
 
+// Intel oneVPL 直连编码。走 2.x dispatcher（libvpl.dll），编码表面由运行时分配，
+// 每帧在 GPU 内拷贝一次，不需要 ffmpeg，也不回读 CPU。
+class VplEncoder
+{
+public:
+    ~VplEncoder() { Stop(); }
+
+    bool Start(ID3D11Device *device, ID3D11DeviceContext *context, int width, int height, int fps, int bitrate,
+               Codec codec)
+    {
+        Stop();
+        codec_ = codec;
+        device_ = device;
+        context_ = context;
+        width_ = width;
+        height_ = height;
+        fps_ = fps > 0 ? fps : 30;
+        if (!device_ || !context_ || width_ <= 0 || height_ <= 0) return Fail("invalid device or size");
+
+        module_ = LoadLibraryW(L"libvpl.dll");
+        if (!module_) return Fail("libvpl.dll not found");
+        if (!Resolve()) return Fail("libvpl.dll missing exports");
+
+        const mfxU32 codecId = codec == Codec::Hevc ? MFX_CODEC_HEVC : codec == Codec::Av1 ? MFX_CODEC_AV1 : MFX_CODEC_AVC;
+        loader_ = Load();
+        if (!loader_) return Fail("MFXLoad failed");
+        mfxConfig cfg = CreateConfig(loader_);
+        if (!cfg) return Fail("MFXCreateConfig failed");
+        bool filtered = SetU32(cfg, "mfxImplDescription.Impl", MFX_IMPL_TYPE_HARDWARE) &&
+                        SetU32(cfg, "mfxImplDescription.AccelerationMode", MFX_ACCEL_MODE_VIA_D3D11) &&
+                        SetU32(cfg, "mfxImplDescription.mfxEncoderDescription.encoder.CodecID", codecId);
+        if (!filtered) return Fail("vpl config filters rejected");
+        mfxStatus sts = CreateSession(loader_, 0, &session_);
+        if (sts != MFX_ERR_NONE || !session_) return Fail("no vpl hardware encoder for this codec");
+
+        mfxVersion version = {};
+        sts = QueryVersion(session_, &version);
+        if (sts != MFX_ERR_NONE) return Fail("MFXQueryVersion failed");
+        Log("vpl session api=%u.%u codec=%s", version.Major, version.Minor, CodecTag(codec));
+
+        sts = SetHandle(session_, MFX_HANDLE_D3D11_DEVICE, device_);
+        if (sts != MFX_ERR_NONE) return Fail("vpl SetHandle failed");
+
+        mfxVideoParam par = {};
+        par.AsyncDepth = 1;
+        par.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
+        par.mfx.CodecId = codecId;
+        par.mfx.TargetUsage = MFX_TARGETUSAGE_BALANCED;
+        par.mfx.TargetKbps = (mfxU16)(bitrate / 1000);
+        // CBR 的 VBV 取半秒；取太大时 720p 这类低 level 的组合会被编码器直接拒掉。
+        par.mfx.BufferSizeInKB = (mfxU16)(bitrate / 16384 > 64 ? bitrate / 16384 : 64);
+        par.mfx.RateControlMethod = MFX_RATECONTROL_CBR;
+        par.mfx.GopPicSize = (mfxU16)(fps_ * 2);
+        par.mfx.GopRefDist = 1;
+        par.mfx.LowPower = MFX_CODINGOPTION_ON;
+        par.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
+        par.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+        par.mfx.FrameInfo.FrameRateExtN = (mfxU32)fps_;
+        par.mfx.FrameInfo.FrameRateExtD = 1;
+        par.mfx.FrameInfo.CropW = (mfxU16)width_;
+        par.mfx.FrameInfo.CropH = (mfxU16)height_;
+        par.mfx.FrameInfo.Width = (mfxU16)width_;
+        par.mfx.FrameInfo.Height = (mfxU16)height_;
+        par.mfx.FrameInfo.PicStruct = MFX_PICSTRUCT_PROGRESSIVE;
+        par.mfx.FrameInfo.BitDepthLuma = 8;
+        par.mfx.FrameInfo.BitDepthChroma = 8;
+
+        sts = EncodeQuery(session_, &par, &par);
+        if (sts != MFX_ERR_NONE)
+        {
+            // 低功耗编码器在部分老驱动上不可用，退到固定功能编码器再试一次。
+            par.mfx.LowPower = MFX_CODINGOPTION_OFF;
+            sts = EncodeQuery(session_, &par, &par);
+        }
+        if (sts != MFX_ERR_NONE) return Fail("vpl encoder query rejected");
+        sts = EncodeInit(session_, &par);
+        if (sts != MFX_ERR_NONE) return Fail("vpl encoder init failed");
+
+        bits_.resize((size_t)width_ * height_ * 3 / 2 + (1 << 20));
+        frameWidth_ = width_;
+        frameHeight_ = height_;
+        ready_ = true;
+        return true;
+    }
+
+    void Stop()
+    {
+        ready_ = false;
+        if (session_)
+        {
+            if (EncodeClose) EncodeClose(session_);
+            Close(session_);
+            session_ = nullptr;
+        }
+        if (loader_)
+        {
+            Unload(loader_);
+            loader_ = nullptr;
+        }
+        if (module_)
+        {
+            FreeLibrary(module_);
+            module_ = nullptr;
+        }
+    }
+
+    bool Alive() const { return ready_; }
+    const char *LastError() const { return lastError_; }
+    int FrameWidth() const { return frameWidth_; }
+    int FrameHeight() const { return frameHeight_; }
+
+    // 输入纹理尺寸必须是 FrameWidth()×FrameHeight()，多余的边由 VideoProcessor 留空，
+    // 编码器按 CropW/CropH 裁掉。
+    bool Encode(ID3D11Texture2D *nv12, std::vector<BYTE> &packet, bool &keyframe, bool forceKeyframe)
+    {
+        packet.clear();
+        keyframe = false;
+        if (!ready_) return false;
+
+        mfxFrameSurface1 *surface = nullptr;
+        mfxStatus sts = GetSurface(session_, &surface);
+        if (sts != MFX_ERR_NONE || !surface) { SetError("vpl get surface failed"); return false; }
+
+        mfxHDL handle = nullptr;
+        mfxResourceType resource = MFX_RESOURCE_SYSTEM_SURFACE;
+        sts = surface->FrameInterface->GetNativeHandle(surface, &handle, &resource);
+        if (sts != MFX_ERR_NONE || !handle)
+        {
+            surface->FrameInterface->Release(surface);
+            SetError("vpl surface handle failed");
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC src = {};
+        nv12->GetDesc(&src);
+        D3D11_TEXTURE2D_DESC dst = {};
+        ((ID3D11Texture2D *)handle)->GetDesc(&dst);
+        if (dst.Width != src.Width || dst.Height != src.Height)
+        {
+            Log("vpl surface mismatch src=%ux%u dst=%ux%u", src.Width, src.Height, dst.Width, dst.Height);
+            surface->FrameInterface->Release(surface);
+            SetError("vpl surface size mismatch");
+            return false;
+        }
+        context_->CopyResource((ID3D11Texture2D *)handle, nv12);
+
+        mfxBitstream bitstream = {};
+        bitstream.MaxLength = (mfxU32)bits_.size();
+        bitstream.Data = bits_.data();
+        mfxEncodeCtrl ctrl = {};
+        mfxEncodeCtrl *ctrlPtr = nullptr;
+        if (forceKeyframe)
+        {
+            ctrl.FrameType = MFX_FRAMETYPE_I | MFX_FRAMETYPE_IDR | MFX_FRAMETYPE_REF;
+            ctrlPtr = &ctrl;
+        }
+        mfxSyncPoint sync = nullptr;
+        sts = EncodeFrame(session_, ctrlPtr, surface, &bitstream, &sync);
+        surface->FrameInterface->Release(surface);
+        if (sts == MFX_ERR_MORE_DATA) return true;
+        if (sts != MFX_ERR_NONE)
+        {
+            char msg[64] = {};
+            snprintf(msg, sizeof(msg), "vpl encode failed %d", (int)sts);
+            SetError(msg);
+            return false;
+        }
+        if (sync)
+        {
+            sts = Sync(session_, sync, MFX_INFINITE);
+            if (sts != MFX_ERR_NONE) { char msg[64] = {}; snprintf(msg, sizeof(msg), "vpl sync failed %d", (int)sts); SetError(msg); return false; }
+        }
+        if (bitstream.DataLength == 0) return true;
+
+        packet.assign(bitstream.Data, bitstream.Data + bitstream.DataLength);
+        if (codec_ == Codec::Av1) keyframe = HasSequenceHeaderObu(packet.data(), (uint32_t)packet.size());
+        else
+        {
+            for (auto &span : SplitNals(packet, codec_))
+            {
+                if (IsKeyNal(codec_, span.type)) { keyframe = true; break; }
+            }
+        }
+        return true;
+    }
+
+private:
+    bool Fail(const char *what)
+    {
+        SetError(what);
+        Stop();
+        return false;
+    }
+
+    void SetError(const char *what)
+    {
+        snprintf(lastError_, sizeof(lastError_), "%s", what);
+        Log("vpl %s", lastError_);
+    }
+
+    static int Align16(int value) { return (value + 15) & ~15; }
+
+    template <typename T>
+    bool Get(const char *name, T &fn, bool required = true)
+    {
+        fn = reinterpret_cast<T>(GetProcAddress(module_, name));
+        if (!fn && required) { Log("vpl missing export %s", name); return false; }
+        return true;
+    }
+
+    bool Resolve()
+    {
+        bool ok = true;
+        ok &= Get("MFXLoad", Load);
+        ok &= Get("MFXUnload", Unload);
+        ok &= Get("MFXCreateConfig", CreateConfig);
+        ok &= Get("MFXSetConfigFilterProperty", SetFilter);
+        ok &= Get("MFXCreateSession", CreateSession);
+        ok &= Get("MFXClose", Close);
+        ok &= Get("MFXQueryVersion", QueryVersion);
+        ok &= Get("MFXVideoCORE_SetHandle", SetHandle);
+        ok &= Get("MFXVideoCORE_SyncOperation", Sync);
+        ok &= Get("MFXMemory_GetSurfaceForEncode", GetSurface);
+        ok &= Get("MFXVideoENCODE_Query", EncodeQuery);
+        ok &= Get("MFXVideoENCODE_Init", EncodeInit);
+        ok &= Get("MFXVideoENCODE_EncodeFrameAsync", EncodeFrame);
+        ok &= Get("MFXVideoENCODE_Close", EncodeClose, false);
+        return ok;
+    }
+
+    bool SetU32(mfxConfig cfg, const char *name, mfxU32 value)
+    {
+        mfxVariant variant = {};
+        variant.Type = MFX_VARIANT_TYPE_U32;
+        variant.Data.U32 = value;
+        return SetFilter(cfg, (const mfxU8 *)name, variant) == MFX_ERR_NONE;
+    }
+
+    HMODULE module_ = nullptr;
+    mfxLoader loader_ = nullptr;
+    mfxSession session_ = nullptr;
+    ID3D11Device *device_ = nullptr;
+    ID3D11DeviceContext *context_ = nullptr;
+    Codec codec_ = Codec::H264;
+    int width_ = 0, height_ = 0, fps_ = 30, frameWidth_ = 0, frameHeight_ = 0;
+    bool ready_ = false;
+    std::vector<BYTE> bits_;
+    char lastError_[256] = {};
+
+    decltype(&MFXLoad) Load = nullptr;
+    decltype(&MFXUnload) Unload = nullptr;
+    decltype(&MFXCreateConfig) CreateConfig = nullptr;
+    decltype(&MFXSetConfigFilterProperty) SetFilter = nullptr;
+    decltype(&MFXCreateSession) CreateSession = nullptr;
+    decltype(&MFXClose) Close = nullptr;
+    decltype(&MFXQueryVersion) QueryVersion = nullptr;
+    decltype(&MFXVideoCORE_SetHandle) SetHandle = nullptr;
+    decltype(&MFXVideoCORE_SyncOperation) Sync = nullptr;
+    decltype(&MFXMemory_GetSurfaceForEncode) GetSurface = nullptr;
+    decltype(&MFXVideoENCODE_Query) EncodeQuery = nullptr;
+    decltype(&MFXVideoENCODE_Init) EncodeInit = nullptr;
+    decltype(&MFXVideoENCODE_EncodeFrameAsync) EncodeFrame = nullptr;
+    decltype(&MFXVideoENCODE_Close) EncodeClose = nullptr;
+};
+
 class GpuEncoder
 {
 public:
@@ -617,11 +884,16 @@ public:
         UINT resetToken = 0;
         if (FAILED(MFCreateDXGIDeviceManager(&resetToken, manager_.put()))) return Fail("MFCreateDXGIDeviceManager failed");
         if (FAILED(manager_->ResetDevice(dxgi.get(), resetToken))) return Fail("ResetDevice failed");
+        // 后端在创建纹理前定下来：VPL 的编码表面按 16 像素对齐，槽位 NV12 纹理要按对齐后的尺寸建。
+        if (nvEnc_.Start(device_, width_, height_, fps_, bitrate, codec_)) useNvEnc_ = true;
+        else if (vplEnc_.Start(device_, context_, width_, height_, fps_, bitrate, codec_)) useVpl_ = true;
+        encWidth_ = useVpl_ ? vplEnc_.FrameWidth() : width_;
+        encHeight_ = useVpl_ ? vplEnc_.FrameHeight() : height_;
+
         if (!CreateProcessor()) return false;
         if (!CreateSlots()) return false;
 
-        // NVENC 直连优先：输入纹理就是 VideoProcessor 的 NV12 输出，省掉 MFT 事件往返。
-        if (nvEnc_.Start(device_, width_, height_, fps_, bitrate, codec_))
+        if (useNvEnc_)
         {
             bool registered = true;
             for (int i = 0; i < kSlots; i++)
@@ -632,14 +904,13 @@ public:
                     break;
                 }
             }
-            if (registered) useNvEnc_ = true;
-            else nvEnc_.Stop();
+            if (!registered) { nvEnc_.Stop(); useNvEnc_ = false; }
         }
-        // MFT 只有 H.264 编码器；HEVC/AV1 在 NVENC 失败时交给调用方回退 ffmpeg。
-        if (!useNvEnc_ && codec_ != Codec::H264) return Fail("nvenc unavailable and no MFT for this codec");
-        if (!useNvEnc_ && !CreateMft(bitrate)) return false;
+        // MFT 只有 H.264 编码器；HEVC/AV1 在没有 GPU 后端时交给调用方回退 ffmpeg。
+        if (!useNvEnc_ && !useVpl_ && codec_ != Codec::H264) return Fail("no gpu encoder and no MFT for this codec");
+        if (!useNvEnc_ && !useVpl_ && !CreateMft(bitrate)) return false;
 
-        if (!useNvEnc_)
+        if (!useNvEnc_ && !useVpl_)
         {
             HRESULT hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
             if (SUCCEEDED(hr)) hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -668,6 +939,7 @@ public:
 
     bool Alive() const { return running_ && !stopping_; }
     const char *LastError() const { return lastError_; }
+    const char *Backend() const { return useNvEnc_ ? "nvenc" : useVpl_ ? "vpl" : "mft"; }
 
     // 卡住时 stats 线程只打印到最近一阶段，定位是拷贝、转换还是 NVENC。
     const char *StageName() const
@@ -723,8 +995,11 @@ private:
     static constexpr int kSlots = 3;
 
     NvEncEncoder nvEnc_;
+    VplEncoder vplEnc_;
     Codec codec_ = Codec::H264;
     bool useNvEnc_ = false;
+    bool useVpl_ = false;
+    int encWidth_ = 0, encHeight_ = 0;
     std::atomic<int> stage_{ 0 };
     std::atomic<double> stageAt_{ 0 };
 
@@ -775,8 +1050,8 @@ private:
         desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         desc.InputWidth = (UINT)inWidth_;
         desc.InputHeight = (UINT)inHeight_;
-        desc.OutputWidth = (UINT)width_;
-        desc.OutputHeight = (UINT)height_;
+        desc.OutputWidth = (UINT)encWidth_;
+        desc.OutputHeight = (UINT)encHeight_;
         desc.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
         hr = videoDevice_->CreateVideoProcessorEnumerator(&desc, enumerator_.put());
         if (FAILED(hr)) return Fail("CreateVideoProcessorEnumerator failed", hr);
@@ -796,6 +1071,12 @@ private:
         videoContext_->VideoProcessorSetStreamColorSpace(processor_.get(), 0, &inputColor);
         videoContext_->VideoProcessorSetOutputColorSpace(processor_.get(), &outputColor);
         videoContext_->VideoProcessorSetStreamFrameFormat(processor_.get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+        if (encWidth_ != width_ || encHeight_ != height_)
+        {
+            // 编码表面按 16 像素对齐，多出的边留空，由编码器的 CropW/CropH 裁掉。
+            RECT target = { 0, 0, width_, height_ };
+            videoContext_->VideoProcessorSetOutputTargetRect(processor_.get(), TRUE, &target);
+        }
         return true;
     }
 
@@ -920,8 +1201,8 @@ private:
             if (FAILED(hr)) return Fail("Create BGRA texture failed", hr);
 
             D3D11_TEXTURE2D_DESC nv12 = desc;
-            nv12.Width = (UINT)width_;
-            nv12.Height = (UINT)height_;
+            nv12.Width = (UINT)encWidth_;
+            nv12.Height = (UINT)encHeight_;
             nv12.Format = DXGI_FORMAT_NV12;
             nv12.BindFlags = D3D11_BIND_RENDER_TARGET;
             hr = device_->CreateTexture2D(&nv12, nullptr, slots_[i].nv12.put());
@@ -1018,6 +1299,39 @@ private:
             {
                 SetStage(4);
                 BroadcastAccessUnit(packet.data(), packet.size(), nvEncMs, codec_, keyframe);
+                SetStage(0);
+            }
+            return true;
+        }
+
+        if (useVpl_)
+        {
+            D3D11_VIDEO_PROCESSOR_STREAM vplStream = {};
+            vplStream.Enable = TRUE;
+            vplStream.OutputIndex = 0;
+            vplStream.InputFrameOrField = 0;
+            vplStream.pInputSurface = slots_[slot].inputView.get();
+            SetStage(2);
+            double vplConvertStart = NowMs();
+            HRESULT vplHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &vplStream);
+            double vplConvertEnd = NowMs();
+            SetStage(0);
+            if (FAILED(vplHr)) { SetError("VideoProcessorBlt failed", vplHr); return false; }
+            g_gpuConvertUs += (long long)((vplConvertEnd - vplConvertStart) * 1000);
+
+            std::vector<BYTE> packet;
+            bool keyframe = false;
+            SetStage(3);
+            bool encoded = vplEnc_.Encode(slots_[slot].nv12.get(), packet, keyframe, g_keyframeRequested.exchange(false));
+            SetStage(0);
+            if (!encoded) { SetError(vplEnc_.LastError()); return false; }
+            g_gpuFrames++;
+            double vplEncMs = NowMs() - slots_[slot].submittedAt;
+            g_gpuEncUs += (long long)(vplEncMs * 1000);
+            if (!packet.empty())
+            {
+                SetStage(4);
+                BroadcastAccessUnit(packet.data(), packet.size(), vplEncMs, codec_, keyframe);
                 SetStage(0);
             }
             return true;
@@ -1400,8 +1714,34 @@ static std::string ProbeNvencCodecs(ID3D11Device *device, std::string &apiVersio
     return codecs;
 }
 
+// 用真实的会话与 Init 逐档探测 oneVPL 能力；probe 只打印一行 JSON，期间静音日志。
+static std::string ProbeVplCodecs(ID3D11Device *device, ID3D11DeviceContext *context, std::string &reason)
+{
+    struct Entry { const char *name; Codec codec; };
+    static const Entry entries[] = { { "h264", Codec::H264 }, { "hevc", Codec::Hevc }, { "av1", Codec::Av1 } };
+    std::string codecs = "[";
+    int found = 0;
+    for (const Entry &entry : entries)
+    {
+        VplEncoder encoder;
+        if (encoder.Start(device, context, 640, 480, 30, 1000000, entry.codec))
+        {
+            if (found++ > 0) codecs += ",";
+            codecs += JsonString(entry.name);
+            encoder.Stop();
+        }
+        else if (reason.empty())
+        {
+            reason = encoder.LastError();
+        }
+    }
+    codecs += "]";
+    return codecs;
+}
+
 static int PrintProbe()
 {
+    g_quiet = true;
     HMONITOR primaryMonitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
     std::string adapters = "[";
     std::string outputs = "[";
@@ -1471,12 +1811,13 @@ static int PrintProbe()
 
     std::string d3d11 = "{\"device\":false}";
     ID3D11Device *device = nullptr;
+    ID3D11DeviceContext *context = nullptr;
     if (chosen != nullptr)
     {
         const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
         D3D_FEATURE_LEVEL reached = D3D_FEATURE_LEVEL_11_0;
         HRESULT hr = D3D11CreateDevice(chosen.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                                       levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &device, &reached, nullptr);
+                                       levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &device, &reached, &context);
         char featureLevel[16];
         snprintf(featureLevel, sizeof(featureLevel), "0x%04X", (unsigned)reached);
         d3d11 = std::string("{\"device\":") + (SUCCEEDED(hr) ? "true" : "false") +
@@ -1489,9 +1830,41 @@ static int PrintProbe()
     std::string nvencApi;
     int nvencApiRaw = 0;
     std::string nvencCodecs = ProbeNvencCodecs(device, nvencApi, nvencApiRaw, nvencReason);
+    if (context != nullptr) context->Release();
     if (device != nullptr) device->Release();
 
+    // oneVPL 只在 Intel 适配器上可用，探测设备要单独建在那块适配器上。
+    std::string vplReason;
+    std::string vplCodecs = "[]";
+    com_ptr<IDXGIAdapter1> vplAdapter = FindAdapterByVendor(0x8086);
+    if (vplAdapter == nullptr)
+    {
+        vplReason = "no-intel-adapter";
+    }
+    else
+    {
+        const D3D_FEATURE_LEVEL vplLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+        D3D_FEATURE_LEVEL vplReached = D3D_FEATURE_LEVEL_11_0;
+        ID3D11Device *vplDevice = nullptr;
+        ID3D11DeviceContext *vplContext = nullptr;
+        HRESULT vplHr = D3D11CreateDevice(vplAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                                          vplLevels, ARRAYSIZE(vplLevels), D3D11_SDK_VERSION, &vplDevice, &vplReached, &vplContext);
+        if (FAILED(vplHr))
+        {
+            vplReason = "d3d11-video-device-failed";
+        }
+        else
+        {
+            com_ptr<ID3D10Multithread> multithread;
+            if (SUCCEEDED(vplContext->QueryInterface(IID_PPV_ARGS(multithread.put())))) multithread->SetMultithreadProtected(TRUE);
+            vplCodecs = ProbeVplCodecs(vplDevice, vplContext, vplReason);
+            vplContext->Release();
+            vplDevice->Release();
+        }
+    }
+
     bool nvencAvailable = nvencCodecs != "[]";
+    bool vplAvailable = vplCodecs != "[]";
     std::string vplPath = ModulePathIfPresent(L"libvpl.dll");
     std::string amfPath = ModulePathIfPresent(L"amfrt64.dll");
 
@@ -1502,19 +1875,23 @@ static int PrintProbe()
         ",\"apiVersionRaw\":" + std::to_string(nvencApiRaw) +
         ",\"codecs\":" + nvencCodecs +
         ",\"reason\":" + (nvencAvailable ? std::string("null") : JsonString(nvencReason)) + "}";
-    // oneVPL 与 AMF 的编码器枚举要各自 SDK 的头文件，阶段 1 引入时再补齐；这里只报运行时在位情况。
+    std::string vplReasonText = vplReason.empty() ? (vplPath.empty() ? "runtime-missing" : "no-hardware-encoder") : vplReason;
     backends += std::string(",{\"id\":\"onevpl\",\"runtime\":\"libvpl.dll\",\"available\":") +
-        (vplPath.empty() ? "false" : "true") + ",\"path\":" + JsonString(vplPath) +
-        ",\"codecs\":[],\"reason\":" + (vplPath.empty() ? std::string("\"runtime-missing\"") : std::string("\"headers-not-vendored\"")) + "}";
+        (vplAvailable ? "true" : "false") + ",\"path\":" + JsonString(vplPath) +
+        ",\"codecs\":" + vplCodecs + ",\"reason\":" + (vplAvailable ? std::string("null") : JsonString(vplReasonText)) + "}";
+    // AMF 头文件与后端还没接入，只报运行时在位情况。
     backends += std::string(",{\"id\":\"amf\",\"runtime\":\"amfrt64.dll\",\"available\":") +
         (amfPath.empty() ? "false" : "true") + ",\"path\":" + JsonString(amfPath) +
-        ",\"codecs\":[],\"reason\":" + (amfPath.empty() ? std::string("\"runtime-missing\"") : std::string("\"headers-not-vendored\"")) + "}";
+        ",\"codecs\":[],\"reason\":" + (amfPath.empty() ? std::string("\"runtime-missing\"") : std::string("\"backend-not-implemented\"")) + "}";
     backends += "]";
 
     std::string selected = nvencAvailable
         ? std::string("{\"backend\":\"nvenc\",\"codec\":\"h264\",\"zeroCopy\":true}")
-        : std::string("{\"backend\":\"ffmpeg\",\"codec\":\"h264\",\"zeroCopy\":false}");
+        : vplCodecs.find("h264") != std::string::npos
+            ? std::string("{\"backend\":\"onevpl\",\"codec\":\"h264\",\"zeroCopy\":true}")
+            : std::string("{\"backend\":\"ffmpeg\",\"codec\":\"h264\",\"zeroCopy\":false}");
 
+    g_quiet = false;
     printf("{\"probe\":1,\"adapters\":%s,\"outputs\":%s,\"primaryAdapter\":%u,\"d3d11\":%s,\"backends\":%s,\"selected\":%s}\n",
            adapters.c_str(), outputs.c_str(), primaryAdapterIndex, d3d11.c_str(), backends.c_str(), selected.c_str());
     fflush(stdout);
@@ -1642,8 +2019,9 @@ int main(int argc, char **argv)
     if (width <= 0 || height <= 0) { Log("no capture surface"); return 3; }
     const bool useWgc = item != nullptr;
 
-    // NVENC 的三个 codec 走 GPU 直连；其它编码器保持 ffmpeg，避免忽略用户选择。
-    const bool wantGpu = gpuEnabled && (encoder == "h264_nvenc" || encoder == "hevc_nvenc" || encoder == "av1_nvenc");
+    // NVENC 与 oneVPL 走 GPU 直连；其它编码器保持 ffmpeg，避免忽略用户选择。
+    const bool wantGpu = gpuEnabled && (encoder == "h264_nvenc" || encoder == "hevc_nvenc" || encoder == "av1_nvenc" ||
+                                        encoder == "h264_qsv" || encoder == "hevc_qsv" || encoder == "av1_qsv");
     std::unique_ptr<GpuEncoder> gpu;
     std::unique_ptr<EncoderPipe> encoder2;
     bool gpuActive = false;
@@ -1660,7 +2038,8 @@ int main(int argc, char **argv)
         encoder2 = std::make_unique<EncoderPipe>();
         if (!encoder2->Start(ffmpeg, encoder, codec, width, height, outWidth, outHeight, fps, bitrate, ffExtra)) return 4;
     }
-    Log("encode path=%s codec=%s", gpuActive ? (useWgc ? "gpu-nvenc" : "gpu-nvenc-gdi") : "ffmpeg", CodecTag(codec));
+    if (gpuActive) Log("encode path=gpu-%s%s codec=%s", gpu->Backend(), useWgc ? "" : "-gdi", CodecTag(codec));
+    else Log("encode path=ffmpeg codec=%s", CodecTag(codec));
 
     com_ptr<ID3D11Texture2D> staging;
     com_ptr<ID3D11Texture2D> gdiTexture;
