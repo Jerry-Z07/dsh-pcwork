@@ -55,6 +55,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 ### 画面与浏览器
 
 - 接手页只覆盖页面视口：浏览器自己的地址栏、标签页、文件选择器、WebAuthn / 证书选择弹窗不在画面里。票据 10 分钟，同一时刻一个用户，过期就重新 `handoff`。
+- 独立桌面的画面优先走 WebRTC，只有 H.264 走这条路；HEVC / AV1 以及 WebRTC 连不上时用 `stream.ws` 加 WebCodecs，带宽与延迟按后者算。媒体通道中途掉线时画面自动切到兼容模式，等下一个关键帧恢复。
 - 桌面接手页给整块桌面，但页面本身没有提权通道：任务管理器、管理员程序在接手页里点不动。agent 可以用 `pcwork_exec { elevated: true }` 启动管理员命令；程序自己弹出的 UAC 提示会以安全桌面覆盖接手页，可以直接点击和输入。交接期间 `pcwork_exec` 不挡，命令的窗口操作可能与用户抢。
 - `--remote-debugging-port` 只绑 `127.0.0.1`，但 Windows 的 loopback 跨会话可达。主桌面任何进程都能连上去，用完 `pcwork_browser close`，不要把带端口的浏览器留在那里。
 - 子会话里的浏览器继承同一份 HKCU 代理设置。`ProxyServer=127.0.0.1:80` 不可用时会 `net::ERR_TUNNEL_CONNECTION_FAILED`，需要单独给 `--proxy-server` 或 `--no-proxy-server`。
