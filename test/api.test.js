@@ -67,6 +67,15 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
       calls.push(patch)
       return { open: true, stream: { alive: true, settings: patch } }
     },
+    secureInput: async (body) => {
+      calls.push({ secureInput: body })
+      if (body.cmd === 'inactive') {
+        const error = new Error('当前没有活动的安全桌面')
+        error.code = 'secure_inactive'
+        throw error
+      }
+      return { ok: true, ...body }
+    },
   }
   const handler = createApiHandler({
     sessions,
@@ -99,6 +108,39 @@ test('POST /stream 把校验后的参数交给会话层', async () => {
       stream: { alive: true, settings: { codec: 'hevc', fps: 60, width: 1920, height: 1080 } },
     })
     assert.deepEqual(calls, [{ codec: 'hevc', fps: 60, width: 1920, height: 1080 }])
+  } finally {
+    await close()
+  }
+})
+
+test('POST /secure/input 把安全桌面输入交给会话层', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], 'win32')
+  try {
+    const response = await fetch(`${base}/pcwork/api/secure/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cmd: 'click', x: 10, y: 20, button: 'left' }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true, cmd: 'click', x: 10, y: 20, button: 'left' })
+    assert.deepEqual(calls, [{ secureInput: { cmd: 'click', x: 10, y: 20, button: 'left' } }])
+  } finally {
+    await close()
+  }
+})
+
+test('安全桌面不活动时 /secure/input 回 409', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], 'win32')
+  try {
+    const response = await fetch(`${base}/pcwork/api/secure/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cmd: 'inactive' }),
+    })
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).error.code, 'secure_inactive')
   } finally {
     await close()
   }
