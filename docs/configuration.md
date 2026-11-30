@@ -1,15 +1,16 @@
 # 配置与高级选项
 
-设置、配置项、HTTP API、生命周期、埋点与画质。设置菜单改常用的画面与桌面尺寸；「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
+设置、配置项、HTTP API、生命周期、埋点与画质。设置菜单改常用的画面、桌面尺寸与预览比例；「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
 
 返回 [README](../README.md) 查看安装与工具概览。
 
 ## 设置
 
-画面编码、帧率、画面尺寸、桌面尺寸与画中画在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目里改，五组预设值各带一个「恢复默认」。
+画面编码、帧率、画面尺寸、桌面尺寸、预览比例与画中画在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目里改，六组预设值各带一个「恢复默认」。
 
 - 保存后立即生效，不用重启宿主。
 - 画面编码、帧率、画面尺寸改动会重启预览编码；会话没开时先记下，下次打开时采用。
+- 预览比例只改变预览外框，保存后立即生效，不重启编码。
 - 桌面分辨率选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
 - 设置页只在配置里有唯一的 `dsh-pcwork` 条目时出现。
 
@@ -40,7 +41,7 @@
 | `enableChildSessions` | `true` | 建会话前调用一次 `WTSEnableChildSessions` |
 | `server` / `userName` / `domain` | `localhost` / 当前账户名 / 空 | 子会话的 RDP 登录名；密码由凭据提供，两者必须属于同一账户 |
 | `childClsid` | `{1DF7C823-…}` | mstscax 控件类；本机不可用时换 v10 |
-| `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。设置页可改；会话开着时改成具体尺寸会当场重设桌面 |
+| `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。设置页可选择预设或直接填写宽高，两项都大于 0 才生效；会话开着时改成具体尺寸会当场重设桌面 |
 | `windowParkX` / `windowParkY` | `-2400` / `-2400` | 停靠坐标回退值；`windowAutoPark` 打开时不使用 |
 | `windowAutoPark` | `true` | 按当前虚拟桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧 |
 | `keepSessionWhenClosed` | `false` | `close` 后是否保留子会话（调试用；保留会一直占着唯一的名额） |
@@ -66,11 +67,12 @@
 | `previewCapture` | `printwindow` | 抓帧后端：`printwindow`（可用）或 `bitblt`（本机实测全黑，仅作实验开关） |
 | `previewRoute` | `/pcwork/preview` | 挂在宿主 HTTP 上的预览路径前缀；WebSocket 固定在其下的 `stream.ws` |
 | `pipMode` | `auto` | 画中画出现时机：`auto` 有新画面就出现，`manual` 只在侧栏点「显示画中画」之后出现 |
+| `previewAspect` | `auto` | 预览比例：`auto` 按桌面实际分辨率；`16:9`、`16:10`、`4:3`、`21:9` 固定预览外框比例，画面等比缩放 |
 | `apiRoute` | `/pcwork/api` | 右栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
 | `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有走 ffmpeg 的编码器（软件编码，以及 AMF 直连不可用时的 `*_amf`）需要它，找不到时 NVENC 与 Intel oneVPL 直连仍可用，其它编码器报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
-| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
+| `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。设置页可选择预设或直接填写宽高。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
 | `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
 | `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数，NVENC GPU 路径不使用 |
 | `streamProbeMs` | `5000` | 启动流之前跑一次 `pcwork-stream --probe` 的超时；探测失败就按原顺序逐个尝试编码器 |

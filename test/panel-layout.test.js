@@ -154,6 +154,29 @@ test('打开态：灯转成已打开，信息压成一行，余下细节在折�
   assert.equal(findAll(tree, byClass('pcw-hint')).length, 0)
 })
 
+test('预览屏按桌面分辨率决定比例，不假定固定比例', () => {
+  const wide = findAll(renderPanel({ state: OPEN_STATE }), byClass('pcw-tv-screen'))[0]
+  assert.equal(wide.props.style.aspectRatio, '1280 / 800')
+  const narrow = findAll(renderPanel({
+    state: { ...OPEN_STATE, desktop: { width: 1024, height: 768 } },
+  }), byClass('pcw-tv-screen'))[0]
+  assert.equal(narrow.props.style.aspectRatio, '1024 / 768')
+})
+
+test('预览比例设置可以覆盖桌面分辨率', () => {
+  const fixed = findAll(renderPanel({
+    state: { ...OPEN_STATE, previewAspect: '21:9' },
+  }), byClass('pcw-tv-screen'))[0]
+  assert.equal(fixed.props.style.aspectRatio, '21 / 9')
+})
+
+test('关闭态也按桌面尺寸占住位置，不塌成一条', () => {
+  const screen = findAll(renderPanel({
+    state: { open: false, supported: true, desktop: { width: 1024, height: 768 }, previewAspect: 'auto' },
+  }), byClass('pcw-tv-screen'))[0]
+  assert.equal(screen.props.style.aspectRatio, '1024 / 768')
+})
+
 test('桌面服务断开且有人排队时信息才要第二行', () => {
   const tree = renderPanel({
     state: { ...OPEN_STATE, helper: { error: 'helper exited' }, slot: { waiting: 2 } },
@@ -176,6 +199,7 @@ test('非 Windows 只剩电视与一行说明，不摆按钮', () => {
   assert.equal(lampText(tree), '当前系统不支持')
   assert.equal(lampState(tree), 'closed')
   assert.equal(findAll(tree, (node) => node.type === 'button').length, 0)
+  assert.equal(findAll(tree, byClass('pcw-tv-screen'))[0].props.style.minHeight, '160px', '没有桌面尺寸时也要有高度')
 })
 
 test('六个操作按钮还在', () => {

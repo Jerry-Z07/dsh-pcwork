@@ -1,0 +1,38 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { previewPage } from '../lib/session.js'
+
+test('预览页按实际桌面尺寸决定画布和最大宽度', () => {
+  const html = previewPage({
+    desktopWidth: 1024,
+    desktopHeight: 768,
+    streamFps: 30,
+    previewRoute: '/pcwork/preview',
+  })
+  assert.match(html, /max-width: 1024px/)
+  assert.match(html, /<canvas id="screen" width="1024" height="768"/)
+  assert.doesNotMatch(html, /max-width: 1280px/)
+})
+
+test('预览页把画布宽度交给桌面宽度，画面按自身比例缩放', () => {
+  const html = previewPage({
+    desktopWidth: 1920,
+    desktopHeight: 1080,
+    streamFps: 30,
+    previewRoute: '/pcwork/preview',
+  })
+  assert.match(html, /max-width: 1920px/)
+  assert.match(html, /canvas \{ display: block; width: 100%; height: auto; background: #000 \}/)
+})
+
+test('预览页可以固定预览比例，画面等比缩放', () => {
+  const html = previewPage({
+    desktopWidth: 1024,
+    desktopHeight: 768,
+    previewAspect: '16:9',
+    streamFps: 30,
+    previewRoute: '/pcwork/preview',
+  })
+  assert.match(html, /aspect-ratio: 16 \/ 9;/)
+  assert.match(html, /canvas \{ display: block; width: 100%; height: 100%; object-fit: contain; background: #000 \}/)
+})

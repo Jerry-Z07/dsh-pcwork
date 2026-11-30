@@ -394,7 +394,7 @@ test('pcwork_task 走过一条任务的始终，不需要先开会话', async ()
   await assert.rejects(tool.execute({ action: 'read', taskId: created.taskId }, undefined), (error) => error.code === 'task_not_found')
 })
 
-test('设置页改的七个字段是 volatile 的，其余字段不随设置页变化', () => {
+test('设置页改的八个字段是 volatile 的，其余字段不随设置页变化', () => {
   const volatile = Object.entries(Config.dict)
     .filter(([, schema]) => schema?.meta?.volatile === true)
     .map(([key]) => key)
@@ -403,6 +403,7 @@ test('设置页改的七个字段是 volatile 的，其余字段不随设置页�
     'desktopHeight',
     'desktopWidth',
     'pipMode',
+    'previewAspect',
     'streamCodec',
     'streamFps',
     'streamHeight',
@@ -420,6 +421,7 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
     desktopWidth: 1600,
     desktopHeight: 900,
     pipMode: 'manual',
+    previewAspect: '16:10',
   })
 
   // 校验后的 Config 把 volatile 字段包成引用：消费者要 .get()，不能直接当数字用
@@ -431,6 +433,7 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
   assert.equal(options.desktopWidth, 1600)
   assert.equal(options.desktopHeight, 900)
   assert.equal(options.pipMode, 'manual')
+  assert.equal(options.previewAspect, '16:10')
 })
 
 test('pcwork_grant 只给主 agent 用，问不到用户就不发令牌', async () => {

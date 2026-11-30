@@ -394,7 +394,7 @@ test('Web 页面：没有 streamBaseUrl 时退回 location.origin', () => {
   )
 })
 
-test('设置页：五组预设值，改桌面尺寸一次写宽高两个字段', () => {
+test('设置页：六组设置，改桌面尺寸一次写宽高两个字段', () => {
   const client = loadClient()
   const shell = fakeShell()
   const { ctx } = fakeContext({
@@ -416,6 +416,7 @@ test('设置页：五组预设值，改桌面尺寸一次写宽高两个字段',
     streamHeight: field(),
     desktopWidth: field(),
     desktopHeight: field(),
+    previewAspect: { text: 'auto', overridden: false, invalid: false },
     pipMode: { text: 'auto', overridden: false, invalid: false },
   }
   const edits = []
@@ -440,6 +441,7 @@ test('设置页：五组预设值，改桌面尺寸一次写宽高两个字段',
     'pcwork-settings-fps',
     'pcwork-settings-output',
     'pcwork-settings-desktop',
+    'pcwork-settings-preview-aspect',
     'pcwork-settings-pip',
   ])
 
@@ -452,9 +454,48 @@ test('设置页：五组预设值，改桌面尺寸一次写宽高两个字段',
   control(children[3]).props.onChange('1920x1080')
   assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080']])
 
+  // 输出尺寸也可以直接填宽高；只填一边时补齐另一边，避免被当成原始尺寸
+  edits.length = 0
+  const outputField = children[2].type(children[2].props)
+  const outputSizes = outputField.props.children[3].type(outputField.props.children[3].props)
+  const outputWidth = outputSizes.props.children[0].props.children[1]
+  outputWidth.props.onChange({ target: { value: '2560' } })
+  assert.deepEqual(edits, [['streamWidth', '2560'], ['streamHeight', '720']])
+
+  // 预设之外的分辨率可以直接填宽高；只填一边时补齐另一边，避免被当成跟随主显示器
+  edits.length = 0
+  const desktopField = children[3].type(children[3].props)
+  const sizes = desktopField.props.children[3].type(desktopField.props.children[3].props)
+  const widthInput = sizes.props.children[0].props.children[1]
+  widthInput.props.onChange({ target: { value: '1920' } })
+  assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '800']])
+
   assert.equal(control(children[4]).props.value, 'auto')
-  control(children[4]).props.onChange('manual')
-  assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080'], ['pipMode', 'manual']])
+  edits.length = 0
+  control(children[4]).props.onChange('16:9')
+  assert.deepEqual(edits, [['previewAspect', '16:9']])
+
+  assert.equal(control(children[5]).props.value, 'auto')
+  control(children[5]).props.onChange('manual')
+  assert.deepEqual(edits, [
+    ['previewAspect', '16:9'],
+    ['pipMode', 'manual'],
+  ])
+})
+
+test('画中画比例从画布尺寸来，不假定 16:9', () => {
+  const { frameRatio } = loadClient().__testing
+  assert.equal(frameRatio({ width: 1024, height: 768, getBoundingClientRect: () => ({ width: 0, height: 0 }) }), 1024 / 768)
+  assert.equal(frameRatio({ width: 0, height: 0, getBoundingClientRect: () => ({ width: 1920, height: 1080 }) }), 1920 / 1080)
+  assert.equal(frameRatio({ width: 0, height: 0, getBoundingClientRect: () => ({ width: 0, height: 0 }) }), 1)
+})
+
+test('预览比例：auto 用桌面分辨率，固定比例覆盖桌面', () => {
+  const { desktopAspectRatio } = loadClient().__testing
+  assert.equal(desktopAspectRatio({ width: 1600, height: 1000 }, 'auto'), '1600 / 1000')
+  assert.equal(desktopAspectRatio({ width: 1600, height: 1000 }, '21:9'), '21 / 9')
+  assert.equal(desktopAspectRatio(undefined, '16:10'), '16 / 10')
+  assert.equal(desktopAspectRatio(undefined, 'auto'), undefined)
 })
 
 test('画中画目标：手动模式只在用户点过显示之后出现', () => {
