@@ -1,4 +1,4 @@
-// pcwork-stream：在虚拟桌面（独立登录的子会话）里做「WGC 捕获 → ffmpeg 硬件编码（H.264）→ TCP 帧服务」。
+// pcwork-stream：在虚拟桌面（独立登录的子会话）里做「WGC 捕获 → GPU 或 ffmpeg 编码 → TCP 帧服务」，支持 H.264/HEVC/AV1。
 // 只负责虚拟桌面的取帧与编码；主桌面的窗口抓取由 pcwork-desktop.exe 负责。
 // 鉴权与 WebSocket 桥接交给宿主侧插件（Node）。
 // 帧格式：每个访问单元 = [1 字节 flags][4 字节 BE 长度][Annex-B 数据]，flags bit0 = 关键帧。
@@ -89,10 +89,22 @@ static void Log(const char *fmt, ...)
     if (g_log) { fprintf(g_log, "%s\n", line); fflush(g_log); }
 }
 
+static double QpcNowMs()
+{
+    static const double frequency = []
+    {
+        LARGE_INTEGER value = {};
+        QueryPerformanceFrequency(&value);
+        return value.QuadPart > 0 ? (double)value.QuadPart : 1.0;
+    }();
+    LARGE_INTEGER counter = {};
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / frequency;
+}
+
 static double NowMs()
 {
-    using namespace std::chrono;
-    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+    return QpcNowMs();
 }
 
 // WGC 只允许 Medium 及以上完整性。进程被命令行沙箱或受限令牌降到 Low 时，
@@ -1112,6 +1124,9 @@ public:
         context_ = context;
         inWidth_ = captureWidth;
         inHeight_ = captureHeight;
+        outWidth_ = outWidth;
+        outHeight_ = outHeight;
+        bitrate_ = bitrate;
         width_ = outWidth > 0 ? outWidth : captureWidth;
         height_ = outHeight > 0 ? outHeight : captureHeight;
         fps_ = fps > 0 ? fps : 30;
@@ -1163,6 +1178,31 @@ public:
         return true;
     }
 
+    /**
+     * 采集尺寸变化时重建编码器。Stop 会置 stopping_，Start 不会清，所以这里显式复位；
+     * 后端选择标志也要清，否则 encWidth_ 会沿用上一轮 VPL/AMF 的对齐尺寸。
+     */
+    bool Restart(int captureWidth, int captureHeight)
+    {
+        ID3D11Device *device = device_;
+        ID3D11DeviceContext *context = context_;
+        const int outWidth = outWidth_, outHeight = outHeight_;
+        const int fps = fps_, bitrate = bitrate_;
+        const Codec codec = codec_;
+        Stop();
+        stopping_ = false;
+        useNvEnc_ = false;
+        useVpl_ = false;
+        useAmf_ = false;
+        encWidth_ = encHeight_ = 0;
+        {
+            std::lock_guard<std::mutex> guard(queueLock_);
+            pending_ = -1;
+            for (auto &slot : slots_) slot.inFlight = false;
+        }
+        return Start(device, context, captureWidth, captureHeight, outWidth, outHeight, fps, bitrate, codec);
+    }
+
     void Stop()
     {
         if (stopping_.exchange(true)) return;
@@ -1176,6 +1216,8 @@ public:
             mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            mft_ = nullptr;
+            eventGenerator_ = nullptr;
         }
         running_ = false;
     }
@@ -1204,7 +1246,7 @@ public:
     }
 
     // 在 WGC 回调线程调用。只做一次 GPU 拷贝，真正的颜色转换和编码在编码线程。
-    void Submit(ID3D11Texture2D *texture, double arrivedAt)
+    void Submit(ID3D11Texture2D *texture, double captureQpcMs)
     {
         if (!running_ || stopping_) return;
         std::lock_guard<std::mutex> guard(queueLock_);
@@ -1228,7 +1270,7 @@ public:
         double copyEnd = NowMs();
         SetStage(0);
         g_gpuCopyUs += (long long)((copyEnd - copyStart) * 1000);
-        g_gpuQueueUs += (long long)((copyEnd - arrivedAt) * 1000);
+        g_gpuQueueUs += (long long)((copyEnd - captureQpcMs) * 1000);
         slots_[slot].submittedAt = copyEnd;
         pending_ = slot;
         queueCv_.notify_one();
@@ -1765,7 +1807,7 @@ private:
     winrt::com_ptr<IMFTransform> mft_;
     winrt::com_ptr<IMFMediaEventGenerator> eventGenerator_;
     Slot slots_[kSlots];
-    int inWidth_ = 0, inHeight_ = 0, width_ = 0, height_ = 0, fps_ = 30;
+    int inWidth_ = 0, inHeight_ = 0, outWidth_ = 0, outHeight_ = 0, width_ = 0, height_ = 0, fps_ = 30, bitrate_ = 0;
     LONGLONG duration_ = 0, pts_ = 0;
     std::thread thread_;
     std::mutex queueLock_;
@@ -2448,6 +2490,7 @@ int main(int argc, char **argv)
     std::atomic<int> captureWidth{ width }, captureHeight{ height };
     std::atomic<double> lastFrameAt{ NowMs() };
     std::atomic<long long> captureFrames{ 0 };
+    std::atomic<long long> lastCaptureQpc{ 0 };
     static double writeTimes[512];
     std::atomic<long long> writeSeq{ 0 };
     std::mutex writeLock;
@@ -2474,7 +2517,6 @@ int main(int argc, char **argv)
 
         token = pool.FrameArrived([&](wgc::Direct3D11CaptureFramePool const &, winrt::Windows::Foundation::IInspectable const &)
         {
-            double arrivedAt = NowMs();
             auto frame = pool.TryGetNextFrame();
             if (!frame) return;
             // 回调被调度晚时帧池可能排着旧帧；只把最新一帧交给编码线程。
@@ -2482,9 +2524,44 @@ int main(int argc, char **argv)
             auto contentSize = frame.ContentSize();
             if (contentSize.Width != captureWidth.load() || contentSize.Height != captureHeight.load())
             {
-                Log("size changed %dx%d -> %dx%d (需要外部重启流)", captureWidth.load(), captureHeight.load(), contentSize.Width, contentSize.Height);
+                const int oldWidth = captureWidth.load(), oldHeight = captureHeight.load();
+                if (contentSize.Width <= 0 || contentSize.Height <= 0) return;
+                Log("size changed %dx%d -> %dx%d", oldWidth, oldHeight, contentSize.Width, contentSize.Height);
+                try
+                {
+                    pool.Recreate(winrtDevice, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, contentSize);
+                }
+                catch (winrt::hresult_error const &error)
+                {
+                    Log("frame pool recreate failed hr=0x%08lX", (unsigned long)error.code().value);
+                    stopping = true;
+                    return;
+                }
+                captureWidth = contentSize.Width;
+                captureHeight = contentSize.Height;
+                if (gpuActive)
+                {
+                    if (!gpu->Restart(contentSize.Width, contentSize.Height))
+                    {
+                        Log("gpu resize failed: %s", gpu->LastError());
+                        stopping = true;
+                        return;
+                    }
+                    Log("gpu resized %dx%d -> %dx%d backend=%s", oldWidth, oldHeight, contentSize.Width, contentSize.Height, gpu->Backend());
+                }
+                else
+                {
+                    // ffmpeg 管道的输入尺寸在进程启动时固定，重建帧池后必须由上层重启流进程。
+                    Log("ffmpeg path cannot resize in place, restart stream process");
+                    stopping = true;
+                    return;
+                }
+                // 这一帧属于旧帧池，尺寸与刚重建的编码器不一致，等下一帧再送。
                 return;
             }
+            long long captureQpc = frame.SystemRelativeTime().count();
+            if (captureQpc <= 0) captureQpc = (long long)(QpcNowMs() * 10000.0);
+            lastCaptureQpc = captureQpc;
             // 桌面按刷新率送变化帧，编码器只按 fps 取：多出来的直接丢掉，
             // 否则 60 帧/秒的内容会被 ffmpeg 当成 30fps 时间轴，出流带宽翻倍。
             static double lastAccepted = 0;
@@ -2498,7 +2575,7 @@ int main(int argc, char **argv)
             if (FAILED(access->GetInterface(guid_of<ID3D11Texture2D>(), texture.put_void()))) return;
             if (gpuActive)
             {
-                gpu->Submit(texture.get(), arrivedAt);
+                gpu->Submit(texture.get(), captureQpc / 10000.0);
             }
             else
             {
@@ -2566,6 +2643,7 @@ int main(int argc, char **argv)
                     std::lock_guard<std::mutex> guard(writeLock);
                     encoder2->WriteFrame((const BYTE *)bits, (size_t)width * height * 4);
                 }
+                lastCaptureQpc = (long long)(started * 10000.0);
                 writeTimes[writeSeq.load() % 512] = started;
                 writeSeq++;
                 captureFrames++;
@@ -2661,6 +2739,7 @@ int main(int argc, char **argv)
     double lastStallLog = 0;
     for (;;)
     {
+        if (stopping) break;
         Sleep(500);
         double elapsed = (NowMs() - start) / 1000.0;
         if (seconds > 0 && elapsed > seconds) break;
@@ -2669,8 +2748,10 @@ int main(int argc, char **argv)
         {
             lastStats = g_frames;
             long long gpuCount = g_gpuFrames.load(), sendCount = g_sendCount.load();
-            Log("stats t=%.1fs capture_fps=%.1f out_frames=%lld key=%lld bytes=%lld mbit=%.2f clients=%zu dropped=%d idle_ms=%.0f gpu=%d gpu_drops=%lld gpu_enc_ms=%.1f gpu_copy_ms=%.2f gpu_queue_ms=%.2f gpu_convert_ms=%.2f gpu_input_ms=%.2f gpu_output_ms=%.1f tcp_send_ms=%.2f",
-                elapsed, captureFrames / elapsed, g_frames.load(), g_keyFrames.load(), g_bytes.load(),
+            const long long captureQpc = lastCaptureQpc.load();
+            const double captureAgeMs = captureQpc > 0 ? QpcNowMs() - captureQpc / 10000.0 : 0;
+            Log("stats t=%.1fs capture_fps=%.1f capture_qpc=%lld capture_age_ms=%.1f out_frames=%lld key=%lld bytes=%lld mbit=%.2f clients=%zu dropped=%d idle_ms=%.0f gpu=%d gpu_drops=%lld gpu_enc_ms=%.1f gpu_copy_ms=%.2f gpu_queue_ms=%.2f gpu_convert_ms=%.2f gpu_input_ms=%.2f gpu_output_ms=%.1f tcp_send_ms=%.2f",
+                elapsed, captureFrames / elapsed, captureQpc, captureAgeMs, g_frames.load(), g_keyFrames.load(), g_bytes.load(),
                 elapsed > 0 ? g_bytes * 8.0 / elapsed / 1e6 : 0.0,
                 (size_t)g_clients.size(), g_droppedClients.load(), NowMs() - lastFrameAt.load(),
                 gpuActive ? 1 : 0, g_gpuDrops.load(),
