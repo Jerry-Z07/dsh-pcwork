@@ -40,3 +40,9 @@ test('无锁定接管时 Esc 照常发给桌面', () => {
   const html = remoteViewerPage()
   assert.match(html, /if \(event\.key === 'Escape' && !unlocked\) return;/)
 })
+
+test('没接管时鼠标划过画布不发移动，滚轮也不转发', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /if \(event === null \|\| twoFinger \|\| !captured\) return;/)
+  assert.match(html, /canvas\.addEventListener\('wheel', function \(event\) \{\n    if \(!captured\) return;/)
+})
