@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir, hostname } from 'node:os'
 import { join } from 'node:path'
-import { DesktopLease, HOST_OWNER, hostAlive, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
+import { DesktopLease, HOST_OWNER, alivePipeOf, hostAlive, hostAliveExact, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
 
 const DEAD = `${hostname()}:999999:1`
 const ELSEWHERE = `another-host:4242:1`
@@ -34,6 +34,8 @@ async function moveHolderTo(dir, hostId, owner = 'ghost') {
   const state = JSON.parse(await readFile(file, 'utf8'))
   state.holder.hostId = hostId
   state.holder.owner = owner
+  // 换了身份，原来那个进程的探活管道就不属于它了
+  delete state.holder.alivePipe
   await writeFile(file, JSON.stringify(state), 'utf8')
 }
 
@@ -289,6 +291,74 @@ test('跨机持有者读不到进程表时按活着算，宁可排队也不注�
   assert.equal(hostAlive(ELSEWHERE), null)
   assert.equal(hostAlive(DEAD), false)
   assert.equal(hostAlive(hostIdOf('self')), true)
+})
+
+test('探活看管道：持有者关掉管道就算不在了，pid 被别的进程复用也骗不过去', async (t) => {
+  const dir = await workspace(t)
+  const a = lease(dir, hostIdOf('a'))
+  const held = await a.take({ owner: 'agent-a' })
+  assert.equal(typeof held.token, 'string')
+
+  // 持有者记录里带上了自己的管道名，探活方不必去猜
+  const state = JSON.parse(await readFile(join(dir, 'desktop.json'), 'utf8'))
+  assert.equal(state.holder.alivePipe, alivePipeOf(a.hostId))
+  assert.equal(await hostAliveExact(a.hostId, state.holder.alivePipe), true)
+
+  await a.close()
+  // pid 还活着（就是本进程），只有管道没了
+  assert.equal(hostAlive(a.hostId), true)
+  assert.equal(await hostAliveExact(a.hostId, state.holder.alivePipe), false)
+})
+
+test('持有者进程留下的空壳：管道没了就判成死进程，会话号对得上就能收回', async (t) => {
+  const dir = await workspace(t)
+  const a = lease(dir, hostIdOf('a'), { staleMs: 50 })
+  const b = lease(dir, hostIdOf('b'), { staleMs: 50 })
+  const held = await a.take({ owner: 'agent-a' })
+  await a.promote({ token: held.token, sessionId: 7, pipeName: 'p' })
+  await ageHeartbeat(dir, 500)
+  await a.close()
+
+  const holder = (await b.snapshot()).holder
+  const alive = await hostAliveExact(holder.hostId, holder.alivePipe)
+  assert.equal(alive, false)
+  assert.equal(judgeStaleClaim({ holder, alive, slotId: 7 }), 'zombie')
+
+  assert.equal((await b.reclaim({ token: holder.token })).released, true)
+  assert.equal(typeof (await b.take({ owner: 'agent-b' })).token, 'string')
+})
+
+test('旧版本写的租约没有管道记录，退回看 pid', async (t) => {
+  const dir = await workspace(t)
+  const a = lease(dir, hostIdOf('a'))
+  await a.take({ owner: 'agent-a' })
+  const file = join(dir, 'desktop.json')
+  const state = JSON.parse(await readFile(file, 'utf8'))
+  delete state.holder.alivePipe
+  await writeFile(file, JSON.stringify(state), 'utf8')
+
+  assert.equal(state.holder.alivePipe, undefined)
+  assert.equal(await hostAliveExact(state.holder.hostId, state.holder.alivePipe), true)
+})
+
+test('持有者的 pid 被别的进程复用时，管道判定它已经不在', async (t) => {
+  if (process.platform !== 'win32') return t.skip('命名管道只在 Windows 上')
+  const dir = await workspace(t)
+  const a = lease(dir, hostIdOf('a'), { staleMs: 50 })
+  await a.take({ owner: 'agent-a' })
+  await a.promote({ token: (await a.snapshot()).holder.token, sessionId: 7, pipeName: 'p' })
+  await ageHeartbeat(dir, 500)
+  await a.close()
+
+  // 换成一个真实存在但不属于本用户的 pid：kill 回 EPERM，只看 pid 会判成「活着」
+  const file = join(dir, 'desktop.json')
+  const state = JSON.parse(await readFile(file, 'utf8'))
+  state.holder.hostId = `${hostname()}:4:0`
+  await writeFile(file, JSON.stringify(state), 'utf8')
+
+  assert.equal(hostAlive(state.holder.hostId), true)
+  assert.equal(await hostAliveExact(state.holder.hostId, state.holder.alivePipe), false)
+  assert.equal(judgeStaleClaim({ holder: state.holder, alive: false, slotId: 7 }), 'zombie')
 })
 
 test('心跳过期的四路判定：只有空名额与死进程的自家会话才收', () => {
