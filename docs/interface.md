@@ -18,15 +18,16 @@ PCWork 在 Web GUI 右侧提供面板、画中画、接管窗口与状态牌。
 <summary>技术细节</summary>
 
 - 预览走 `<previewRoute>/stream.ws`，H.264 / HEVC / AV1 由浏览器 WebCodecs 解码。
-- 独立桌面的画面优先走 WebRTC（`<previewRoute>/webrtc.ws` 信令，支持 H.264 / HEVC / AV1）；浏览器解不了当前编码器、ICE 不通或媒体通道掉线时回退 `stream.ws` 加 WebCodecs，面板会写明已回退。
+- 独立桌面的画面优先走 WebRTC（`<previewRoute>/webrtc.ws` 信令，支持 H.264 / HEVC / AV1）；浏览器解不了当前编码器、ICE 不通或媒体通道掉线时先重连一次，仍不通才回退 `stream.ws` 加 WebCodecs，画面底部写明已回退。会话刚打开、WebRTC 通道还没建好时先由 WebCodecs 顶着，可用性翻转后自动换回 WebRTC，这种情况不算回退，不写提示。
 - `GET /pcwork/api/state` 的 `stream` 带 `transport`（`webrtc` / `websocket`）与 `backend`（`nvenc` / `onevpl` / `amf` / `ffmpeg`）；`transport` 是服务端首选路径，实际回退状态以观看页提示为准。
 - 面板每 2 秒轮询一次状态；tab 隐藏或面板卸载时断开预览流并释放解码器。面板不直连会话服务端口，只走宿主同源路由。
+- 桌面外壳的内置浏览器只放行非宿主端口的地址，所以桌面端用回环镜像端口打开预览页与接手页：镜像只转发 `<previewRoute>/` 前缀，先用 `<previewRoute>/enter?k=…&to=…` 换到宿主 cookie，WS 升级一并转发。
 
 </details>
 
 ## 接管窗口
 
-侧栏预览和画中画都只负责看。要操作独立桌面时点「打开接管窗口」，或者双击预览画面、画中画，打开独立的大窗口；按钮和双击复用同一个窗口，不会越点越多。窗口里点一下画面就能用鼠标、滚轮、键盘和中文输入操作独立桌面，鼠标指针由窗口本地绘制，不等待视频帧回显。按「交还桌面」结束接管并把控制权交回 agent。
+侧栏预览和画中画都只负责看。要操作独立桌面时点「打开接管窗口」，或者双击预览画面、画中画，打开独立的大窗口；按钮和双击复用同一个窗口，不会越点越多。窗口里点一下画面就能用鼠标、滚轮、键盘和中文输入操作独立桌面，鼠标指针由窗口本地绘制，不等待视频帧回显。按「交还桌面」结束接管并把控制权交回 agent。桌面端主窗口不弹窗，这个窗口在右栏的内置浏览器里打开，功能相同。
 
 - 用户持有控制权时，`pcwork_input` 与 `pcwork_ui` 的点击、填写等写操作拒绝执行，`pcwork_snapshot`、`pcwork_wait` 与只读的 `pcwork_ui` 探测仍可用；`pcwork_exec` 不挡，只附一句提醒。用户脱离后 agent 恢复操作，再次观测会拿到新的窗口表。
 - 窗口默认按 1600×1000 打开，可以继续拉大或最大化。
@@ -41,12 +42,14 @@ PCWork 在 Web GUI 右侧提供面板、画中画、接管窗口与状态牌。
 
 画中画可拖动、缩放、收起，画面按流分辨率的宽高比等比缩放。关掉之后不再自动出现，侧栏的「显示画中画」随时把它叫回来；设置页把「画中画」改成「手动」则只在点过这个按钮之后出现。
 
-浏览器支持 Document Picture-in-Picture 时，标题栏的「弹出」可以把它变成置顶窗口；窗口拉大时按窗口大小重画画面，比例不同处留黑边。画面只读，要操作走接手页。
+浏览器支持 Document Picture-in-Picture 时，标题栏的「弹出」可以把它变成置顶窗口；窗口拉大时按窗口大小重画画面，比例不同处留黑边。桌面端没有 Document Picture-in-Picture，改弹系统画中画窗口，画面同样只读，要操作走接管窗口。
+
+面板在播同一块桌面时，画中画照着面板画布画，不再单独连一条流，也不占额外的观看端名额。
 
 <details>
 <summary>技术细节</summary>
 
-- 画中画轮询 `GET /pcwork/api/watch`；独立桌面显示 `stream.ws?pip=1`，复用会话服务的 H.264 / HEVC / AV1 码流。
+- 画中画轮询 `GET /pcwork/api/watch`；独立桌面在面板没出画时自己连 `stream.ws?pip=1`（优先 WebRTC），面板出画时镜像面板画布。
 - 无头浏览器显示 `browser.ws?desktop=…`，帧来自 CDP screencast 的 JPEG。
 
 </details>

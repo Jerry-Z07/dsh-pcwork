@@ -36,3 +36,16 @@ test('预览页可以固定预览比例，画面等比缩放', () => {
   assert.match(html, /aspect-ratio: 16 \/ 9;/)
   assert.match(html, /canvas \{ display: block; width: 100%; height: 100%; object-fit: contain; background: #000 \}/)
 })
+
+test('预览页的内联脚本能解析', () => {
+  const html = previewPage({
+    desktopWidth: 1024,
+    desktopHeight: 768,
+    streamFps: 30,
+    previewRoute: '/pcwork/preview',
+  })
+  const match = html.match(/<script>([\s\S]*?)<\/script>/)
+  assert.notEqual(match, null)
+  // 模板字符串里写正则会丢掉 \/ 的转义，脚本到浏览器里才报语法错，这里提前挡
+  assert.doesNotThrow(() => new Function(match[1]))
+})

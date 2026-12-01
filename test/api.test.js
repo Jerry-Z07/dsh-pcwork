@@ -44,6 +44,7 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
         ],
       }
     },
+    previewKey: 'k'.repeat(32),
     setup: async () => ({ state: 'ready', available: true, next: ['open'], message: '可以开' }),
     install: async () => ({ changed: false, setup: { state: 'ready' } }),
     credential: async () => ({ ok: true, setup: { state: 'ready' } }),
@@ -85,6 +86,7 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
     logger: undefined,
     platform,
     previewOpenUrl,
+    mirrorUrl: overrides.mirrorUrl,
   })
   const server = createServer((request, response) => {
     void handler(request, response)
@@ -282,6 +284,7 @@ test('POST /window 返回接管窗口地址并复用已有窗口', async () => {
       ok: true,
       reused: false,
       url: 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t',
+      mirror: '',
       state: 'awaiting_user',
     })
     assert.deepEqual(calls, [{ window: 'open' }])
@@ -319,7 +322,23 @@ test('GET /preview 回预览页地址，由插件层算好', async () => {
     const response = await fetch(`${base}/pcwork/api/preview`)
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('cache-control'), 'no-store')
-    assert.deepEqual(await response.json(), { url: 'http://127.0.0.1:1/?token=t#pcwork-open=x' })
+    assert.deepEqual(await response.json(), { url: 'http://127.0.0.1:1/?token=t#pcwork-open=x', mirror: '' })
+  } finally {
+    await close()
+  }
+})
+
+test('GET /preview 与 POST /window 同时给出镜像地址，内置浏览器才打得开', async () => {
+  const calls = []
+  const mirrorUrl = () => 'http://127.0.0.1:2'
+  const entry = 'http://127.0.0.1:1/?token=t#pcwork-open=' + encodeURIComponent('http://127.0.0.1:1/pcwork/preview/?k=abc')
+  const { base, close } = await serve(calls, [], undefined, [], () => entry, [], { mirrorUrl })
+  try {
+    const preview = await (await fetch(`${base}/pcwork/api/preview`)).json()
+    assert.equal(preview.url, entry)
+    assert.equal(preview.mirror, `http://127.0.0.1:2/pcwork/preview/enter?k=${'k'.repeat(32)}&to=${encodeURIComponent('/pcwork/preview/?k=abc')}`)
+    const window = await (await fetch(`${base}/pcwork/api/window`, { method: 'POST' })).json()
+    assert.equal(window.mirror, `http://127.0.0.1:2/pcwork/preview/enter?k=${'k'.repeat(32)}&to=${encodeURIComponent('/pcwork/preview/viewer/?ticket=t')}`)
   } finally {
     await close()
   }

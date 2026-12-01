@@ -377,6 +377,7 @@ test('connectDesktopStream 在 WebRTC 不可用时回退 WebCodecs', () => {
   const env = loadClient({ withVideoDecoder: true })
   const notes = []
   const errors = []
+  const paths = []
   const stop = env.api.connectDesktopStream(env.canvas, {
     webRtcUrl: '/pcwork/preview/webrtc.ws',
     webRtcAvailable: false,
@@ -384,13 +385,66 @@ test('connectDesktopStream 在 WebRTC 不可用时回退 WebCodecs', () => {
     handlers: {
       onFallback: () => notes.push('fallback'),
       onError: (message) => errors.push(message),
+      onPath: (path) => paths.push(path),
     },
   })
   assert.deepEqual(notes, ['fallback'])
+  assert.deepEqual(paths, ['webcodecs'])
   assert.equal(env.sockets.length, 1)
   assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
   assert.deepEqual(errors, [])
   stop()
+})
+
+test('connectDesktopStream 在 WebRTC 协商失败后重试一次，再回退 WebCodecs', () => {
+  const env = loadClient({ withVideoDecoder: true })
+  let fellBack = 0
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: { onFallback: () => { fellBack += 1 } },
+  })
+  assert.equal(env.sockets.length, 1)
+  assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/webrtc.ws?k=test%20key')
+
+  // 第一次超时：旧连接清掉，排一次重试而不是立刻回退
+  env.timers.runAll()
+  assert.equal(env.sockets[0].closed, true)
+  assert.equal(fellBack, 0)
+  assert.equal(env.timers.entries.length, 1)
+  assert.equal(env.timers.entries[0].ms, 1500)
+
+  env.timers.runAll()
+  assert.equal(env.sockets.length, 2)
+  assert.equal(env.sockets[1].url, 'ws://127.0.0.1:9/pcwork/preview/webrtc.ws?k=test%20key')
+
+  // 第二次也超时：这才回退 WebCodecs
+  env.timers.runAll()
+  assert.equal(fellBack, 1)
+  assert.equal(env.sockets.length, 3)
+  assert.equal(env.sockets[2].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
+  stop()
+  assert.equal(env.sockets[2].closed, true)
+})
+
+test('stop() 取消待重试的 WebRTC 连接', () => {
+  const env = loadClient({ withVideoDecoder: true })
+  let fellBack = 0
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: { onFallback: () => { fellBack += 1 } },
+  })
+  env.timers.runAll()
+  assert.equal(env.timers.entries.length, 1)
+
+  stop()
+  assert.equal(env.timers.entries.length, 0)
+  env.timers.runAll()
+  assert.equal(env.sockets.length, 1, 'stop() 之后不应再发起信令连接')
+  assert.equal(fellBack, 0)
 })
 
 test('没有 WebCodecs 时把原因上报为错误', () => {
@@ -419,4 +473,23 @@ test('connectDesktopStream 优先走 WebRTC，stop 后连接关闭', () => {
   assert.deepEqual(states, ['connecting'])
   stop()
   assert.equal(env.sockets[0].closed, true)
+})
+
+test('connectDesktopStream 收到轨道后把路径报成 webrtc', async () => {
+  const env = loadClient()
+  const paths = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: { onPath: (path) => paths.push(path) },
+  })
+  assert.deepEqual(paths, [null], '协商开始时先撤掉回退提示')
+
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+  env.peers[0].ontrack({ streams: [{ id: 'remote' }], track: { kind: 'video' } })
+  assert.deepEqual(paths, [null, 'webrtc'])
+  stop()
 })
