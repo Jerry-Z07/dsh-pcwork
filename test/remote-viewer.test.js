@@ -20,3 +20,23 @@ test('媒体通道掉线后回退兼容模式，并在状态栏说明', () => {
   assert.match(html, /var wasActive = rtcActive;/)
   assert.match(html, /if \(wasActive && !ended && !doneSent\) setStatus\('已连接（兼容模式）'\)/)
 })
+
+test('指针锁定被拒时改用绝对坐标接管，状态栏说明指针可见', () => {
+  const html = remoteViewerPage({ secureKey: 'test-key' })
+  assert.match(html, /if \(!captured\) fallbackUnlock\(\)/)
+  assert.match(html, /if \(!captured \|\| unlocked\) return pointInDesktop\(event\)/)
+  assert.match(html, /body\.unlocked canvas \{ cursor: crosshair; \}/)
+  assert.match(html, /已接管鼠标键盘（浏览器禁用了指针锁定，鼠标指针保持可见）/)
+})
+
+test('环境声明拒绝指针锁定时，第一次点击直接接管并转发', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /navigator\.permissions\.query\(\{ name: 'pointer-lock' \}\)/)
+  assert.match(html, /if \(!lockBlocked\) \{/)
+  assert.match(html, /\n      enterUnlocked\(\);/)
+})
+
+test('无锁定接管时 Esc 照常发给桌面', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /if \(event\.key === 'Escape' && !unlocked\) return;/)
+})
