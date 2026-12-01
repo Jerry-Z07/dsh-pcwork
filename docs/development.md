@@ -50,7 +50,7 @@ lib/
 | `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
 | `npm run test:app` | 桌面端集成：把仓库 link 进独立 desktop profile，启动安装好的 DeepSeek Harness，打开 PCWork 面板与独立桌面 | `PCWORK_APP_E2E=1`，桌面端未运行，`native/out` 有 sidecar；用 `PCWORK_APP_EXE` 指定安装路径 |
 
-发版前跑 `npm run release:check`：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。加 `--release` 再查版本是否已发布、`CHANGELOG.md` 有没有当前版本小节、版本 tag 是否被占用。真机测试默认不跑，需要时用 `--e2e=live,remote,desktop,app` 指定，指定后由 `release:check` 设好对应用例的 opt-in 变量；`live` 与 `desktop` 会占用子会话名额，`app` 需要先退出桌面端。
+发版前跑 `npm run release:check`：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。加 `--release` 再查工作树是否干净、版本是否已发布、`docs/release-notes/v<version>.md` 是否齐全、版本 tag 是否被占用、当前提交是否已镜像到 `public`。真机测试默认不跑，需要时用 `--e2e=live,remote,desktop,app` 指定，指定后由 `release:check` 设好对应用例的 opt-in 变量；`live` 与 `desktop` 会占用子会话名额，`app` 需要先退出桌面端。
 
 ## 持续集成
 
@@ -59,6 +59,8 @@ lib/
 CI 把 registry 换成 npmjs，由 `replace-registry-host=always` 改写 lockfile 里的镜像地址，本机装包仍走华为云。
 
 真机测试不进 CI：托管 runner 没有交互桌面，`live`、`desktop` 与 `app` 要在有桌面的机器上用 `--e2e=` 指定。
+
+发版走 `.github/workflows/release.yml`，由 `v*` tag 触发：补目标包、`npm ci`、`npm run build:native`、`npm run release:check -- --tagged`，`npm pack` 后用同一个 tgz 发布到 npm，再建 GitHub Release。`--tagged` 跑 `--release` 的公共检查，把 tag 检查换成 tag 与 `package.json` 版本一致。流程、两份文本的规则与失败处理见 [release.md](../.trellis/spec/release.md)。
 
 ## 构建原生程序
 

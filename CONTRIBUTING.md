@@ -17,7 +17,7 @@ PCWork 的公开仓库由维护者从内部主线生成，公开历史里的提�
 - [ ] `npm test` 通过；只改文档或文案时 `npm run check:style` 通过。
 - [ ] 文案、术语、注释按[维护闸门](.trellis/spec/maintainer-gate.md)检查；没有改接口值、错误码和代码标识。
 - [ ] UI 改动检查了键盘、焦点、空态、错误态和 200% 缩放。
-- [ ] 文档链接、测试断言和 CHANGELOG 已同步。
+- [ ] 文档链接与测试断言已同步；改版本时按[发版规范](.trellis/spec/release.md)补发版文本。
 - [ ] 没有提交凭据、个人路径、机器名、日志或 `native/out`。
 
 ## PR 的处理方式

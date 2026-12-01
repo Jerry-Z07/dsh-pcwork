@@ -1,0 +1,103 @@
+name: Release
+
+# 发版由 tag 触发：构建原生程序，发布 npm，再建 GitHub Release。
+# 流程与文本规范见 .trellis/spec/release.md。
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+  NPM_CONFIG_REPLACE_REGISTRY_HOST: always
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_AUDIT: 'false'
+  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+jobs:
+  release:
+    name: 发布 ${{ github.ref_name }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: 检查 npm 令牌
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NODE_AUTH_TOKEN)) {
+            throw '缺少 NPM_TOKEN secret，先到仓库设置里添加'
+          }
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: 补齐 .NET Framework 4.7.2 目标包
+        shell: pwsh
+        run: |
+          $targeting = "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2"
+          if (Test-Path $targeting) { Write-Host "目标包已安装"; exit 0 }
+          choco install netfx-4.7.2-devpack -y --no-progress
+
+      - run: npm ci
+
+      - run: npm run build:native
+
+      - name: 发版检查
+        run: npm run release:check -- --tagged
+
+      - name: 发布到 npm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          npm pack
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tarball = "dsh-pcwork-$version.tgz"
+          if (!(Test-Path $tarball)) { throw "缺少 $tarball" }
+          npm publish $tarball
+
+      - name: 创建 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $tag = '${{ github.ref_name }}'
+          $version = $tag.TrimStart('v', 'V')
+          $notesPath = "docs/release-notes/$tag.md"
+          if (!(Test-Path $notesPath)) { throw "缺少 $notesPath" }
+
+          $tarball = "dsh-pcwork-$version.tgz"
+          if (!(Test-Path $tarball)) { throw "缺少 $tarball" }
+
+          $body = @(
+            (Get-Content -Path $notesPath -Raw -Encoding UTF8).Trim()
+            ''
+            '## 安装'
+            ''
+            '```bash'
+            "dsh plugin --profile web add dsh-pcwork@$version"
+            '```'
+          ) -join "`n"
+
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'release-body.md'
+          Set-Content -Path $bodyPath -Value $body -Encoding UTF8
+
+          gh release create $tag $tarball --title $tag --notes-file $bodyPath

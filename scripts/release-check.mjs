@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 发版前的机械检查：静态闸门、单元测试、打包清单、版本与更新记录。
+// 发版前的机械检查：静态闸门、单元测试、打包清单、版本与发版文本。
 // 真机 e2e 依赖本机桌面与子会话名额，默认不跑，用 --e2e=live,remote,desktop,app 指定。
 
 import { spawnSync } from 'node:child_process'
@@ -7,6 +7,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { checkReleaseNote } from './release-notes.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
@@ -24,16 +25,20 @@ const e2eNames = ['live', 'remote', 'desktop', 'app']
 const { values: options } = parseArgs({
   options: {
     release: { type: 'boolean', default: false },
+    tagged: { type: 'boolean', default: false },
     e2e: { type: 'string', default: '' },
     help: { type: 'boolean', short: 'h', default: false }
   }
 })
 
+const releaseChecks = options.release || options.tagged
+
 if (options.help) {
-  console.log(`用法：npm run release:check [-- --release] [-- --e2e=live,remote,desktop,app]
+  console.log(`用法：npm run release:check [-- --release | --tagged] [-- --e2e=live,remote,desktop,app]
 
 默认跑静态闸门、单元测试、打包清单与包元数据。
---release 额外要求工作树干净、版本未发布、CHANGELOG 有当前版本小节、tag 未占用。
+--release 本地发版前：额外要求工作树干净、版本未发布、发版文本齐全、tag 未占用、当前提交已镜像到 public。
+--tagged 在已推送的 tag 上运行（CI）：要求版本未发布、发版文本齐全、tag 与版本号一致。
 --e2e 指定要跑的真机测试，可组合，live 与 desktop 会占用桌面会话，app 需要桌面端未运行。`)
   process.exit(0)
 }
@@ -59,7 +64,7 @@ async function step(name, fn, { soft = false } = {}) {
   try {
     record('ok', name, await fn())
   } catch (error) {
-    record(soft && !options.release ? 'warn' : 'fail', name, error.message)
+    record(soft && !releaseChecks ? 'warn' : 'fail', name, error.message)
   }
 }
 
@@ -243,7 +248,7 @@ await step('中英文语言包键一致', async () => {
   return `${zh.size} 个键`
 })
 
-if (options.release) {
+if (releaseChecks) {
   await step('版本未发布', async () => {
     const published = JSON.parse(run('npm view dsh-pcwork versions --json'))
     const versions = Array.isArray(published) ? published : [published]
@@ -255,19 +260,39 @@ if (options.release) {
     return `${pkg.version} 高于线上 ${latest}`
   })
 
-  await step('CHANGELOG 有当前版本', async () => {
-    const text = await readFile(join(root, 'CHANGELOG.md'), 'utf8')
-    if (!new RegExp(`^## ${pkg.version.replace(/\./g, '\\.')}$`, 'm').test(text)) {
-      throw new Error(`CHANGELOG.md 缺少 ## ${pkg.version} 小节，按用户能感知的变化补一条`)
-    }
-    return `## ${pkg.version}`
+  await step('发版文本', async () => {
+    const notePath = `docs/release-notes/v${pkg.version}.md`
+    const note = await readFile(join(root, notePath), 'utf8').catch(() => {
+      throw new Error(`缺少 ${notePath}，按 .trellis/spec/release.md 补一份`)
+    })
+    return `${notePath}，${checkReleaseNote({ version: pkg.version, note })}`
   })
 
-  await step('版本 tag 未被占用', async () => {
-    const tags = git(['tag', '-l', `v${pkg.version}`]).trim()
-    if (tags !== '') throw new Error(`本地已有 tag ${tags}，换版本号或删掉旧 tag`)
-    return `v${pkg.version} 未创建`
-  })
+  if (options.tagged) {
+    await step('tag 与版本号一致', async () => {
+      const tag = (process.env.GITHUB_REF_NAME ?? git(['describe', '--tags', '--exact-match', 'HEAD'])).trim()
+      if (tag !== `v${pkg.version}`) throw new Error(`tag ${tag} 与 package.json 的 ${pkg.version} 不一致`)
+      return tag
+    })
+  } else {
+    await step('版本 tag 未被占用', async () => {
+      const tags = git(['tag', '-l', `v${pkg.version}`]).trim()
+      if (tags !== '') throw new Error(`本地已有 tag ${tags}，换版本号或删掉旧 tag`)
+      return `v${pkg.version} 未创建`
+    })
+
+    await step('当前提交已镜像到 public', async () => {
+      const head = git(['rev-parse', 'HEAD']).trim()
+      const state = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/pcwork/published-main'], { cwd: root, encoding: 'utf8' })
+      if (state.status !== 0) throw new Error('缺少 refs/pcwork/published-main，镜像状态不完整，先跑一次提交钩子')
+      if (state.stdout.trim() !== head) {
+        throw new Error('当前提交还没镜像到 public，先让提交钩子跑完再打 tag')
+      }
+      const published = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/pcwork/published-public'], { cwd: root, encoding: 'utf8' })
+      if (published.status !== 0) throw new Error('缺少 refs/pcwork/published-public，镜像状态不完整')
+      return `tag 打在 ${published.stdout.trim().slice(0, 8)}`
+    })
+  }
 }
 
 // 真机用例靠环境变量 opt-in。这里显式跑到哪个就替用户设好，跳过时按用例给下一步。
