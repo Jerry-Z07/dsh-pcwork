@@ -3,10 +3,10 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { WebRtcHub, createPacketizer, lengthPrefixedNals, spsProfile, splitAnnexB } from '../lib/webrtc.js'
+import { cleanupWebRtc, WebRtcHub, createPacketizer, lengthPrefixedNals, spsProfile, splitAnnexB } from '../lib/webrtc.js'
 
 const ndc = createRequire(import.meta.url)('node-datachannel')
-after(() => { ndc.cleanup?.() })
+after(() => { cleanupWebRtc() })
 
 function annexB(...nals) {
   return Buffer.concat(nals.flatMap((nal) => [Buffer.from([0, 0, 0, 1]), Buffer.from(nal)]))
