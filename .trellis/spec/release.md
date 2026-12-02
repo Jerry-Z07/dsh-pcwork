@@ -56,13 +56,12 @@
 
 ## 发布流水线
 
-`.github/workflows/release.yml` 由 `v*` tag 触发，权限 `contents: write`，用 secret `NPM_TOKEN` 发布。
+`.github/workflows/release.yml` 由 `v*` tag 触发，权限 `contents: write` 与 `id-token: write`，用 npm Trusted Publishing（GitHub Actions OIDC）发布，不保存 npm token。npm 包上登记 Trusted Publisher：用户 `Jerry-Z07`、仓库 `dsh-pcwork`、工作流 `release.yml`。
 
-1. 检查 `NPM_TOKEN` 非空，缺令牌在第一步失败。
-2. 补 .NET Framework 4.7.2 目标包，`npm ci`，`npm run build:native`。
-3. `npm run release:check -- --tagged`：校验版本未发布、发版文本齐全、tag 与 `package.json` 版本一致。
-4. `npm pack` 后用同一个 tgz 执行 `npm publish`。
-5. `gh release create` 建 Release，正文取 release note，附 tgz 资产。
+1. 确认 npm 版本不低于 11.5.1，补 .NET Framework 4.7.2 目标包，`npm ci`，`npm run build:native`。
+2. `npm run release:check -- --tagged`：校验版本未发布、发版文本齐全、tag 与 `package.json` 版本一致。
+3. `npm pack` 后用同一个 tgz 执行 `npm publish`。
+4. `gh release create` 建 Release，正文取 release note，附 tgz 资产。
 
 Release 已存在时 `gh release create` 报错退出，不会覆盖正文。
 

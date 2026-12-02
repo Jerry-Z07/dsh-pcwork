@@ -14,13 +14,13 @@ concurrency:
 
 permissions:
   contents: write
+  id-token: write
 
 env:
   NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
   NPM_CONFIG_REPLACE_REGISTRY_HOST: always
   NPM_CONFIG_FUND: 'false'
   NPM_CONFIG_AUDIT: 'false'
-  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
 jobs:
   release:
@@ -28,13 +28,6 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
-      - name: 检查 npm 令牌
-        shell: pwsh
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:NODE_AUTH_TOKEN)) {
-            throw '缺少 NPM_TOKEN secret，先到仓库设置里添加'
-          }
-
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -43,7 +36,14 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          registry-url: https://registry.npmjs.org
+
+      - name: 确认 npm 支持 Trusted Publishing
+        shell: pwsh
+        run: |
+          $version = (npm --version).Trim()
+          if ([version]$version -lt [version]'11.5.1') {
+            throw "npm $version 不支持 Trusted Publishing，需要 11.5.1 或更高版本"
+          }
 
       - name: 补齐 .NET Framework 4.7.2 目标包
         shell: pwsh
