@@ -56,7 +56,7 @@
 
 ## 发布流水线
 
-`.github/workflows/release.yml` 由 `v*` tag 触发，权限 `contents: write` 与 `id-token: write`，用 npm Trusted Publishing（GitHub Actions OIDC）发布，不保存 npm token。npm 包上登记 Trusted Publisher：用户 `Jerry-Z07`、仓库 `dsh-pcwork`、工作流 `release.yml`。
+`.github/workflows/release.yml` 由 `v*` tag 触发，权限 `contents: write` 与 `id-token: write`，用 npm Trusted Publishing（GitHub Actions OIDC）发布，不保存 npm token。npm 包上登记 Trusted Publisher：用户 `Jerry-Z07`、仓库 `dsh-pcwork`、工作流 `release.yml`，Allowed actions 勾选 `npm publish`。2026-09-03 之后新建的连接默认只允许 `npm stage publish`，直接发布会报 `E403 OIDC permission denied for this action`。
 
 1. 确认 npm 版本不低于 11.5.1，补 .NET Framework 4.7.2 目标包，`npm ci`，`npm run build:native`。
 2. `npm run release:check -- --tagged`：校验版本未发布、发版文本齐全、tag 与 `package.json` 版本一致。
