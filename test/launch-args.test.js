@@ -31,6 +31,7 @@ test('侧车参数原样传 0，由侧车解析成当前显示模式', () => {
   )
   assert.equal(argv[argv.indexOf('--desktop-width') + 1], '0')
   assert.equal(argv[argv.indexOf('--desktop-height') + 1], '0')
+  assert.equal(argv[argv.indexOf('--desktop-max-width') + 1], '1920')
 })
 test('主桌面起浏览器：端口与 profile 由调用方给，代理自动绕过 loopback', () => {
   const argv = browserLaunchArgs(options, undefined, {

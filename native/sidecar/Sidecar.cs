@@ -19,6 +19,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -26,6 +27,8 @@ using System.Threading;
 internal static class PcworkSidecar
 {
     private const string AxWindowClass = "AtlAxWin100";
+    // 多久没有快照就把抓帧缓冲还回去，单位毫秒
+    private const int CaptureIdleReleaseMs = 60000;
     private static readonly Guid IidIMsTscAx = new Guid("8C11EFAE-92C3-11D1-BC1E-00C04FA31489");
     private static readonly Guid IidRdpClient7 = new Guid("B2A5B5CE-3461-444A-91D4-ADD26D070638");
     // IMsRdpClient9 才有 UpdateSessionDisplaySettings（slot 69）；Reconnect(width,height) 在 slot 66
@@ -34,6 +37,8 @@ internal static class PcworkSidecar
     // ---- 配置（全部来自命令行，插件侧的 Config 决定取值） ----
     private static int _desktopWidth;
     private static int _desktopHeight;
+    // 跟随控制台时的宽度上限，0 表示不限制
+    private static int _desktopMaxWidth;
     private static string _captureMode = "printwindow";
     private static string _dpiAwareness = "unaware";
     private static int _httpPort;
@@ -82,10 +87,16 @@ internal static class PcworkSidecar
     private static int _frameWidth;
     private static int _frameHeight;
     private static long _frameCount;
+    // 最后一次抓帧的时刻（Environment.TickCount），空闲释放缓冲用
+    private static int _lastCaptureTick;
     private static double _captureMs;
     private static double _encodeMs;
     // 复用抓帧缓冲：每帧新建 Bitmap 会让 PrintWindow 越来越慢
     private static Bitmap _frameBuffer;
+    // 复用快照缓冲：IPC 快照与 /shot.png 共用，避免每次请求分配一张位图
+    private static readonly object PngGate = new object();
+    private static Bitmap _pngBitmap;
+    private static MemoryStream _pngStream;
     private static uint _sessionId;
     // 子会话收尾：注销请求只发一次，之后只在主线程轮询结果
     private static bool _sessionShutdown;
@@ -592,12 +603,18 @@ internal static class PcworkSidecar
 
         // 子会话桌面默认跟随控制台主显示器的当前模式（--desktop-width/height 传 0）；
         // 读不到模式才退回 1280×800，不把固定尺寸当成契约。
+        // 跟随模式按 --desktop-max-width 等比缩小：抓帧与 PNG 编码耗时随像素数线性增长，4K 控制台单次快照接近一秒。
         CaptureDisplayMode();
         if (_desktopWidth <= 0 || _desktopHeight <= 0)
         {
             _desktopWidth = _modeCaptured ? _modeBeforeWidth : 1280;
             _desktopHeight = _modeCaptured ? _modeBeforeHeight : 800;
-            Diag("desktop follows console=" + _desktopWidth + "x" + _desktopHeight);
+            if (_desktopMaxWidth > 0 && _desktopWidth > _desktopMaxWidth)
+            {
+                _desktopHeight = Math.Max(200, (int)((long)_desktopHeight * _desktopMaxWidth / _desktopWidth));
+                _desktopWidth = _desktopMaxWidth;
+            }
+            Diag("desktop follows console=" + _desktopWidth + "x" + _desktopHeight + " maxWidth=" + _desktopMaxWidth);
         }
 
         // 服务投递模式：没有控制台，事件与命令都走宿主监听的 TCP 连接（连不上就没法回报，直接退出）
@@ -650,6 +667,7 @@ internal static class PcworkSidecar
     {
         _desktopWidth = int.Parse(Arg(args, "--desktop-width", "0"));
         _desktopHeight = int.Parse(Arg(args, "--desktop-height", "0"));
+        _desktopMaxWidth = int.Parse(Arg(args, "--desktop-max-width", "0"));
         _captureMode = Arg(args, "--capture", "printwindow");
         _httpPort = int.Parse(Arg(args, "--http-port", "0"));
         _connectTimeoutMs = int.Parse(Arg(args, "--connect-timeout-ms", "20000"));
@@ -1420,7 +1438,37 @@ internal static class PcworkSidecar
     {
         // 预览与快照都改走 pcwork-stream 或按需抓帧，侧车不再有连续取帧的消费者；
         // 这里只负责把 AX 控件的消息跑起来，抓帧由快照请求触发。
-        while (!_closing) PumpFor(50);
+        while (!_closing)
+        {
+            PumpFor(50);
+            ReleaseCaptureIfIdle();
+        }
+    }
+
+    /// <summary>
+    /// 一段时间没有快照就把抓帧缓冲还回去。侧车常驻，这些缓冲只在快照时用得到，
+    /// 1080p 是 28MB、1440p 是 46MB，一直占着是纯浪费。
+    /// </summary>
+    private static void ReleaseCaptureIfIdle()
+    {
+        if (_lastCaptureTick == 0 || _rawFront == null) return;
+        if (unchecked(Environment.TickCount - _lastCaptureTick) < CaptureIdleReleaseMs) return;
+        // 与 EncodeSnapshotPng 同序加锁（PngGate 在外），避免和快照互相等
+        lock (PngGate)
+        {
+            lock (FrameGate)
+            {
+                if (_frameBuffer != null) { _frameBuffer.Dispose(); _frameBuffer = null; }
+                _rawFront = null;
+                _rawBack = null;
+                if (_pngBitmap != null) { _pngBitmap.Dispose(); _pngBitmap = null; }
+                if (_pngStream != null) { _pngStream.Dispose(); _pngStream = null; }
+                Diag("capture buffers released after " + (CaptureIdleReleaseMs / 1000) + "s idle");
+            }
+        }
+        // 刚释放的都是大对象堆上的数组，不压一次 GC 页不会还给系统
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, true, true);
     }
 
     /** 现抓一帧原始像素放进双缓冲；会话首帧检查与快照请求共用 */
@@ -1444,6 +1492,7 @@ internal static class PcworkSidecar
             _rawWidth = width;
             _rawHeight = height;
             _frameCount++;
+            _lastCaptureTick = Environment.TickCount;
             return true;
         }
     }
@@ -1533,45 +1582,53 @@ internal static class PcworkSidecar
         return true;
     }
 
-    /** 把原始像素编码成无损 PNG；快照与 IPC 的 snapshot 命令共用 */
+    /**
+     * 把原始像素编码成无损 PNG；快照与 IPC 的 snapshot 命令共用。
+     * 位图与流都复用，调用方必须持有 PngGate。
+     */
     private static byte[] EncodePng(byte[] raw, int width, int height)
     {
         if (raw == null || width <= 0 || height <= 0) return null;
         Stopwatch encodeWatch = Stopwatch.StartNew();
-        using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb))
+        if (_pngBitmap == null || _pngBitmap.Width != width || _pngBitmap.Height != height)
         {
-            int stride = width * 3;
-            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
-            try
-            {
-                for (int y = 0; y < height; y++)
-                    Marshal.Copy(raw, y * stride, new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), stride);
-            }
-            finally { bitmap.UnlockBits(data); }
-
-            using (MemoryStream buffer = new MemoryStream(1 << 22))
-            {
-                bitmap.Save(buffer, ImageFormat.Png);
-                encodeWatch.Stop();
-                _encodeMs = Ewma(_encodeMs, encodeWatch.Elapsed.TotalMilliseconds);
-                return buffer.ToArray();
-            }
+            if (_pngBitmap != null) _pngBitmap.Dispose();
+            _pngBitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
         }
+
+        int stride = width * 3;
+        BitmapData data = _pngBitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+        try
+        {
+            for (int y = 0; y < height; y++)
+                Marshal.Copy(raw, y * stride, new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), stride);
+        }
+        finally { _pngBitmap.UnlockBits(data); }
+
+        if (_pngStream == null) _pngStream = new MemoryStream(1 << 22);
+        else _pngStream.SetLength(0);
+        _pngBitmap.Save(_pngStream, ImageFormat.Png);
+        encodeWatch.Stop();
+        _encodeMs = Ewma(_encodeMs, encodeWatch.Elapsed.TotalMilliseconds);
+        return _pngStream.ToArray();
     }
 
-    /** 取当前画面的一份原始像素副本：拷贝在锁内、编码在锁外，避免拖慢抓帧循环 */
-    private static byte[] CopyRawFrame(out int width, out int height)
+    /**
+     * 抓一帧并编码成 PNG。
+     * 侧车没有连续抓帧的消费者，编码时直接读 _rawFront，不再拷一份；PngGate 让两个入口串行。
+     */
+    private static byte[] EncodeSnapshotPng(out int width, out int height)
     {
-        lock (FrameGate)
+        lock (PngGate)
         {
-            width = _rawWidth;
-            height = _rawHeight;
-            if (_rawFront == null || width <= 0 || height <= 0) return null;
-            int size = width * 3 * height;
-            if (_rawFront.Length < size) return null;
-            byte[] copy = new byte[size];
-            Buffer.BlockCopy(_rawFront, 0, copy, 0, size);
-            return copy;
+            lock (FrameGate)
+            {
+                width = _rawWidth;
+                height = _rawHeight;
+                if (_rawFront == null || width <= 0 || height <= 0) return null;
+                if (_rawFront.Length < width * 3 * height) return null;
+                return EncodePng(_rawFront, width, height);
+            }
         }
     }
 
@@ -1692,10 +1749,8 @@ internal static class PcworkSidecar
             if (string.IsNullOrEmpty(path)) { Reply(id, false, null, "missing path"); return; }
             int rawWidth, rawHeight;
             if (!CaptureOnce()) { Reply(id, false, null, "capture failed"); return; }
-            byte[] raw = CopyRawFrame(out rawWidth, out rawHeight);
-            if (raw == null) { Reply(id, false, null, "no frame yet"); return; }
-            byte[] png = EncodePng(raw, rawWidth, rawHeight);
-            if (png == null) { Reply(id, false, null, "encode failed"); return; }
+            byte[] png = EncodeSnapshotPng(out rawWidth, out rawHeight);
+            if (png == null) { Reply(id, false, null, "no frame yet"); return; }
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -1786,8 +1841,9 @@ internal static class PcworkSidecar
 
     private static string StatusJson()
     {
-        // 首次查询顺手抓一帧：没有连续抓帧后，宽高和 frames 只能由这里或快照请求产生
-        if (_rawFront == null && !_closing) CaptureOnce();
+        // 首帧还没抓过就顺手抓一次：宽高和 frames 只能由这里或快照请求产生。
+        // 抓过之后不再补抓，否则空闲释放掉的缓冲会被每一次状态查询重新分配回来。
+        if (_frameCount == 0 && !_closing) CaptureOnce();
         lock (FrameGate)
         {
             return "{\"session\":" + _sessionId +
@@ -1886,8 +1942,7 @@ internal static class PcworkSidecar
                     // 后台不再连续抓帧，快照现抓一帧：旧像素会让调用方看到过期画面
                     if (!CaptureOnce()) { WriteHttp(ns, "503 Service Unavailable", "text/plain", new byte[0]); return; }
                     int rawWidth, rawHeight;
-                    byte[] raw = CopyRawFrame(out rawWidth, out rawHeight);
-                    byte[] png = EncodePng(raw, rawWidth, rawHeight);
+                    byte[] png = EncodeSnapshotPng(out rawWidth, out rawHeight);
                     if (png == null) { WriteHttp(ns, "503 Service Unavailable", "text/plain", new byte[0]); return; }
                     WriteHttp(ns, "200 OK", "image/png", png);
                     return;
