@@ -268,6 +268,17 @@ test('serviceDelivery 只接受 auto 与 launch', () => {
   assert.throws(() => new Config({ serviceDelivery: 'token' }), /serviceDelivery/)
 })
 
+test('sidecarCloseTimeoutMs 默认 30 秒并摊平到运行期选项', () => {
+  assert.equal(new Config({}).sidecarCloseTimeoutMs, 30000)
+  const options = resolveOptions(makeConfig({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'schema-test',
+  }))
+  assert.equal(options.sidecarCloseTimeoutMs, 30000)
+})
+
 test('browserDriver 默认 auto，只接三种驱动与 none', () => {
   assert.equal(new Config({}).browserDriver, 'auto')
   for (const value of ['playwright-cli', 'agent-browser', 'none']) {
