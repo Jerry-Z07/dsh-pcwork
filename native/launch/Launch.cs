@@ -68,8 +68,8 @@ internal static class Launch
     private static int Main(string[] args)
     {
         if (Array.IndexOf(args, "--service") >= 0) return RunService();
-        if (Array.IndexOf(args, "--install") >= 0) return Install(false);
-        if (Array.IndexOf(args, "--repair") >= 0) return Install(true);
+        if (Array.IndexOf(args, "--install") >= 0) return Install();
+        if (Array.IndexOf(args, "--repair") >= 0) return Install();
         if (Array.IndexOf(args, "--uninstall") >= 0) return Uninstall();
         if (Array.IndexOf(args, "--status") >= 0) return Status();
         if (Array.IndexOf(args, "--activate") >= 0) return ActivateMode(args);
@@ -119,31 +119,54 @@ internal static class Launch
     }
 
     // ---------- 安装 ----------
-    private static int Install(bool repair)
+    private static int Install()
     {
         Journal log = new Journal();
+        InstallBackup backup = new InstallBackup();
+        backup.BinExisted = Directory.Exists(BinDir);
+        backup.ConfigExisted = File.Exists(ConfigPath);
+        List<string> touched = new List<string>();
+        bool binDirCreated = false;
+        bool configTouched = false;
+        bool serviceStateKnown = false;
+        bool serviceExistedBefore = false;
+        bool serviceWasRunningBefore = false;
+        bool serviceCreatedThisInstall = false;
         try
         {
-            Directory.CreateDirectory(BinDir);
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath));
 
             log.Step("check_elevated", () => RequireElevated());
 
+            serviceExistedBefore = ServiceExists();
+            serviceStateKnown = true;
+            serviceWasRunningBefore = serviceExistedBefore && ServiceIsRunning();
+
+            log.Step("stop_service", () =>
+            {
+                if (!serviceExistedBefore) return;
+                RunSc("stop " + ServiceName);
+                if (!WaitServiceState("STOPPED", 5000))
+                    throw new Exception("service did not reach STOPPED in 5000ms");
+            });
+
+            // 备份失败必须中止：没有原始 bin，后续覆盖无法回滚。
+            log.Step("backup_bin", () => { backup = CreateBackup(backup); });
+            log.BackupPath = backup.Ready ? backup.Dir : null;
+
             string self = Process.GetCurrentProcess().MainModule.FileName;
-            if (!string.Equals(Path.GetFullPath(self), Path.GetFullPath(ExePath), StringComparison.OrdinalIgnoreCase))
+
+            log.Step("copy_binary", () =>
             {
-                log.Step("copy_binary", () =>
+                if (SamePath(self, ExePath)) return;
+                if (!Directory.Exists(BinDir))
                 {
-                    // 服务在跑时文件锁定：先停再覆盖
-                    RunSc("stop " + ServiceName);
-                    WaitServiceState("STOPPED", 5000);
-                    File.Copy(self, ExePath, true);
-                });
-            }
-            else
-            {
-                log.Step("copy_binary", () => { });
-            }
+                    Directory.CreateDirectory(BinDir);
+                    binDirCreated = true;
+                }
+                MarkTouched(touched, ExePath);
+                File.Copy(self, ExePath, true);
+            });
 
             // 安全桌面 helper 由 SYSTEM 在 Winlogon 桌面启动，不能执行用户目录里的副本。
             // 安装时把包内 helper 一并放到 ProgramData，服务只认这个受信任路径。
@@ -152,13 +175,26 @@ internal static class Launch
                 string sourceHelper = Path.Combine(Path.GetDirectoryName(self) ?? "", "pcwork-helper.exe");
                 if (!File.Exists(sourceHelper))
                     throw new Exception("pcwork-helper.exe missing next to installer");
-                File.Copy(sourceHelper, Path.Combine(BinDir, "pcwork-helper.exe"), true);
+                string targetHelper = Path.Combine(BinDir, "pcwork-helper.exe");
+                if (SamePath(sourceHelper, targetHelper)) return;
+                if (!Directory.Exists(BinDir))
+                {
+                    Directory.CreateDirectory(BinDir);
+                    binDirCreated = true;
+                }
+                MarkTouched(touched, targetHelper);
+                File.Copy(sourceHelper, targetHelper, true);
             });
 
-            log.Step("write_config", () => File.WriteAllText(ConfigPath,
-                "{\"version\":\"" + Version + "\",\"userSid\":\"" + CurrentUserSid() +
-                "\",\"pipe\":\"" + PipeName + "\",\"installedAt\":\"" +
-                DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss") + "\"}", new UTF8Encoding(false)));
+            log.Step("write_config", () =>
+            {
+                Directory.CreateDirectory(DataDir);
+                configTouched = true;
+                File.WriteAllText(ConfigPath,
+                    "{\"version\":\"" + Version + "\",\"userSid\":\"" + CurrentUserSid() +
+                    "\",\"pipe\":\"" + PipeName + "\",\"installedAt\":\"" +
+                    DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss") + "\"}", new UTF8Encoding(false));
+            });
 
             log.Step("create_service", () =>
             {
@@ -174,6 +210,7 @@ internal static class Launch
                         " type= own start= auto", out createOut);
                     if (createCode != 0)
                         throw new Exception("sc create failed: exit " + createCode + " " + createOut.Trim());
+                    serviceCreatedThisInstall = true;
                 }
             });
 
@@ -209,23 +246,223 @@ internal static class Launch
             // 崩溃转储同理：只影响事后取证，缺了不影响服务本身。
             log.SoftStep("configure_local_dumps", ConfigureLocalDumps);
 
+            log.ServiceCreated = serviceCreatedThisInstall;
             log.Finish(true);
+            if (backup.Ready && !string.IsNullOrEmpty(backup.Dir))
+                TryQuiet(() => Directory.Delete(backup.Dir, true));
             Console.WriteLine("install ok (version " + Version + ", user " + CurrentUserSid() + ")");
             return 0;
         }
         catch (Exception ex)
         {
-            log.Finish(false);
-            Console.WriteLine("install FAILED at step '" + log.FailedStep + "': " + ex.Message);
-            if (!repair)
+            RollbackResult rollback;
+            try
             {
-                Console.WriteLine("rolling back…");
-                TryQuiet(() => RunSc("stop " + ServiceName));
-                TryQuiet(() => RunSc("delete " + ServiceName));
-                TryQuiet(() => { if (Directory.Exists(BinDir)) Directory.Delete(BinDir, true); });
+                rollback = Rollback(backup, touched, configTouched, binDirCreated,
+                    serviceStateKnown, serviceExistedBefore, serviceWasRunningBefore);
             }
+            catch (Exception rollbackError)
+            {
+                rollback = new RollbackResult();
+                rollback.Ok = false;
+                rollback.Message = "partial " + rollbackError.Message;
+            }
+            log.BackupPath = backup.Ready ? backup.Dir : null;
+            log.Rollback = rollback.Message;
+            log.Restored = rollback.Ok;
+            log.ServiceCreated = serviceCreatedThisInstall || rollback.ServiceCreated;
+            log.Finish(false);
+            Console.WriteLine("install FAILED at step '" + (log.FailedStep ?? "unknown") + "': " + ex.Message);
+            Console.WriteLine("rollback: " + rollback.Message);
             return 1;
         }
+    }
+
+    private sealed class InstallBackup
+    {
+        public bool BinExisted;
+        public bool ConfigExisted;
+        public string Dir;
+        public bool Ready;
+    }
+
+    private sealed class RollbackResult
+    {
+        public bool Ok = true;
+        public bool ServiceCreated;
+        public string Message;
+    }
+
+    private static InstallBackup CreateBackup(InstallBackup backup)
+    {
+        if (!backup.BinExisted && !backup.ConfigExisted) return backup;
+
+        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff");
+        string dir = Path.Combine(DataDir, "bin.backup-" + stamp);
+        int suffix = 1;
+        while (Directory.Exists(dir))
+        {
+            dir = Path.Combine(DataDir, "bin.backup-" + stamp + "-" + suffix);
+            suffix++;
+        }
+        try
+        {
+            Directory.CreateDirectory(dir);
+            if (backup.BinExisted) CopyDirectory(BinDir, Path.Combine(dir, "bin"));
+            if (backup.ConfigExisted) File.Copy(ConfigPath, Path.Combine(dir, "launch.json"), true);
+        }
+        catch (Exception ex)
+        {
+            TryQuiet(() => { if (Directory.Exists(dir)) Directory.Delete(dir, true); });
+            throw new Exception("备份现有安装失败：" + ex.Message, ex);
+        }
+        backup.Dir = dir;
+        backup.Ready = true;
+        Log("install: backup " + dir);
+        return backup;
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (string file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+        foreach (string child in Directory.GetDirectories(source))
+            CopyDirectory(child, Path.Combine(destination, Path.GetFileName(child)));
+    }
+
+    private static void MarkTouched(List<string> touched, string path)
+    {
+        if (!touched.Contains(path)) touched.Add(path);
+    }
+
+    private static bool SamePath(string left, string right)
+    {
+        if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) return false;
+        return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string RelativeTo(string root, string path)
+    {
+        string fullRoot = Path.GetFullPath(root);
+        string fullPath = Path.GetFullPath(path);
+        if (fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return fullPath.Substring(fullRoot.Length + 1);
+        return Path.GetFileName(fullPath);
+    }
+
+    private static bool ServiceExists()
+    {
+        string query;
+        return Sc("query " + ServiceName, out query) != 1060;
+    }
+
+    private static bool ServiceIsRunning()
+    {
+        string query;
+        if (Sc("query " + ServiceName, out query) == 1060) return false;
+        return query.IndexOf("RUNNING", StringComparison.Ordinal) >= 0;
+    }
+
+    private static RollbackResult Rollback(InstallBackup backup, List<string> touched, bool configTouched,
+        bool binDirCreated, bool serviceStateKnown, bool serviceExistedBefore, bool serviceWasRunningBefore)
+    {
+        RollbackResult result = new RollbackResult();
+        bool serviceExistsNow = ServiceExists();
+
+        // 运行中的 exe 无法覆盖，先停服务再还原文件。
+        // 服务状态未知说明安装还没走到服务操作，回滚不能碰安装前就存在的服务。
+        if (serviceExistsNow && serviceStateKnown)
+        {
+            TryQuiet(() => RunSc("stop " + ServiceName, true));
+            if (!WaitServiceState("STOPPED", 5000))
+            {
+                result.Ok = false;
+                Log("rollback: service did not reach STOPPED in 5s");
+                result.Message = "partial";
+                if (backup.Dir != null) result.Message += " backup=" + backup.Dir;
+                return result;
+            }
+        }
+
+        if (backup.Ready && backup.BinExisted)
+        {
+            string savedRoot = Path.Combine(backup.Dir, "bin");
+            foreach (string target in touched)
+            {
+                string saved = Path.Combine(savedRoot, RelativeTo(BinDir, target));
+                try
+                {
+                    if (File.Exists(saved)) File.Copy(saved, target, true);
+                    else if (File.Exists(target)) File.Delete(target);
+                }
+                catch (Exception ex)
+                {
+                    result.Ok = false;
+                    Log("rollback: restore " + target + " failed: " + ex.Message);
+                }
+            }
+        }
+        else if (!backup.BinExisted && binDirCreated && Directory.Exists(BinDir))
+        {
+            try { Directory.Delete(BinDir, true); }
+            catch (Exception ex)
+            {
+                result.Ok = false;
+                Log("rollback: remove " + BinDir + " failed: " + ex.Message);
+            }
+        }
+
+        if (configTouched)
+        {
+            try
+            {
+                if (backup.Ready && backup.ConfigExisted)
+                    File.Copy(Path.Combine(backup.Dir, "launch.json"), ConfigPath, true);
+                else if (File.Exists(ConfigPath))
+                    File.Delete(ConfigPath);
+            }
+            catch (Exception ex)
+            {
+                result.Ok = false;
+                Log("rollback: restore " + ConfigPath + " failed: " + ex.Message);
+            }
+        }
+
+        result.ServiceCreated = serviceStateKnown && !serviceExistedBefore && serviceExistsNow;
+        if (result.ServiceCreated)
+        {
+            TryQuiet(() => RunSc("delete " + ServiceName, true));
+            if (ServiceExists())
+            {
+                result.Ok = false;
+                Log("rollback: delete service failed");
+            }
+        }
+        else if (serviceStateKnown && serviceExistedBefore && serviceWasRunningBefore && ServiceExists())
+        {
+            try
+            {
+                RunSc("start " + ServiceName);
+                if (!WaitServiceState("RUNNING", 8000))
+                {
+                    result.Ok = false;
+                    Log("rollback: service did not reach RUNNING in 8s");
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Ok = false;
+                Log("rollback: start service failed: " + ex.Message);
+            }
+        }
+
+        if (!result.Ok) result.Message = "partial";
+        else if (backup.Ready && backup.BinExisted) result.Message = "restored";
+        else if (!backup.BinExisted && binDirCreated) result.Message = "cleaned";
+        else result.Message = "no-changes";
+        if (backup.Dir != null) result.Message += " backup=" + backup.Dir;
+        return result;
     }
 
     private static void RequireElevated()
@@ -2240,6 +2477,11 @@ internal static class Launch
     {
         private readonly List<string> _lines = new List<string>();
         public string FailedStep { get; private set; }
+        public string FailedError { get; private set; }
+        public string BackupPath { get; set; }
+        public string Rollback { get; set; }
+        public bool? Restored { get; set; }
+        public bool ServiceCreated { get; set; }
 
         public void Step(string name, Action action)
         {
@@ -2253,6 +2495,7 @@ internal static class Launch
             catch (Exception ex)
             {
                 FailedStep = name;
+                FailedError = ex.Message;
                 _lines.Add(name + ": FAILED " + ex.Message);
                 Log("install: " + name + " FAILED " + ex.Message);
                 throw;
@@ -2283,7 +2526,19 @@ internal static class Launch
             sb.Append(",\"version\":\"").Append(Version).Append("\"");
             sb.Append(",\"exe\":\"").Append(JsonStr(ExePath).Trim('"')).Append("\"");
             sb.Append(",\"userSid\":\"").Append(CurrentUserSid()).Append("\"");
-            if (!ok) sb.Append(",\"step\":\"").Append(FailedStep ?? "unknown").Append("\"");
+            if (!ok)
+            {
+                sb.Append(",\"step\":\"").Append(FailedStep ?? "unknown").Append("\"");
+                if (!string.IsNullOrEmpty(FailedError))
+                    sb.Append(",\"error\":").Append(JsonStr(FailedError));
+            }
+            sb.Append(",\"serviceCreated\":").Append(ServiceCreated ? "true" : "false");
+            if (!string.IsNullOrEmpty(BackupPath))
+                sb.Append(",\"backup\":").Append(JsonStr(BackupPath));
+            if (!string.IsNullOrEmpty(Rollback))
+                sb.Append(",\"rollback\":").Append(JsonStr(Rollback));
+            if (Restored.HasValue)
+                sb.Append(",\"restored\":").Append(Restored.Value ? "true" : "false");
             sb.Append(",\"steps\":[");
             for (int i = 0; i < _lines.Count; i++)
             {
