@@ -104,7 +104,6 @@ internal static class PcworkSidecar
     private static bool _logoffRequested;
     // 连线前已经存在的子会话号：名额被别的程序占着时，收尾不能去注销它
     private static uint _preexistingSessionId;
-    private static bool _connectIssued;
     private static int _actualPort;
     private static volatile bool _closing;
 
@@ -1019,7 +1018,6 @@ internal static class PcworkSidecar
         }
 
         RawCom.NoArgFn connect = (RawCom.NoArgFn)Marshal.GetDelegateForFunctionPointer(RawCom.Slot(_pAx, 33), typeof(RawCom.NoArgFn));
-        _connectIssued = true;
         // 诊断：在本进程里直接建子会话传输，判断 termsrv 是否拒绝我们的调用。
         // 只有 PCW_PROBE_CT=1 时才跑，用来区分「控件没调」与「调了被拒」。
         if (Environment.GetEnvironmentVariable("PCW_PROBE_CT") == "1")
@@ -1303,14 +1301,9 @@ internal static class PcworkSidecar
     {
         if (_logoffRequested || _keepSession) return;
 
+        // 现查到的会话可能属于别的程序；只注销本侧车确认并上报过的会话号
+        if (_sessionId == 0) { Diag("no confirmed child session to log off"); return; }
         uint target = _sessionId;
-        if (target == 0 && _connectIssued && _preexistingSessionId == 0)
-        {
-            // 连过线、连接前名额是空的：此刻出现的子会话只可能是我们自己还没报告的那一个
-            uint current = 0;
-            if (WTSGetChildSessionId(out current)) target = current;
-        }
-        if (target == 0) { Diag("no child session to log off"); return; }
 
         _logoffTarget = target;
         _logoffRequested = WTSLogoffSession(IntPtr.Zero, target, false);

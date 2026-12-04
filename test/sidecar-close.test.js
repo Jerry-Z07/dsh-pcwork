@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -136,6 +136,34 @@ async function until(predicate, timeoutMs = 3000) {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
 }
+
+/** 取 C# 方法体，按大括号配对，避免内层代码块提前截断。 */
+function methodBody(source, signature) {
+  const start = source.indexOf(signature)
+  assert.notEqual(start, -1, `Sidecar.cs 找不到 ${signature}`)
+  const open = source.indexOf('{', start)
+  assert.notEqual(open, -1, `${signature} 没有方法体`)
+  let depth = 0
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === '{') depth += 1
+    else if (source[index] === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(open, index + 1)
+    }
+  }
+  assert.fail(`${signature} 的大括号不配对`)
+}
+
+test('RequestLogoff 只注销已确认的会话号，不按现查值推断', async () => {
+  const source = await readFile(new URL('../native/sidecar/Sidecar.cs', import.meta.url), 'utf8')
+  const body = methodBody(source, 'private static void RequestLogoff()')
+
+  assert.ok(body.includes('WTSLogoffSession'), '确认归属后仍要发起注销')
+  assert.ok(!body.includes('WTSGetChildSessionId'), '不得现查子会话号推断归属')
+  assert.ok(!body.includes('_preexistingSessionId'), '连接前已有的会话不属于本侧车，不能作为注销目标')
+  assert.match(body, /_sessionId == 0[\s\S]*?Diag\(/, '无法确认归属时要留下诊断日志')
+  assert.ok(!source.includes('_connectIssued'), '推断用的 _connectIssued 应已删除')
+})
 
 test('service 模式 close 等到侧车进程退出', async (t) => {
   const options = await makeOptions({ sidecarCloseTimeoutMs: 3000 })
