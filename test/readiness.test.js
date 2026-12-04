@@ -69,6 +69,16 @@ test('四项全绿时回 ready，并保留分项检查结果', () => {
   assert.deepEqual(setup.checks, checks)
 })
 
+test('passwordMode=none 时跳过启动器判定', () => {
+  const setup = describeReadiness({
+    binaries: { ok: true, missing: [] },
+    credential: { ok: true, mode: 'none' },
+    launcher: { ok: false, installed: false, usable: false, outdated: true },
+    childSession: { state: SETUP_STATE.ready, available: true, actionable: false, requiresReboot: false, childSessionId: 0, next: ['open'], message: '可以开' },
+  })
+  assert.equal(setup.state, SETUP_STATE.ready)
+})
+
 test('checkBinaries 只认 nativeDir 下真实存在的文件', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pcwork-readiness-'))
   try {
@@ -186,7 +196,7 @@ test('checkLauncher 用哈希识别包内与已安装启动器是否一致', asy
   }
 })
 
-test('启动器与插件包版本不同时给更新入口', () => {
+test('启动器可用但版本不一致时给更新入口', () => {
   const setup = describeReadiness({
     binaries: { ok: true, missing: [] },
     credential: { ok: true, mode: 'dpapi' },
@@ -195,6 +205,28 @@ test('启动器与插件包版本不同时给更新入口', () => {
   assert.equal(setup.state, SETUP_STATE.launcher_outdated)
   assert.deepEqual(setup.next, ['install'])
   assert.match(setup.message, /更新启动器/)
+})
+
+test('启动器不可用且版本不一致时先报缺失，不掩盖未安装', () => {
+  const setup = describeReadiness({
+    binaries: { ok: true, missing: [] },
+    credential: { ok: true, mode: 'dpapi' },
+    launcher: { ok: false, installed: false, usable: false, outdated: true },
+  })
+  assert.equal(setup.state, SETUP_STATE.launcher_missing)
+  assert.deepEqual(setup.next, ['install'])
+  assert.match(setup.message, /未安装/)
+})
+
+test('旧服务缺 spawn 且版本不一致时仍报缺失，按能力缺失给提示', () => {
+  const setup = describeReadiness({
+    binaries: { ok: true, missing: [] },
+    credential: { ok: true, mode: 'dpapi' },
+    launcher: { ok: false, installed: true, usable: false, capsMissing: true, outdated: true },
+  })
+  assert.equal(setup.state, SETUP_STATE.launcher_missing)
+  assert.deepEqual(setup.next, ['install'])
+  assert.match(setup.message, /版本过旧/)
 })
 
 test('启动器缺 spawn 时给升级提示，而不是笼统的服务不可用', () => {
