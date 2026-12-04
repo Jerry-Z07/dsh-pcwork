@@ -44,7 +44,7 @@
 | `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。跟随模式下宽度上限 1920，超过则等比缩小，因为抓帧与 PNG 编码耗时随像素数线性增长；需要更大的桌面请显式填写宽高。设置页可选择预设或直接填写宽高，两项都大于 0 才生效；会话开着时改成具体尺寸会当场重设桌面 |
 | `windowParkX` / `windowParkY` | `-2400` / `-2400` | 停靠坐标回退值；`windowAutoPark` 打开时不使用 |
 | `windowAutoPark` | `true` | 按当前虚拟桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧 |
-| `keepSessionWhenClosed` | `false` | `close` 后是否保留子会话（调试用；保留会一直占着唯一的名额） |
+| `keepSessionWhenClosed` | `false` | `close` 后保留子会话，仅用于排障；侧车退出后不重连，被保留的会话停在断开状态并一直占用唯一名额，见[生命周期](#生命周期) |
 | `takeOverForeignChildSession` | `false` | 名额被别的程序（远程控制软件等）占着时是否强制注销它 |
 | `sessionLogoffWaitMs` | `15000` | 注销子会话后等名额真正空出来的最长时间 |
 | `serviceDelivery` | `auto` | 建会话投递通道：有凭据时只走服务 `launch`；`auto` 是兼容旧配置的别名，行为与 `launch` 相同 |
@@ -161,6 +161,8 @@
 6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 300 秒）内没有宿主活动就自动执行第 5 步。
 
 全局只允许一个 active 子会话。只 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 owner 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
+
+`keepSessionWhenClosed=true` 只用于排障。`close` 仍然关闭侧车，但不调用 `WTSLogoffSession`，被保留的子会话停在断开状态并继续占用唯一名额。插件不会在下次 `open` 时重连它，名额预检会报 `child_session_occupied`；恢复需要人工注销该会话，把选项改回 `false` 只影响之后的 `close`。
 
 ## 埋点
 

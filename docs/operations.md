@@ -27,10 +27,12 @@ pcwork-launch.exe --status
 
 Windows 同时只允许一个子会话。远程控制软件、另一个用户或残留会话占着名额时，打开会失败：
 
-- `child_session_occupied`：名额正被别的程序或用户占用。先断开或关闭占用方。
+- `child_session_occupied`：名额正被别的程序或用户占用，也可能是自己用 `keepSessionWhenClosed=true` 留下的断开会话。先断开或关闭占用方；自己留下时用 `pcwork-session-ctl.exe logoff --expect <会话号> --wait-ms 15000` 注销。
 - `child_session_ghost`：会话表里查不到占用方，但名额还没释放。重启电脑后再试。
 
 `takeOverForeignChildSession=true` 时才会强制注销占用方，默认不开。
+
+`keepSessionWhenClosed` 是排障开关。打开后 `close` 保留的子会话不会在下次 `open` 时被重连或自动注销，会一直占着名额；插件只报 `child_session_occupied`，不会误连或误杀。把选项改回 `false` 只避免之后继续保留，当前会话仍需注销或重启电脑。
 
 ### 日志
 

@@ -50,6 +50,8 @@ lib/
 | `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
 | `npm run test:app` | 桌面端集成：把仓库 link 进独立 desktop profile，启动安装好的 DeepSeek Harness，打开 PCWork 面板与独立桌面 | `PCWORK_APP_E2E=1`，桌面端未运行，`native/out` 有 sidecar；用 `PCWORK_APP_EXE` 指定安装路径 |
 
+`test/session-keep-session.test.js` 用假侧车与预置租约覆盖 `keepSessionWhenClosed` 的 `close` 收尾和新实例的 `child_session_occupied`，不启动真实会话控制工具与侧车。真实断开子会话的状态，以及 `resetSession:false` 与 `_preexistingSessionId` 的重连路径，不在单元测试覆盖范围内，也没有 `test:live` 用例。
+
 发版前跑 `npm run release:check`：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。加 `--release` 再查工作树是否干净、版本是否已发布、`docs/release-notes/v<version>.md` 是否齐全、版本 tag 是否被占用、当前提交是否已镜像到 `public`。版本是否已发布这项只在 `--release` 与 `--tagged` 下检查，裸跑 `npm run release:check` 不校验版本号是否已在线上或不高于线上。真机测试默认不跑，需要时用 `--e2e=live,remote,desktop,app` 指定，指定后由 `release:check` 设好对应用例的 opt-in 变量；`live` 与 `desktop` 会占用子会话名额，`app` 需要先退出桌面端。
 
 ## 持续集成
