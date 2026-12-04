@@ -1,6 +1,6 @@
 # 预览流与 WebRTC
 
-适用范围：`lib/stream.js`、`lib/stream-probe.js`、`lib/webrtc.js`、`lib/remote-viewer.js` 的接手页、`native/encode/stream_server.cpp`。结论日期 2026-12-01。
+适用范围：`lib/stream.js`、`lib/stream-probe.js`、`lib/webrtc.js`、`lib/remote-viewer.js` 的接手页、`native/encode/stream_server.cpp`。结论日期 2026-12-04。
 
 ## 硬规则
 
@@ -23,3 +23,5 @@
 9. **客户端一律用宿主注入的绝对 ws 地址。** 宿主的 `isSameAuthorityOrigin` 只认 http/https，`dsh-app://app` 这类自定义 Origin 过不了闸门；桌面外壳只对主窗口里目标是宿主 origin 的 `ws://127.0.0.1/*` 改写 `Origin` 并补 cookie。所以地址由 `__DSH_TRANSPORT__.streamBaseUrl` 拼成绝对地址，不用 `location.origin`。
 
 10. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。
+
+11. **没有观看端 30 秒就收掉编码进程，等有人连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；只看前者会在 WebRTC 播放时把流收掉。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。

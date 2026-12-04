@@ -41,7 +41,7 @@
 | `enableChildSessions` | `true` | 建会话前调用一次 `WTSEnableChildSessions` |
 | `server` / `userName` / `domain` | `localhost` / 当前账户名 / 空 | 子会话的 RDP 登录名；密码由凭据提供，两者必须属于同一账户 |
 | `childClsid` | `{1DF7C823-…}` | mstscax 控件类；本机不可用时换 v10 |
-| `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。设置页可选择预设或直接填写宽高，两项都大于 0 才生效；会话开着时改成具体尺寸会当场重设桌面 |
+| `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。跟随模式下宽度上限 1920，超过则等比缩小，因为抓帧与 PNG 编码耗时随像素数线性增长；需要更大的桌面请显式填写宽高。设置页可选择预设或直接填写宽高，两项都大于 0 才生效；会话开着时改成具体尺寸会当场重设桌面 |
 | `windowParkX` / `windowParkY` | `-2400` / `-2400` | 停靠坐标回退值；`windowAutoPark` 打开时不使用 |
 | `windowAutoPark` | `true` | 按当前虚拟桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧 |
 | `keepSessionWhenClosed` | `false` | `close` 后是否保留子会话（调试用；保留会一直占着唯一的名额） |
@@ -50,7 +50,7 @@
 | `serviceDelivery` | `auto` | 建会话投递通道：有凭据时只走服务 `launch`；`auto` 是兼容旧配置的别名，行为与 `launch` 相同 |
 | `sessionAttempts` | `2` | 同一路线最多试几次；只对 `session_unavailable` 重试，不重试 `child_session_occupied` |
 | `sessionRetryDelayMs` | `15000` | 第 n 次重试前等 `n × 该值` 毫秒 |
-| `idleCloseSeconds` | `900` | 宿主静默多久自动注销子会话；`0` 关掉这条兜底 |
+| `idleCloseSeconds` | `300` | 宿主静默多久自动注销子会话；`0` 关掉这条兜底 |
 | `sessionCtlName` | `pcwork-session-ctl.exe` | 名额查询 / 注销工具，独立于会话服务进程 |
 | `childSessionFile` | `child-session.json` | 旧版会话记录；租约接管后只在 `open` 时读一次做迁移，随即删除 |
 | `slotLeaseStaleMs` | `30000` | 租约心跳过期多久算「持有者失联」 |
@@ -158,7 +158,7 @@
 3. 子会话登录后，桌面服务通过 Run 项或 `ONLOGON` 任务连上命名管道。
 4. 工具调用走管道，预览走 `/pcwork/preview/stream.ws`。
 5. `pcwork_session close`：断管道，删登录项，停流进程，关会话服务，注销子会话，还租约。
-6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 900 秒）内没有宿主活动就自动执行第 5 步。
+6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 300 秒）内没有宿主活动就自动执行第 5 步。
 
 全局只允许一个 active 子会话。只 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 owner 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
 
