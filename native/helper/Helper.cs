@@ -831,6 +831,7 @@ internal static class HelperStub
         string statusPath = Path.Combine(sessionDir, "status.json");
         string framePath = Path.Combine(sessionDir, "frame.jpg");
         long seq = 0;
+        int captureFailures = 0;
         Log("secure desktop start dir=" + sessionDir + " pid=" + GetCurrentProcessId());
         while (!File.Exists(Path.Combine(sessionDir, "stop")))
         {
@@ -858,12 +859,16 @@ internal static class HelperStub
             {
                 Log("secure desktop capture failed: " + ex.Message);
             }
+            if (captured) captureFailures = 0;
+            else captureFailures++;
             try
             {
-                // 抓帧失败也照写状态、照处理输入：同意窗口还在时覆盖层不能整块消失，
-                // 用户点下去的那一下也不能因为这一轮没抓到帧就丢掉
+                // 抓帧失败也要刷新状态并继续处理输入，failed 让宿主显示重试而不是隐藏覆盖层；
+                // 连续失败次数用于区分偶发抓帧失败与桌面已不可用
                 string status = "{\"active\":true,\"session\":" + sessionId + ",\"width\":" + GetSystemMetrics(0) + ",\"height\":" + GetSystemMetrics(1)
-                    + ",\"seq\":" + seq + ",\"frame\":\"frame.jpg\",\"updated\":" + NowMs() + "}";
+                    + ",\"seq\":" + seq + ",\"frame\":\"frame.jpg\",\"updated\":" + NowMs()
+                    + (captured ? "" : ",\"failed\":true,\"error\":\"capture_failed\",\"failures\":" + captureFailures)
+                    + "}";
                 WriteResult(statusPath, status);
                 ProcessSecureInputs(sessionDir, token);
             }

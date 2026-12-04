@@ -99,7 +99,7 @@ test('启动器不可用时降级为 available=false，不抛错', async (t) => 
   assert.equal(await bridge.frame(), null)
 })
 
-test('帧按 mtime 缓存，快照写入 snapshotDir', async (t) => {
+test('帧按 seq 缓存，快照写入 snapshotDir', async (t) => {
   const { bridge, stateDir, snapshotDir } = await makeBridge(t, async (payload) => {
     if (payload.op === 'secure-arm' || payload.op === 'secure-status') return armed()
     return { ok: true }
@@ -110,13 +110,32 @@ test('帧按 mtime 缓存，快照写入 snapshotDir', async (t) => {
 
   const first = await bridge.frame()
   assert.deepEqual([...first], [0xff, 0xd8, 0x01])
+  // seq 没变说明解析器还没换帧，即使 mtime 变了也不能返回新内容
   await writeFile(join(dir, 'frame.jpg'), Buffer.from([0xff, 0xd8, 0x02]))
+  assert.deepEqual([...(await bridge.frame())], [0xff, 0xd8, 0x01])
+  await writeSessionStatus(stateDir, 1, { width: 800, height: 600, seq: 2 })
   const shot = await bridge.shot()
   assert.match(shot.path, /secure_\d+\.jpg$/)
   assert.equal(shot.width, 800)
   assert.equal(shot.session, 1)
   assert.deepEqual([...(await readFile(shot.path))], [0xff, 0xd8, 0x02])
   assert.ok(snapshotDir.length > 0)
+})
+
+test('抓帧失败时仍算活动状态，failed 透出给预览面', async (t) => {
+  const { bridge, stateDir } = await makeBridge(t, async () => armed())
+  bridge.noteSession(1)
+  await writeSessionStatus(stateDir, 1, { failed: true, error: 'capture_failed', failures: 5, updated: Date.now() })
+  const state = await bridge.state()
+  assert.equal(state.active, true)
+  assert.equal(state.failed, true)
+  assert.equal(state.error, 'capture_failed')
+
+  // 抓帧调用卡住时心跳会过期，failed 仍要显示失败而不是把覆盖层隐藏
+  await writeSessionStatus(stateDir, 1, { failed: true, error: 'capture_failed', failures: 6, updated: Date.now() - 5000 })
+  const stale = await bridge.state()
+  assert.equal(stale.active, true)
+  assert.equal(stale.failed, true)
 })
 
 test('输入在结果文件出现后才返回，超时报 secure_input_timeout', async (t) => {
@@ -190,6 +209,12 @@ test('安全桌面页把输入失败显示出来', () => {
   const html = securePage({ apiRoute: '/pcwork/api' })
   assert.match(html, /body\.ok === false/)
   assert.match(html, /输入没有生效/)
+})
+
+test('安全桌面页在抓帧失败时显示重试而不是等待', () => {
+  const html = securePage({ apiRoute: '/pcwork/api' })
+  assert.match(html, /画面抓取失败/)
+  assert.match(html, /state && state\.failed/)
 })
 
 test('状态查询卡住时按不在安全桌面放行', async (t) => {

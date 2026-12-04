@@ -418,6 +418,20 @@ internal static class PcworkSidecar
         try { File.AppendAllText(_logPath, line + Environment.NewLine, new UTF8Encoding(false)); } catch { }
     }
 
+    /// <summary>分段记录内存，对比私有提交、工作集与托管堆，判断增长来自本进程还是 mstscax 的位图与 D3D 表面。</summary>
+    private static void DiagMemory(string stage)
+    {
+        try
+        {
+            using (Process process = Process.GetCurrentProcess())
+            {
+                Diag("memory " + stage + " private=" + process.PrivateMemorySize64 +
+                     " workingSet=" + process.WorkingSet64 + " managed=" + GC.GetTotalMemory(false));
+            }
+        }
+        catch (Exception ex) { Diag("memory " + stage + " failed: " + Describe(ex)); }
+    }
+
     private static void Emit(string json)
     {
         lock (OutGate)
@@ -425,7 +439,7 @@ internal static class PcworkSidecar
             if (_ipcWriter != null)
             {
                 try { _ipcWriter.WriteLine(json); }
-                catch { _closing = true; }
+                catch (Exception ex) { Diag("emit failed: " + Describe(ex)); _closing = true; }
                 return;
             }
             Console.Out.WriteLine(json);
@@ -641,6 +655,7 @@ internal static class PcworkSidecar
         // 命令通道在建会话之前就开：宿主等会话的过程中需要发 diag 要原因、发 close 提前收手，
         // 这些命令以前只在会话建好之后才读得到，等于在最需要的时候没有通道。
         StartCommands();
+        DiagMemory("startup");
 
         int hr = EstablishSession();
         if (hr != 0)
@@ -649,9 +664,11 @@ internal static class PcworkSidecar
             Cleanup();
             return hr;
         }
+        DiagMemory("connected");
 
         // 先抓一帧：宽高与 frames 由抓帧写入，宿主 open 时轮询 /status 依据这两个值判断首帧
         CaptureOnce();
+        DiagMemory("first snapshot");
 
         StartHttp();
         Emit("{\"event\":\"ready\",\"pid\":" + Process.GetCurrentProcess().Id +
@@ -1264,6 +1281,7 @@ internal static class PcworkSidecar
     {
         if (_sessionShutdown) return;
         _sessionShutdown = true;
+        DiagMemory("before disconnect");
         try
         {
             if (_pAx != IntPtr.Zero)
@@ -1714,7 +1732,12 @@ internal static class PcworkSidecar
             while (!_closing)
             {
                 string line = reader.ReadLine();
-                if (line == null) break;
+                if (line == null)
+                {
+                    // EOF 与 close 命令是两条正常退出路径，日志要能分开
+                    Diag("command reader eof closing=" + _closing);
+                    break;
+                }
                 line = line.Trim();
                 if (line.Length == 0) continue;
                 HandleCommand(line);
@@ -1773,6 +1796,7 @@ internal static class PcworkSidecar
         }
         if (cmd == "close")
         {
+            Diag("command close requested keepSession=" + (_keepSession ? "true" : "false"));
             // 回包后宿主就收进程，所以先在这里发注销请求（纯 Win32，不碰 mstscax），
             // 断连与等待注销留给主线程的 Cleanup
             RequestLogoff();
