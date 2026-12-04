@@ -25,7 +25,7 @@ test('指针锁定被拒时改用绝对坐标接管，状态栏说明指针可�
   const html = remoteViewerPage({ secureKey: 'test-key' })
   assert.match(html, /if \(!captured\) fallbackUnlock\(\)/)
   assert.match(html, /if \(!captured \|\| unlocked\) return pointInDesktop\(event\)/)
-  assert.match(html, /body\.unlocked canvas \{ cursor: crosshair; \}/)
+  assert.doesNotMatch(html, /cursor:\s*crosshair/)
   assert.match(html, /已接管鼠标键盘（浏览器禁用了指针锁定，鼠标指针保持可见）/)
 })
 
