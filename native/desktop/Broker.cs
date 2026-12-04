@@ -60,6 +60,8 @@ internal static class Program
             else if (a == "--build" && i + 1 < args.Length) { options.Build = args[++i]; }
             else if (a == "--pipe-label" && i + 1 < args.Length) { options.PipeLabelMe = args[++i] == "me"; }
             else if (a == "--tag" && i + 1 < args.Length) { options.Tag = args[++i]; }
+            else if (a == "--parent-pid" && i + 1 < args.Length) { int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out options.ParentPid); }
+            else if (a == "--idle-timeout" && i + 1 < args.Length) { int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out options.IdleTimeoutSec); }
             else if (a == "--selftest") { options.SelfTest = true; }
             else if (a == "--out" && i + 1 < args.Length) { options.Out = args[++i]; }
         }
@@ -102,6 +104,61 @@ internal static class Program
         return ok ? 0 : 2;
     }
 
+    /// <summary>
+    /// 宿主进程没了就自己退。Medium broker 由插件 detached 起来，宿主被强杀时没人收它，
+    /// 它会一直停在 Accept 上等一个不会再来连的管道。High broker 不传这个参数：
+    /// 它要跨插件重启活着，下次启动按二进制指纹决定复用还是让它退位。
+    /// </summary>
+    private static void WatchParent(int parentPid, Log log)
+    {
+        Thread thread = new Thread(delegate()
+        {
+            while (true)
+            {
+                Thread.Sleep(2000);
+                bool alive;
+                try
+                {
+                    using (Process process = Process.GetProcessById(parentPid)) { alive = !process.HasExited; }
+                }
+                catch (ArgumentException) { alive = false; }
+                catch (InvalidOperationException) { alive = false; }
+                if (alive) continue;
+                log.Line("parent " + parentPid + " gone, exit");
+                log.Flush();
+                Environment.Exit(0);
+                return;
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
+    /// <summary>
+    /// 一段时间没有命令进来就自己退。插件只是偶尔用主桌面，broker 常驻会白占几十 MB；
+    /// 租约有效说明 agent 还在管这块桌面，那段时间不算空闲。
+    /// </summary>
+    private static void WatchIdle(int idleMs, Service service, Log log)
+    {
+        Thread thread = new Thread(delegate()
+        {
+            int step = Math.Max(1000, Math.Min(5000, idleMs / 4));
+            while (true)
+            {
+                Thread.Sleep(step);
+                if (service.LeaseHeld) continue;
+                long idle = Native.NowMs() - service.LastActivityMs;
+                if (idle < idleMs) continue;
+                log.Line("idle " + (idle / 1000) + "s, exit");
+                log.Flush();
+                Environment.Exit(0);
+                return;
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
     private static int Serve(Options options)
     {
         Log log = new Log(options.Out, options.Tag);
@@ -109,6 +166,8 @@ internal static class Program
         Service service = new Service(options, log);
         service.Start();
         log.Line("service started");
+        if (options.ParentPid > 0) WatchParent(options.ParentPid, log);
+        if (options.IdleTimeoutSec > 0) WatchIdle(options.IdleTimeoutSec * 1000, service, log);
 
         string pipeError;
         PipeServer pipe = PipeServer.Create(options.Pipe, options.PipeLabelMe, out pipeError);
@@ -188,6 +247,12 @@ internal sealed class Options
 
     /// <summary>日志与回包里的身份标签（medium / high），两个 broker 共用一份日志时靠它分辨。</summary>
     public string Tag = "";
+
+    /// <summary>起这个 broker 的插件进程号。它退了 broker 也退，否则被强杀的宿主会留下一个等不到客户的进程。</summary>
+    public int ParentPid;
+
+    /// <summary>多久没有命令进来就自己退出，单位秒，0 表示常驻。租约有效期间不计入空闲。</summary>
+    public int IdleTimeoutSec;
 }
 
 internal sealed class Log
@@ -270,6 +335,7 @@ internal sealed class Service
     private readonly UserWatch _user;
     private readonly PenLane _pen = new PenLane();
     private readonly D3D11Capture _capture = new D3D11Capture(IntPtr.Zero);
+    private long _lastActivityMs;
 
     public Service(Options options, Log log)
     {
@@ -277,6 +343,8 @@ internal sealed class Service
         _log = log;
         _lease = new Lease(options.LeaseActions, options.LeaseTtlMs);
         _user = new UserWatch(log);
+        // 从进程起来那一刻算空闲，否则第一轮检查会把开机时长当成空闲时长
+        _lastActivityMs = Native.NowMs();
     }
 
     public void Start()
@@ -286,6 +354,17 @@ internal sealed class Service
 
     /// <summary>收到 shutdown 后 Serve 回完包就退出进程：换了一版二进制要让旧的那份让位。</summary>
     public bool ShutdownRequested { get; private set; }
+
+    /// <summary>最后一条命令进来的时刻，空闲退出用它判断。</summary>
+    public long LastActivityMs { get { return Interlocked.Read(ref _lastActivityMs); } }
+
+    /// <summary>租约还有效：agent 正在管这块桌面，空闲退出要跳过。</summary>
+    public bool LeaseHeld { get { return _lease.Active; } }
+
+    private void Touch()
+    {
+        Interlocked.Exchange(ref _lastActivityMs, Native.NowMs());
+    }
 
     /// <summary>
     /// 拉起 High 的提权代理。用户必须点一次 UAC 的「是」，这里没有绕过路径。
@@ -358,6 +437,7 @@ internal sealed class Service
 
     public string Handle(string line)
     {
+        Touch();
         string id = Json.Str(line, "id");
         string cmd = Json.Str(line, "cmd");
         if (cmd == null) return new Out(id, false).S("reason", "blocked").S("detail", "缺少 cmd").End();
@@ -900,6 +980,9 @@ internal sealed class Lease
     public long StartedMs { get; private set; }
     public int TotalActions { get { return _totalActions; } }
     public int UsedActions { get { return _totalActions - _actionsLeft; } }
+
+    /// <summary>租约还在寿命内：过期的那份不该拦住空闲退出。</summary>
+    public bool Active { get { return _hwnd != IntPtr.Zero && Native.NowMs() < _deadlineMs; } }
     public string LastReason { get; private set; }
     public string Id { get; private set; }
 
