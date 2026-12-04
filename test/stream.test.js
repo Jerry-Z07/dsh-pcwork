@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { av1CodecString, backendOfEncoder, codecOfEncoder, codecString, findSequenceHeader, framePayload, hevcCodecString, splitNals, PreviewStream } from '../lib/stream.js'
+import { WsConnection } from '../lib/ws.js'
 import { encodersForCodec } from '../lib/options.js'
 import { filterEncodersByProbe, parseProbeOutput, probeStream } from '../lib/stream-probe.js'
 
@@ -232,9 +233,11 @@ const tick = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 async function openFakeStream(extra = {}) {
   let peer
   let peerReady
+  const commands = []
   const ready = new Promise((resolve) => { peerReady = resolve })
   const server = createServer((socket) => {
     peer = socket
+    socket.on('data', (chunk) => { commands.push(...chunk) })
     // 先送一帧关键帧，让 open() 立刻拿到首帧与 codec 串；此时还没有订阅者
     socket.write(framed(0x01, AU_KEY))
     peerReady()
@@ -245,6 +248,7 @@ async function openFakeStream(extra = {}) {
   await opened
   return {
     stream,
+    commands,
     write: (flags, payload) => peer.write(framed(flags, payload)),
     async close() {
       await stream.close()
@@ -330,6 +334,61 @@ test('缓存的关键帧已经落后时，订阅者补到静帧但不放行增�
     await tick(40)
     assert.deepEqual(kinds, [0x01, 0x01, 0x00])
   } finally {
+    await fake.close()
+  }
+})
+
+test('订阅时没有最新关键帧缓存就向编码器请求关键帧', async () => {
+  const fake = await openFakeStream()
+  try {
+    await tick(40)
+    // open() 收到的那帧关键帧仍然新鲜，首个订阅者只需补发，不必再要一帧
+    const off = fake.stream.subscribe({ sendBinary: () => {} })
+    await tick(20)
+    assert.deepEqual(fake.commands, [])
+    // 走过增量后缓存不再新鲜，新订阅者要一块真关键帧才能续播
+    fake.write(0x00, AU_DELTA)
+    await tick(40)
+    fake.stream.subscribe({ sendBinary: () => {} })
+    await tick(20)
+    assert.deepEqual(fake.commands, [1])
+    off()
+  } finally {
+    await fake.close()
+  }
+})
+
+test('预览连接收到 keyframe 与 config 控制消息后转给服务端和当前连接', async () => {
+  const fake = await openFakeStream()
+  const original = WsConnection.accept
+  let connection
+  WsConnection.accept = (request, socket, head, options) => {
+    assert.equal(options.allowClientData, true)
+    connection = {
+      text: [],
+      binary: [],
+      bufferedBytes: 0,
+      onclose: null,
+      onmessage: options.onmessage,
+      sendText(text) { this.text.push(JSON.parse(text)) },
+      sendBinary(buffer) { this.binary.push(buffer) },
+      close() {},
+    }
+    return connection
+  }
+  try {
+    fake.stream.attach({ headers: {} }, {}, Buffer.alloc(0))
+    await tick(40)
+    const before = fake.commands.length
+    connection.onmessage(Buffer.from(JSON.stringify({ type: 'config' })), false)
+    assert.equal(connection.text.at(-1).type, 'config')
+    connection.onmessage(Buffer.from(JSON.stringify({ type: 'keyframe' })), false)
+    await tick(20)
+    assert.equal(fake.commands.length, before + 1)
+    assert.deepEqual(fake.commands.slice(-1), [1])
+    assert.equal(connection.binary[0][0], 0x01)
+  } finally {
+    WsConnection.accept = original
     await fake.close()
   }
 })

@@ -46,3 +46,15 @@ test('没接管时鼠标划过画布不发移动，滚轮也不转发', () => {
   assert.match(html, /if \(event === null \|\| twoFinger \|\| !captured\) return;/)
   assert.match(html, /canvas\.addEventListener\('wheel', function \(event\) \{\n    if \(!captured\) return;/)
 })
+
+test('视频解码走共享背压控制器，内联源码可解析', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /function createDecodeBackpressure/)
+  assert.match(html, /var backpressure = createDecodeBackpressure/)
+  assert.match(html, /backpressure\.attach\(decoder\)/)
+  assert.match(html, /backpressure\.feed\(key,/)
+  assert.doesNotMatch(html, /decodeQueueSize > 8/)
+  const match = html.match(/<script>([\s\S]*?)<\/script>/)
+  assert.notEqual(match, null)
+  assert.doesNotThrow(() => new Function(match[1]))
+})

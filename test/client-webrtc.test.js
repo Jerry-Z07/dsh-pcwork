@@ -70,6 +70,7 @@ function createCanvas() {
     draws,
     getContext() {
       return {
+        clearRect() {},
         drawImage(...args) {
           draws.push(args)
         },
@@ -110,6 +111,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, previ
   const sockets = []
   const peers = []
   const videos = []
+  const decoders = []
   const appended = []
 
   class FakeWebSocket {
@@ -139,6 +141,66 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, previ
 
     emit(message) {
       this.onmessage?.({ data: JSON.stringify(message) })
+    }
+  }
+
+  class FakeVideoDecoder {
+    static isConfigSupported(config) {
+      return Promise.resolve({ supported: true, config })
+    }
+
+    constructor(init) {
+      this.init = init
+      this.state = 'unconfigured'
+      this.queueSize = 0
+      this.listeners = new Set()
+      this.decoded = []
+      this.configured = []
+      this.resets = 0
+      this.closed = false
+      this.ondequeue = null
+      decoders.push(this)
+    }
+
+    configure(config) {
+      this.config = config
+      this.configured.push(config)
+      this.state = 'configured'
+    }
+
+    decode(chunk) {
+      this.decoded.push(chunk)
+    }
+
+    addEventListener(type, listener) {
+      if (type === 'dequeue') this.listeners.add(listener)
+    }
+
+    removeEventListener(type, listener) {
+      if (type === 'dequeue') this.listeners.delete(listener)
+    }
+
+    emitDequeue() {
+      for (const listener of this.listeners) listener()
+    }
+
+    reset() {
+      this.resets += 1
+      this.queueSize = 0
+      this.state = 'unconfigured'
+    }
+
+    close() {
+      this.closed = true
+      this.state = 'closed'
+    }
+
+    get decodeQueueSize() {
+      return this.queueSize
+    }
+
+    set decodeQueueSize(value) {
+      this.queueSize = value
     }
   }
 
@@ -207,7 +269,12 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, previ
     cancelAnimationFrame: frames.cancelAnimationFrame,
     WebSocket: FakeWebSocket,
     ...(withPeerConnection ? { RTCPeerConnection: FakeRTCPeerConnection } : {}),
-    ...(withVideoDecoder ? { VideoDecoder: class FakeVideoDecoder {} } : {}),
+    ...(withVideoDecoder ? { VideoDecoder: FakeVideoDecoder } : {}),
+    EncodedVideoChunk: class FakeEncodedVideoChunk {
+      constructor(init) {
+        Object.assign(this, init)
+      }
+    },
     window: { __ModuleLoader__: { load: (mod) => { box.loaded = mod } } },
   })
   vm.runInContext(source, context, { filename: 'lib/client.js' })
@@ -234,6 +301,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, previ
     sockets,
     peers,
     videos,
+    decoders,
     appended,
     canvas: createCanvas(),
   }
@@ -491,5 +559,57 @@ test('connectDesktopStream 收到轨道后把路径报成 webrtc', async () => {
   await flush()
   env.peers[0].ontrack({ streams: [{ id: 'remote' }], track: { kind: 'video' } })
   assert.deepEqual(paths, [null, 'webrtc'])
+  stop()
+})
+
+test('connectPreview 按 dequeue 背压进入 needKey，只解关键帧并请求新关键帧', async () => {
+  const env = loadClient({ withVideoDecoder: true })
+  const errors = []
+  const stop = env.api.connectPreview(env.canvas, '/pcwork/preview/stream.ws', {
+    onError: (message) => errors.push(message),
+  })
+  const socket = env.sockets[0]
+  const send = (bytes) => socket.onmessage({
+    data: Uint8Array.from(bytes).buffer,
+  })
+
+  socket.open()
+  socket.emit({ type: 'config', codec: 'avc1.640028', fps: 30 })
+  await flush()
+  const decoder = env.decoders[0]
+  assert.equal(decoder.state, 'configured')
+
+  send([0x00, 0x41])
+  assert.equal(decoder.decoded.length, 0, '初始缺参考帧，增量不解')
+  send([0x01, 0x65])
+  assert.equal(decoder.decoded.length, 1)
+  assert.equal(decoder.decoded[0].type, 'key')
+
+  decoder.queueSize = 9
+  decoder.emitDequeue()
+  send([0x00, 0x41])
+  assert.equal(decoder.decoded.length, 1, '积压后只等关键帧')
+  assert.ok(socket.sent.some((message) => message.type === 'keyframe'))
+
+  send([0x01, 0x65])
+  send([0x00, 0x41])
+  assert.equal(decoder.decoded.length, 3)
+  assert.equal(decoder.decoded[2].type, 'delta')
+  assert.deepEqual(errors, [null])
+  stop()
+})
+
+test('connectPreview 的 needKey 超时会 reset 解码器并重新请求关键帧', async () => {
+  const env = loadClient({ withVideoDecoder: true })
+  const stop = env.api.connectPreview(env.canvas, '/pcwork/preview/stream.ws', { onError: () => {} })
+  const socket = env.sockets[0]
+  socket.open()
+  socket.emit({ type: 'config', codec: 'avc1.640028', fps: 30 })
+  await flush()
+  const decoder = env.decoders[0]
+
+  env.timers.runAll()
+  assert.equal(decoder.resets, 1)
+  assert.ok(socket.sent.some((message) => message.type === 'keyframe'))
   stop()
 })
