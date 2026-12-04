@@ -44,6 +44,14 @@ test('没人在用时 slot 只报排队，mine 为 false', async (t) => {
   assert.deepEqual(status.slot, { mine: false, waiting: 0, waitingFor: [] })
 })
 
+test('桌面没开时画中画没有可看目标，mode 跟着设置走', async (t) => {
+  const { sessions } = await makeSessions(t)
+  const watch = await sessions.watchState()
+  assert.equal(watch.ok, true)
+  assert.equal(watch.mode, 'auto')
+  assert.deepEqual(watch.targets, [])
+})
+
 test('同一个宿主的另一个对话开着时，slot 说得对是哪个对话', async (t) => {
   const { sessions, options } = await makeSessions(t, ['conv-a'])
   // 同进程的第二个租约对象拿到的是同一个 hostId，正是「一个宿主、两个对话」的形状
