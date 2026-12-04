@@ -468,8 +468,13 @@ internal static class HelperStub
                 int x = int.Parse(Field(line, "x") ?? "0");
                 int y = int.Parse(Field(line, "y") ?? "0");
                 string button = Field(line, "button") ?? "left";
-                MoveTo(x, y);
-                Thread.Sleep(60);
+                POINT before;
+                bool hadCursor = GetCursorPos(out before);
+                // 定位失败还继续按键，等于在旧坐标上点一下并回 ok：必须在这里就失败
+                if (!MoveTo(x, y))
+                    return Reply(id, false, "\"error\":\"move_failed\",\"x\":" + x + ",\"y\":" + y + ",\"button\":\"" + button + "\"");
+                // 指针本来就在这个位置就不用等悬停生效：连点同一处时这 60ms 会翻倍到整条链路
+                if (!hadCursor || before.X != x || before.Y != y) Thread.Sleep(60);
                 bool ok = Click(button);
                 return Reply(id, ok, "\"x\":" + x + ",\"y\":" + y + ",\"button\":\"" + button + "\"");
             }
@@ -829,6 +834,7 @@ internal static class HelperStub
         Log("secure desktop start dir=" + sessionDir + " pid=" + GetCurrentProcessId());
         while (!File.Exists(Path.Combine(sessionDir, "stop")))
         {
+            bool captured = false;
             try
             {
                 int width = Math.Max(1, GetSystemMetrics(0));
@@ -846,17 +852,26 @@ internal static class HelperStub
                     catch (Exception ex) { Log("secure frame move failed: " + ex.Message); }
                 }
                 seq++;
+                captured = true;
+            }
+            catch (Exception ex)
+            {
+                Log("secure desktop capture failed: " + ex.Message);
+            }
+            try
+            {
+                // 抓帧失败也照写状态、照处理输入：同意窗口还在时覆盖层不能整块消失，
+                // 用户点下去的那一下也不能因为这一轮没抓到帧就丢掉
                 string status = "{\"active\":true,\"session\":" + sessionId + ",\"width\":" + GetSystemMetrics(0) + ",\"height\":" + GetSystemMetrics(1)
                     + ",\"seq\":" + seq + ",\"frame\":\"frame.jpg\",\"updated\":" + NowMs() + "}";
                 WriteResult(statusPath, status);
                 ProcessSecureInputs(sessionDir, token);
-                Thread.Sleep(100);
             }
             catch (Exception ex)
             {
                 Log("secure desktop loop failed: " + ex.Message);
-                Thread.Sleep(300);
             }
+            Thread.Sleep(captured ? 100 : 300);
         }
         WriteResult(statusPath, "{\"active\":false,\"session\":" + sessionId + ",\"updated\":" + NowMs() + "}");
         Log("secure desktop stop");
@@ -2551,9 +2566,20 @@ internal static class HelperStub
         return Reply(id, true, UiTreeBody(hwnd, maxNodes, maxDepth, budgetMs, Field(line, "query"), withPatterns, Field(line, "root")));
     }
 
+    // 绝对定位走 SendInput：安全桌面上 SetCursorPos 可能静默失败，光标留在原处，
+    // 后续按键就落在旧坐标上。SendInput 被拒时再退回 SetCursorPos，普通桌面两条路都通。
     private static bool MoveTo(int x, int y)
     {
         SessionBadge.NoteSyntheticInput();
+        int width = GetSystemMetrics(0);
+        int height = GetSystemMetrics(1);
+        if (width > 1 && height > 1)
+        {
+            // ABSOLUTE 不带 VIRTUALDESK 时按主屏归一化，和抓帧坐标同一个空间
+            int dx = (int)Math.Round((double)x * 65535 / (width - 1));
+            int dy = (int)Math.Round((double)y * 65535 / (height - 1));
+            if (SendMouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dx, dy, 0)) return true;
+        }
         bool ok = SetCursorPos(x, y);
         if (!ok) Log("SetCursorPos failed err=" + Marshal.GetLastWin32Error());
         return ok;

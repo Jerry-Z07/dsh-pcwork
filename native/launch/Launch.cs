@@ -770,6 +770,7 @@ internal static class Launch
             uint id;
             if (uint.TryParse(part.Trim(), out id) && id != 0) next.Add(id);
         }
+        List<uint> stale = new List<uint>();
         lock (_secureLock)
         {
             _secureArmed = true;
@@ -777,11 +778,12 @@ internal static class Launch
             _secureToken = token;
             // 重新 arm 换了会话时，上一轮的 helper 不能继续留在旧会话里。
             foreach (uint session in new List<uint>(_securePids.Keys))
-                if (!next.Contains(session)) StopSecureHelperLocked(session);
+                if (!next.Contains(session)) stale.Add(session);
             _secureSessions.Clear();
             foreach (uint session in next) _secureSessions.Add(session);
             _secureGoneAt.Clear();
         }
+        foreach (uint session in stale) StopSecureHelper(session);
         StartSecureMonitor();
         Log("secure armed dir=" + dir);
         return HandleSecureStatus(json);
@@ -852,10 +854,10 @@ internal static class Launch
             if (_secureArmed && !string.Equals(token, _secureToken, StringComparison.Ordinal))
                 return "{\"ok\":false,\"error\":\"bad_token\"}";
             _secureArmed = false;
-            StopSecureHelpersLocked();
             _secureSessions.Clear();
             _secureGoneAt.Clear();
         }
+        StopSecureHelpers();
         Log("secure disarmed");
         return "{\"ok\":true,\"active\":false}";
     }
@@ -875,7 +877,7 @@ internal static class Launch
                 catch (Exception ex) { Log("secure monitor: " + ex.Message); }
                 Thread.Sleep(250);
             }
-            lock (_secureLock) StopSecureHelpersLocked();
+            StopSecureHelpers();
         });
         monitor.IsBackground = true;
         monitor.Name = "secure-desktop-monitor";
@@ -923,12 +925,9 @@ internal static class Launch
             expired = (DateTime.UtcNow - goneAt).TotalMilliseconds > 1500;
         }
         if (!expired) return;
-        lock (_secureLock)
-        {
-            Log("secure: consent gone in session " + session + ", stopping helper");
-            StopSecureHelperLocked(session);
-            _secureGoneAt.Remove(session);
-        }
+        lock (_secureLock) _secureGoneAt.Remove(session);
+        Log("secure: consent gone in session " + session + ", stopping helper");
+        StopSecureHelper(session);
     }
 
     private static int FindConsentProcess(uint session)
@@ -1044,27 +1043,76 @@ internal static class Launch
         }
     }
 
-    private static void StopSecureHelperLocked(uint session)
+    // 杀 helper 要等它退出，最多两秒；这段不能占着 _secureLock，否则状态查询排到超时，
+    // 预览面会把「启动器没应答」当成桥不可用，整个 UAC 覆盖层就消失。
+    private static void StopSecureHelper(uint session)
     {
         int pid;
-        if (!_securePids.TryGetValue(session, out pid)) return;
-        _securePids.Remove(session);
+        string dir;
+        lock (_secureLock)
+        {
+            if (!_securePids.TryGetValue(session, out pid)) return;
+            _securePids.Remove(session);
+            dir = _secureDir;
+        }
+        FailPendingSecureInputs(dir, session);
+        KillProcess(pid);
+    }
+
+    private static void StopSecureHelpers()
+    {
+        List<KeyValuePair<uint, int>> all;
+        string dir;
+        lock (_secureLock)
+        {
+            all = new List<KeyValuePair<uint, int>>(_securePids);
+            dir = _secureDir;
+            _securePids.Clear();
+        }
+        foreach (KeyValuePair<uint, int> pair in all)
+        {
+            FailPendingSecureInputs(dir, pair.Key);
+            KillProcess(pair.Value);
+        }
+    }
+
+    // helper 被杀后没人再写结果文件，等结果的客户端会一直等到超时；这里补写失败结果
+    private static void FailPendingSecureInputs(string dir, uint session)
+    {
+        if (string.IsNullOrEmpty(dir)) return;
+        string sessionDir = Path.Combine(dir, "s" + session);
+        try
+        {
+            if (!Directory.Exists(sessionDir)) return;
+            foreach (string file in Directory.GetFiles(sessionDir, "input-*.json"))
+            {
+                string name = Path.GetFileName(file);
+                if (name.StartsWith("input-res-", StringComparison.Ordinal)) continue;
+                try
+                {
+                    File.WriteAllText(Path.Combine(sessionDir, "input-res-" + name.Substring(6)),
+                        "{\"ok\":false,\"error\":\"helper_stopped\"}", new UTF8Encoding(false));
+                    File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void KillProcess(int pid)
+    {
         if (pid <= 0) return;
         try
         {
             using (Process p = Process.GetProcessById(pid))
             {
                 p.Kill();
-                p.WaitForExit(2000);
+                // 管道一连接一请求：这里等太久会把下一次状态查询挡在 ERROR_PIPE_BUSY 上
+                p.WaitForExit(500);
             }
         }
         catch { }
-    }
-
-    private static void StopSecureHelpersLocked()
-    {
-        foreach (uint session in new List<uint>(_securePids.Keys)) StopSecureHelperLocked(session);
-        _securePids.Clear();
     }
 
     private static bool ProcessAlive(int pid)

@@ -145,6 +145,62 @@ test('输入在结果文件出现后才返回，超时报 secure_input_timeout',
   )
 })
 
+test('状态查询失败时保留上一次的装载状态', async (t) => {
+  let failing = false
+  const { bridge, stateDir } = await makeBridge(t, async (payload) => {
+    if (payload.op === 'secure-status' && failing) {
+      const error = new Error('启动器在 2500ms 内没有应答')
+      error.code = 'launcher_timeout'
+      throw error
+    }
+    return armed()
+  })
+  bridge.noteSession(1)
+  await writeSessionStatus(stateDir, 1, { updated: Date.now() })
+  assert.equal((await bridge.state()).active, true)
+
+  failing = true
+  // 放过状态缓存的有效期，逼下一次查询真的失败
+  await new Promise((resolve) => setTimeout(resolve, 1300))
+  await writeSessionStatus(stateDir, 1, { updated: Date.now() })
+  const state = await bridge.state()
+  assert.equal(state.available, true)
+  assert.equal(state.armed, true)
+  assert.equal(state.active, true)
+})
+
+test('helper 回了 ok:false 时按失败返回，不当成已生效', async (t) => {
+  const { bridge, stateDir } = await makeBridge(t, async (payload) => {
+    if (payload.op === 'secure-input') {
+      const dir = await writeSessionStatus(stateDir, 19, { seq: 3 })
+      await writeFile(join(dir, 'input-res-00000001.json'), JSON.stringify({ ok: false, error: 'move_failed' }))
+      return { ok: true, id: 1, session: 19 }
+    }
+    return armed([19])
+  })
+  bridge.noteSession(19)
+  await writeSessionStatus(stateDir, 19, { seq: 3 })
+  await assert.rejects(
+    bridge.input({ cmd: 'click', x: 5, y: 6 }),
+    (error) => error.code === 'move_failed',
+  )
+})
+
+test('安全桌面页把输入失败显示出来', () => {
+  const html = securePage({ apiRoute: '/pcwork/api' })
+  assert.match(html, /body\.ok === false/)
+  assert.match(html, /输入没有生效/)
+})
+
+test('状态查询卡住时按不在安全桌面放行', async (t) => {
+  const { bridge } = await makeBridge(t, () => new Promise(() => {}))
+  bridge.noteSession(1)
+  const started = Date.now()
+  const state = await bridge.stateWithin(120)
+  assert.equal(state.active, false)
+  assert.ok(Date.now() - started < 1000, '不应等到启动器超时')
+})
+
 test('dispose 带 token 停止启动器侧桥', async (t) => {
   const { bridge, calls } = await makeBridge(t, async () => armed())
   await bridge.state()
