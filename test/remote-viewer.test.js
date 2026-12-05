@@ -10,6 +10,14 @@ test('同一张票在别的窗口打开时，旧页面停止重连', () => {
   assert.match(html, /查看页已在另一个窗口打开。/)
 })
 
+test('传输偏好选 WebCodecs 时接手页不试 WebRTC', () => {
+  const html = remoteViewerPage({ transport: 'webcodecs' })
+  assert.match(html, /var transportPreference = 'webcodecs';/)
+  assert.match(html, /if \(isVideo && transportPreference !== 'webcodecs'\) connectWebRtc\(\);/)
+  // 自动仍先试 WebRTC
+  assert.match(remoteViewerPage(), /var transportPreference = 'auto';/)
+})
+
 test('WebRTC 信令关闭总是清掉旧引用，重建前重置残留连接', () => {
   const html = remoteViewerPage()
   assert.match(html, /rtcWs = null;\s*\n\s*\/\/ 信令断了不影响已经建立的媒体/)

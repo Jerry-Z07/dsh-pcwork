@@ -538,14 +538,53 @@ test('connectDesktopStream 在 WebRTC 不可用时回退 WebCodecs', () => {
   stop()
 })
 
-test('connectDesktopStream 在 WebRTC 协商失败后重试一次，再回退 WebCodecs', () => {
+test('传输偏好选 WebCodecs 时不去试 WebRTC，也不算回退', () => {
   const env = loadClient({ withVideoDecoder: true })
+  const paths = []
   let fellBack = 0
   const stop = env.api.connectDesktopStream(env.canvas, {
     webRtcUrl: '/pcwork/preview/webrtc.ws',
     webRtcAvailable: true,
+    transport: 'webcodecs',
     streamUrl: '/pcwork/preview/stream.ws',
-    handlers: { onFallback: () => { fellBack += 1 } },
+    handlers: {
+      onFallback: () => { fellBack += 1 },
+      onPath: (path, reason) => paths.push([path, reason]),
+    },
+  })
+  assert.deepEqual(paths, [['webcodecs', 'preference']])
+  assert.equal(fellBack, 0)
+  assert.equal(env.sockets.length, 1)
+  assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
+  stop()
+})
+
+test('没有 WebRTC 通道时把原因报成 unavailable', () => {
+  const env = loadClient({ withVideoDecoder: true })
+  const paths = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: false,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: { onPath: (path, reason) => paths.push([path, reason]) },
+  })
+  assert.deepEqual(paths, [['webcodecs', 'unavailable']])
+  stop()
+})
+
+test('connectDesktopStream 在 WebRTC 协商失败后重试一次，再回退 WebCodecs', () => {
+  const env = loadClient({ withVideoDecoder: true })
+  let fellBack = 0
+  const paths = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: {
+      onFallback: () => { fellBack += 1 },
+      // 每次尝试 WebRTC 都会先报一次 null（还在协商），这里只收最终路径
+      onPath: (path, reason) => { if (path !== null) paths.push([path, reason]) },
+    },
   })
   assert.equal(env.sockets.length, 1)
   assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/webrtc.ws?k=test%20key')
@@ -564,6 +603,8 @@ test('connectDesktopStream 在 WebRTC 协商失败后重试一次，再回退 We
   // 第二次也超时：这才回退 WebCodecs
   env.timers.runAll()
   assert.equal(fellBack, 1)
+  // 连不上和没有通道是两件事，面板据此换文案
+  assert.deepEqual(paths, [['webcodecs', 'timeout']])
   assert.equal(env.sockets.length, 3)
   assert.equal(env.sockets[2].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
   stop()

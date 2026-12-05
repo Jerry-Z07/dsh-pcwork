@@ -394,7 +394,7 @@ test('Web 页面：没有 streamBaseUrl 时退回 location.origin', () => {
   )
 })
 
-test('设置页：六组设置，改桌面尺寸一次写宽高两个字段', () => {
+test('设置页：七组设置，改桌面尺寸一次写宽高两个字段', () => {
   const client = loadClient()
   const shell = fakeShell()
   const { ctx } = fakeContext({
@@ -411,6 +411,7 @@ test('设置页：六组设置，改桌面尺寸一次写宽高两个字段', ()
   const field = () => ({ text: '0', overridden: false, invalid: false })
   const fields = {
     streamCodec: { text: 'auto', overridden: false, invalid: false },
+    streamTransport: { text: 'auto', overridden: false, invalid: false },
     streamFps: { text: '30', overridden: false, invalid: false },
     streamWidth: field(),
     streamHeight: field(),
@@ -438,6 +439,7 @@ test('设置页：六组设置，改桌面尺寸一次写宽高两个字段', ()
   const children = [...rendered.props.children[2].props.children]
   assert.deepEqual(children.map((child) => child.props.id), [
     'pcwork-settings-codec',
+    'pcwork-settings-transport',
     'pcwork-settings-fps',
     'pcwork-settings-output',
     'pcwork-settings-desktop',
@@ -450,13 +452,19 @@ test('设置页：六组设置，改桌面尺寸一次写宽高两个字段', ()
     const field = element.type(element.props)
     return field.props.children[1]
   }
-  assert.equal(control(children[3]).props.value, '0x0')
-  control(children[3]).props.onChange('1920x1080')
+  // 传输偏好：默认自动，选了 WebCodecs 就按它提交
+  assert.equal(control(children[1]).props.value, 'auto')
+  control(children[1]).props.onChange('webcodecs')
+  assert.deepEqual(edits, [['streamTransport', 'webcodecs']])
+
+  edits.length = 0
+  assert.equal(control(children[4]).props.value, '0x0')
+  control(children[4]).props.onChange('1920x1080')
   assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080']])
 
   // 输出尺寸也可以直接填宽高；只填一边时补齐另一边，避免被当成原始尺寸
   edits.length = 0
-  const outputField = children[2].type(children[2].props)
+  const outputField = children[3].type(children[3].props)
   const outputSizes = outputField.props.children[3].type(outputField.props.children[3].props)
   const outputWidth = outputSizes.props.children[0].props.children[1]
   outputWidth.props.onChange({ target: { value: '2560' } })
@@ -464,19 +472,19 @@ test('设置页：六组设置，改桌面尺寸一次写宽高两个字段', ()
 
   // 预设之外的分辨率可以直接填宽高；只填一边时补齐另一边，避免被当成跟随主显示器
   edits.length = 0
-  const desktopField = children[3].type(children[3].props)
+  const desktopField = children[4].type(children[4].props)
   const sizes = desktopField.props.children[3].type(desktopField.props.children[3].props)
   const widthInput = sizes.props.children[0].props.children[1]
   widthInput.props.onChange({ target: { value: '1920' } })
   assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '800']])
 
-  assert.equal(control(children[4]).props.value, 'auto')
+  assert.equal(control(children[5]).props.value, 'auto')
   edits.length = 0
-  control(children[4]).props.onChange('16:9')
+  control(children[5]).props.onChange('16:9')
   assert.deepEqual(edits, [['previewAspect', '16:9']])
 
-  assert.equal(control(children[5]).props.value, 'auto')
-  control(children[5]).props.onChange('manual')
+  assert.equal(control(children[6]).props.value, 'auto')
+  control(children[6]).props.onChange('manual')
   assert.deepEqual(edits, [
     ['previewAspect', '16:9'],
     ['pipMode', 'manual'],

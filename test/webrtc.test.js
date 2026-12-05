@@ -71,6 +71,23 @@ test('观看端就绪后向编码器请求关键帧', async () => {
   hub.close()
 })
 
+test('还没关键帧时先向编码器要一个，等到后照常出画面', async () => {
+  let requests = 0
+  const hub = new WebRtcHub({ codec: 'h264', onKeyframeRequest: () => { requests += 1 } })
+  const client = { sendText() {}, close() {} }
+  hub.attach(client)
+  client.onmessage(JSON.stringify({ type: 'ready' }), false)
+  await new Promise((resolve) => setImmediate(resolve))
+  // 桌面空闲时编码器不出 IDR，只等着会等到超时
+  assert.equal(requests, 1)
+  hub.push(1, annexB([0x67, 0x64, 0x00, 0x28, 0xac], [0x65, 0x88]))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(hub.viewers, 1)
+  // 建好观看端后再要一个，补上缓存关键帧之后那段缺参考帧的增量帧
+  assert.equal(requests, 2)
+  hub.close()
+})
+
 test('等待关键帧期间页面断开，不会留下收不到 onclose 的观看端', async () => {
   const hub = new WebRtcHub({ codec: 'h264' })
   const client = {

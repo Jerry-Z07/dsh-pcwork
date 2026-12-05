@@ -10,7 +10,7 @@
 
 3. **捕获设备按主显示器选择。** 先找驱动主显示器的 `IDXGIOutput` 对应适配器并在其上建 D3D11 device；编码器厂商与该适配器不一致时再退到厂商适配器。`--probe` 同时报告 `outputs` 与 `primaryAdapter`，`stream-probe` 不解析这两个字段，它们用于诊断，不参与候选过滤。
 
-4. **WebRTC 只发单向视频，H.264 / HEVC / AV1 都有 RTP 通道。** H.264 与 HEVC 用长度前缀加 `Length` packetizer，AV1 整包交给 `TemporalUnit` packetizer；载荷类型固定 96/97/98。`WebRtcHub` 为每个观看端建一条 track，上限 3；H.264 等 SPS 取 profile-level-id，HEVC/AV1 等第一帧关键帧，最长 8 秒，超时向页面回 `webrtc_no_keyframe`。新观看端就绪后向编码器请求一帧 IDR；这个命令对 NVENC 与 oneVPL 生效，其它编码器靠 2 秒 GOP 自愈。同一个页面只开一条观看端：面板在播时画中画镜像面板画布，不另连一条。
+4. **WebRTC 只发单向视频，H.264 / HEVC / AV1 都有 RTP 通道。** H.264 与 HEVC 用长度前缀加 `Length` packetizer，AV1 整包交给 `TemporalUnit` packetizer；载荷类型固定 96/97/98。`WebRtcHub` 为每个观看端建一条 track，上限 3；H.264 等 SPS 取 profile-level-id，HEVC/AV1 等第一帧关键帧，最长 8 秒，超时向页面回 `webrtc_no_keyframe`；等待之前先向编码器要一帧 IDR，桌面空闲时编码器可能很久不出关键帧，干等只会等到超时。新观看端就绪后再要一帧，补上缓存关键帧之后缺参考帧的增量帧；这个命令对 NVENC 与 oneVPL 生效，其它编码器靠 2 秒 GOP 自愈。同一个页面只开一条观看端：面板在播时画中画镜像面板画布，不另连一条。
 
 5. **同一张接手票只保留最新连接。** 同一票的新控制连接接替旧连接，旧连接以 4001 关闭并提示查看页已在另一个窗口打开。控制 WS 每 10 秒发一次 ping，30 秒收不到任何入站帧就按超时关闭，防止半开连接占住观看者位。
 
@@ -25,3 +25,5 @@
 10. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。
 
 11. **没有观看端 30 秒就收掉编码进程，等有人连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；只看前者会在 WebRTC 播放时把流收掉。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
+
+12. **传输偏好只改选路，不改协议。** `streamTransport=webcodecs` 时面板与接手页直接连 `viewer.ws` 解码，不试 WebRTC；`auto` 仍是先试 WebRTC，失败或没有通道再回退。偏好只作用于新连接，已经连上的那条要重开预览才换。回退提示只在 WebRTC 超时时出现：没有通道时 `/state` 一刷新就会重连，按设置选的不算回退。

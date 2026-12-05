@@ -6,11 +6,12 @@
 
 ## 设置
 
-画面编码、帧率、画面尺寸、桌面尺寸、预览比例与画中画在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目里改，六组预设值各带一个「恢复默认」。
+画面编码、预览传输、帧率、画面尺寸、桌面尺寸、预览比例与画中画在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目里改，七组预设值各带一个「恢复默认」。
 
 - 保存后立即生效，不用重启宿主。
 - 画面编码、帧率、画面尺寸改动会重启预览编码；会话没开时先记下，下次打开时采用。
 - 预览比例只改变预览外框，保存后立即生效，不重启编码。
+- 预览传输决定怎么接画面：自动先试 WebRTC，连不上改用 WebCodecs；本机回环上 WebCodecs 少一层抖动缓冲，延迟更低。改完重新打开预览生效。
 - 桌面分辨率选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
 - 设置页只在配置里有唯一的 `dsh-pcwork` 条目时出现。
 
@@ -73,6 +74,7 @@
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
 | `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有软件编码需要它：NVENC、oneVPL 与 AMF 直连都不解析 ffmpeg，硬件路径起不来时才由 `pcwork-stream` 用它回退；硬件都不可用又没有 ffmpeg 时报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
+| `streamTransport` | `auto` | 预览传输：`auto` 先试 WebRTC，连不上或没有通道时用 WebCodecs；`webcodecs` 直接连 `viewer.ws` 解码，不试 WebRTC。设置页可改，新连接按新值选路 |
 | `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。设置页可选择预设或直接填写宽高。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
 | `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
 | `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数，NVENC GPU 路径不使用 |
