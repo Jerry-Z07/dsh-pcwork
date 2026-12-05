@@ -105,6 +105,8 @@ internal static class PcworkSidecar
     // 连线前已经存在的子会话号：名额被别的程序占着时，收尾不能去注销它
     private static uint _preexistingSessionId;
     private static int _actualPort;
+    // 预览 HTTP 的访问令牌：只经 ready 事件交给宿主，本机其他进程拿不到
+    private static string _previewToken;
     private static volatile bool _closing;
 
     // 服务投递模式下的双工通道（没有控制台，stdin/stdout 不可用）
@@ -669,9 +671,11 @@ internal static class PcworkSidecar
         CaptureOnce();
         DiagMemory("first snapshot");
 
+        _previewToken = Guid.NewGuid().ToString("N");
         StartHttp();
         Emit("{\"event\":\"ready\",\"pid\":" + Process.GetCurrentProcess().Id +
-             ",\"port\":" + _actualPort + ",\"session\":" + _sessionId + "}");
+             ",\"port\":" + _actualPort + ",\"session\":" + _sessionId +
+             ",\"token\":\"" + _previewToken + "\"}");
 
         RunLoop();
         Cleanup();
@@ -1913,6 +1917,31 @@ internal static class PcworkSidecar
     }
 
     // ---------------- HTTP 预览 ----------------
+    private static string QueryParam(string query, string name)
+    {
+        foreach (string pair in query.Split('&'))
+        {
+            if (pair.Length == 0) continue;
+            int eq = pair.IndexOf('=');
+            string key = eq >= 0 ? pair.Substring(0, eq) : pair;
+            if (key != name) continue;
+            if (eq < 0) return "";
+            try { return Uri.UnescapeDataString(pair.Substring(eq + 1)); }
+            catch { return null; }
+        }
+        return null;
+    }
+
+    // 固定时间比较：长度固定为 32 的十六进制串，逐字符累计差异后一次判定
+    private static bool PreviewTokenOk(string token)
+    {
+        string expected = _previewToken;
+        if (token == null || expected == null || token.Length != expected.Length) return false;
+        int diff = 0;
+        for (int i = 0; i < expected.Length; i++) diff |= token[i] ^ expected[i];
+        return diff == 0;
+    }
+
     private static void StartHttp()
     {
         TcpListener listener = new TcpListener(IPAddress.Loopback, _httpPort);
@@ -1953,6 +1982,12 @@ internal static class PcworkSidecar
                 string target = parts.Length >= 2 ? parts[1] : "/";
                 int mark = target.IndexOf('?');
                 string path = mark >= 0 ? target.Substring(0, mark) : target;
+                string query = mark >= 0 ? target.Substring(mark + 1) : "";
+                if (!PreviewTokenOk(QueryParam(query, "token")))
+                {
+                    WriteHttp(ns, "401 Unauthorized", "text/plain", new byte[0]);
+                    return;
+                }
 
                 if (path == "/shot.png")
                 {
