@@ -150,3 +150,27 @@ test('idleCloseSeconds=0 时没有可续的倒计时，回 renewed=false 并说�
   const state = await sessions.status({ touch: false })
   assert.equal(state.autoCloseInMs, 0)
 })
+
+test('运行期改空闲配置：关闭兜底与续期上限立即生效', async (t) => {
+  const { sessions } = await openSessions(t, { idleCloseSeconds: 300, idleRenewMaxSeconds: 3600 })
+
+  sessions.setIdleLimits(0, 60)
+  assert.deepEqual(sessions.renew(60), { renewed: false, seconds: 0, autoCloseInMs: 0, reason: 'idle_close_disabled' })
+
+  sessions.setIdleLimits(300, 30)
+  assert.throws(() => sessions.renew(60), (error) => {
+    assert.equal(error.code, 'idle_renew_too_long')
+    assert.deepEqual(error.details, { requested: 60, limit: 30 })
+    return true
+  })
+  assert.equal(sessions.renew(30).renewed, true)
+})
+
+test('运行期调短空闲时长会重排当前会话的自动注销', async (t) => {
+  const { sessions, sidecar } = await openSessions(t, { idleCloseSeconds: 300 })
+  await sessions.status({})
+  sessions.setIdleLimits(1, 3600)
+
+  await until(() => sessions.open === false)
+  assert.equal(sidecar.closeCalls, 1)
+})

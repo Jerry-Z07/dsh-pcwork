@@ -1,19 +1,21 @@
 # 配置与高级选项
 
-设置、配置项、HTTP API、生命周期、埋点与画质。设置菜单改常用的画面、桌面尺寸与预览比例；「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
+设置、配置项、HTTP API、生命周期、埋点与画质。设置菜单改常用的画面、桌面尺寸、预览比例与会话时长，「高级」选项卡放浏览器、子会话策略与凭据；「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
 
 返回 [README](../README.md) 查看安装与工具概览。
 
 ## 设置
 
-画面编码、预览传输、帧率、画面尺寸、桌面尺寸、预览比例与画中画在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目里改，七组预设值各带一个「恢复默认」。
+画面编码、预览传输、帧率、画面尺寸、桌面尺寸、预览比例、画中画、空闲自动关闭与单次续期上限在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目「基础」选项卡里改，改动后可以逐项恢复默认。
+「高级」选项卡放浏览器路径与驱动、关闭时保留子会话、强制接管被占用的会话、凭据通道与密码环境变量。这些选项在下次打开或关闭浏览器、桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开桌面时按新凭据登录。
 
-- 保存后立即生效，不用重启宿主。
+- 保存后立刻写入 profile，不用重启宿主；具体生效时机见上。
+- 空闲自动关闭与单次续期上限保存后立即作用于当前会话；空闲自动关闭为 `0` 时不会自动关闭。
 - 画面编码、帧率、画面尺寸改动会重启预览编码；会话没开时先记下，下次打开时采用。
 - 预览比例只改变预览外框，保存后立即生效，不重启编码。
-- 预览传输决定怎么接画面：自动先试 WebRTC，连不上改用 WebCodecs；本机回环上 WebCodecs 少一层抖动缓冲，延迟更低。改完重新打开预览生效。
+- 预览传输决定怎么接画面：自动先试 WebRTC，连不上改用 WebCodecs；本机连接时 WebCodecs 少一层抖动缓冲，延迟更低。重新打开预览生效。
 - 桌面分辨率选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
-- 设置页只在配置里有唯一的 `dsh-pcwork` 条目时出现。
+- 设置页只在配置里有唯一的 `pcwork` 条目（包名 `dsh-pcwork`）时出现。
 
 ## 配置项
 
@@ -30,9 +32,9 @@
 | `sidecarName` / `helperName` | `pcwork-sidecar.exe` / `pcwork-helper.exe` | 可执行文件名 |
 | `stateDir` | `~/.dsh/pcwork` | 运行期状态根目录 |
 | `logDir` / `snapshotDir` / `helperFramesDir` | `stateDir` 下 | 日志、截取画面、桌面服务抓帧目录 |
-| `passwordMode` | `dpapi` | `dpapi` / `env` / `none` |
+| `passwordMode` | `dpapi` | `dpapi` / `env` / `none`；`none` 不读取凭据，仅用于本机调试，DSH 宿主无法建立独立桌面；设置页可改 |
 | `passwordBlobPath` | `stateDir/credential.dpapi` | DPAPI 密文位置 |
-| `passwordEnvVar` | `PCWORK_DESKTOP_PASSWORD` | `env` 模式读的环境变量名 |
+| `passwordEnvVar` | `PCWORK_DESKTOP_PASSWORD` | `env` 模式读的环境变量名；设置页可改 |
 | `dpapiEntropy` | `PCWork.v1` | DPAPI 熵，必须与写入时一致 |
 
 ### 子会话与租约
@@ -45,14 +47,14 @@
 | `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。跟随模式下宽度上限 1920，超过则等比缩小，因为抓帧与 PNG 编码耗时随像素数线性增长；需要更大的桌面请显式填写宽高。设置页可选择预设或直接填写宽高，两项都大于 0 才生效；会话开着时改成具体尺寸会当场重设桌面 |
 | `windowParkX` / `windowParkY` | `-2400` / `-2400` | 停靠坐标回退值；`windowAutoPark` 打开时不使用 |
 | `windowAutoPark` | `true` | 按当前虚拟桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧 |
-| `keepSessionWhenClosed` | `false` | `close` 后保留子会话，仅用于排障；侧车退出后不重连，被保留的会话停在断开状态并一直占用唯一名额，见[生命周期](#生命周期) |
-| `takeOverForeignChildSession` | `false` | 名额被别的程序（远程控制软件等）占着时是否强制注销它 |
+| `keepSessionWhenClosed` | `false` | `close` 后保留子会话，仅用于排障；侧车退出后不重连，被保留的会话停在断开状态并一直占用唯一名额，见[生命周期](#生命周期)。设置页可改 |
+| `takeOverForeignChildSession` | `false` | 名额被别的程序或用户占用时，打开桌面会注销占用名额的 Windows 会话。设置页可改 |
 | `sessionLogoffWaitMs` | `15000` | 注销子会话后等名额真正空出来的最长时间 |
 | `serviceDelivery` | `auto` | 建会话投递通道：有凭据时只走服务 `launch`；`auto` 是兼容旧配置的别名，行为与 `launch` 相同 |
 | `sessionAttempts` | `2` | 同一路线最多试几次；只对 `session_unavailable` 重试，不重试 `child_session_occupied` |
 | `sessionRetryDelayMs` | `15000` | 第 n 次重试前等 `n × 该值` 毫秒 |
-| `idleCloseSeconds` | `300` | 宿主静默多久自动注销子会话；`0` 关掉这条兜底 |
-| `idleRenewMaxSeconds` | `3600` | `pcwork_session renew` 的单次续期上限；更长的等待要分次续期 |
+| `idleCloseSeconds` | `300` | 多久没有操作后自动注销子会话；`0` 表示不自动关闭。设置页可改 |
+| `idleRenewMaxSeconds` | `3600` | 每次续期最多延长多少秒；`0` 表示不能续期，更长的等待要分次续期。设置页可改 |
 | `sessionCtlName` | `pcwork-session-ctl.exe` | 名额查询 / 注销工具，独立于会话服务进程 |
 | `childSessionFile` | `child-session.json` | 旧版会话记录；租约接管后只在 `open` 时读一次做迁移，随即删除 |
 | `slotLeaseStaleMs` | `30000` | 租约心跳过期多久算「持有者失联」 |
@@ -109,8 +111,8 @@
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测 |
-| `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint` |
+| `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测。设置页可改 |
+| `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint`。设置页可改 |
 | `browserDebugPort` | `9333` | 调试端口的起始值，从这个口往后连续 10 个里挑第一个空闲的；只绑 `--remote-debugging-address=127.0.0.1` |
 | `browserProfileDir` | `stateDir/chrome-profile` | 独立桌面的浏览器 profile；主桌面用同名的 `-main` 后缀那一份 |
 | `cdpProbeTimeoutMs` | `30000` | open 里等 `/json/version` 就绪的上限 |

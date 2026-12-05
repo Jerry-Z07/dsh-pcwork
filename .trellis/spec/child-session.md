@@ -97,6 +97,8 @@
    缺省等于 `idleCloseSeconds`。截止时间存绝对时刻、只往后推：普通活动不会把续期缩短，
    续期也不会被普通活动抹掉。续期不改变让位规则（`slotYieldIdleSeconds`）与 `close` 语义，
    agent 用完仍然立刻 `close`。续期只对已打开的桌面有效，别人的桌面不能续。
+   `idleCloseSeconds` 与 `idleRenewMaxSeconds` 可在设置页改，改动对当前会话立即重排倒计时。
+   `browserPath`、`browserDriver`、`passwordMode`、`passwordEnvVar` 影响下一次打开浏览器或桌面；`keepSessionWhenClosed` 与 `takeOverForeignChildSession` 影响下一次 open / close。
 
 ## 症状 → 判读
 

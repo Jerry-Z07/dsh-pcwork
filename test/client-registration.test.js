@@ -394,7 +394,7 @@ test('Web 页面：没有 streamBaseUrl 时退回 location.origin', () => {
   )
 })
 
-test('设置页：七组设置，改桌面尺寸一次写宽高两个字段', () => {
+test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规格提交', () => {
   const client = loadClient()
   const shell = fakeShell()
   const { ctx } = fakeContext({
@@ -419,6 +419,14 @@ test('设置页：七组设置，改桌面尺寸一次写宽高两个字段', ()
     desktopHeight: field(),
     previewAspect: { text: 'auto', overridden: false, invalid: false },
     pipMode: { text: 'auto', overridden: false, invalid: false },
+    idleCloseSeconds: { text: '300', overridden: false, invalid: false },
+    idleRenewMaxSeconds: { text: '3600', overridden: false, invalid: false },
+    browserPath: { text: 'C:/Chrome/chrome.exe', overridden: true, invalid: false },
+    browserDriver: { text: 'none', overridden: true, invalid: false },
+    passwordMode: { text: 'env', overridden: true, invalid: false },
+    passwordEnvVar: { text: 'PCWORK_TEST_PASSWORD', overridden: true, invalid: false },
+    keepSessionWhenClosed: { text: 'true', overridden: true, invalid: false },
+    takeOverForeignChildSession: { text: 'true', overridden: true, invalid: false },
   }
   const edits = []
   const props = {
@@ -436,7 +444,14 @@ test('设置页：七组设置，改桌面尺寸一次写宽高两个字段', ()
   const rendered = page(props)
   assert.equal(rendered.props.children[0].props.children, 'title')
   assert.equal(rendered.props.children[1].props.children, 'intro')
-  const children = [...rendered.props.children[2].props.children]
+  const formChildren = [...rendered.props.children[2].props.children]
+  const tablist = formChildren[0]
+  assert.equal(tablist.props.role, 'tablist')
+  assert.deepEqual(Array.from(tablist.props.children, (tab) => tab.props.children), ['tabBasic', 'tabAdvanced'])
+  assert.equal(tablist.props.children[0].props['aria-selected'], 'true')
+  assert.equal(tablist.props.children[1].props['aria-selected'], 'false')
+
+  const children = [...formChildren[1].props.children]
   assert.deepEqual(children.map((child) => child.props.id), [
     'pcwork-settings-codec',
     'pcwork-settings-transport',
@@ -445,6 +460,17 @@ test('设置页：七组设置，改桌面尺寸一次写宽高两个字段', ()
     'pcwork-settings-desktop',
     'pcwork-settings-preview-aspect',
     'pcwork-settings-pip',
+    'pcwork-settings-idle-close',
+    'pcwork-settings-idle-renew',
+  ])
+  const advanced = [...formChildren[2].props.children]
+  assert.deepEqual(advanced.filter((child) => child.props.id).map((child) => child.props.id), [
+    'pcwork-settings-browser-path',
+    'pcwork-settings-browser-driver',
+    'pcwork-settings-keep-session',
+    'pcwork-settings-take-over',
+    'pcwork-settings-password-mode',
+    'pcwork-settings-password-env-var',
   ])
 
   // 选项组是组件，渲染器才会把它展开；这里直接调一次拿到它的 DOM 描述
@@ -489,6 +515,53 @@ test('设置页：七组设置，改桌面尺寸一次写宽高两个字段', ()
     ['previewAspect', '16:9'],
     ['pipMode', 'manual'],
   ])
+
+  edits.length = 0
+  const idleClose = children[7].type(children[7].props).props.children[1]
+  assert.equal(idleClose.props.value, '300')
+  idleClose.props.onChange({ target: { value: '600' } })
+  assert.deepEqual(edits, [['idleCloseSeconds', '600']])
+
+  edits.length = 0
+  const idleRenew = children[8].type(children[8].props).props.children[1]
+  assert.equal(idleRenew.props.value, '3600')
+  idleRenew.props.onChange({ target: { value: '1800' } })
+  assert.deepEqual(edits, [['idleRenewMaxSeconds', '1800']])
+
+  // 高级页：浏览器路径、驱动、会话策略与凭据来源
+  const browserPath = advanced[2].type(advanced[2].props).props.children[1]
+  assert.equal(browserPath.props.value, 'C:/Chrome/chrome.exe')
+  edits.length = 0
+  browserPath.props.onChange({ target: { value: 'D:/Edge/msedge.exe' } })
+  assert.deepEqual(edits, [['browserPath', 'D:/Edge/msedge.exe']])
+
+  const browserDriver = advanced[3].type(advanced[3].props).props.children[1]
+  assert.equal(browserDriver.props.value, 'none')
+  browserDriver.props.onChange('playwright-cli')
+  assert.deepEqual(edits, [['browserPath', 'D:/Edge/msedge.exe'], ['browserDriver', 'playwright-cli']])
+
+  const keepSession = advanced[5].type(advanced[5].props).props.children[1]
+  assert.equal(keepSession.props.value, 'true')
+  keepSession.props.onChange('false')
+  assert.deepEqual(edits, [
+    ['browserPath', 'D:/Edge/msedge.exe'],
+    ['browserDriver', 'playwright-cli'],
+    ['keepSessionWhenClosed', 'false'],
+  ])
+
+  const takeOver = advanced[6].type(advanced[6].props).props.children[1]
+  assert.equal(takeOver.props.value, 'true')
+  takeOver.props.onChange('false')
+
+  const passwordMode = advanced[8].type(advanced[8].props).props.children[1]
+  assert.equal(passwordMode.props.value, 'env')
+  passwordMode.props.onChange('none')
+
+  edits.length = 0
+  const passwordEnvVar = advanced[9].type(advanced[9].props).props.children[1]
+  assert.equal(passwordEnvVar.props.value, 'PCWORK_TEST_PASSWORD')
+  passwordEnvVar.props.onChange({ target: { value: 'OTHER_PASSWORD' } })
+  assert.deepEqual(edits, [['passwordEnvVar', 'OTHER_PASSWORD']])
 })
 
 test('画中画比例从画布尺寸来，不假定 16:9', () => {

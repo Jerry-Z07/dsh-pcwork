@@ -59,12 +59,12 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。桌面�
 
 | 依赖 | 用在哪 | 没有时 |
 | --- | --- | --- |
-| Chrome 或 Edge | `pcwork_browser` 起浏览器，CDP 接管网页 | 回 `browser_missing`，用 `browserPath` 指定可执行文件；桌面、UIA、命令行照常 |
+| Chrome 或 Edge | `pcwork_browser` 起浏览器，CDP 接管网页 | 回 `browser_missing`，在设置页的「高级」选项卡里指定浏览器路径（`browserPath`）；桌面、UIA、命令行照常 |
 | `playwright-cli` 或 `agent-browser` | 宿主侧驱动网页操作，插件只提供调试端口 | 回包只给 `cdpUrl`，任意 CDP 客户端都能接 |
 | ffmpeg | 预览流的软件编码 | NVENC、Intel oneVPL、AMD AMF 直连都不解析 ffmpeg；三家都不可用时回 `ffmpeg_missing` |
 | GPU 驱动（NVENC / oneVPL / AMF） | 预览流硬件编码 | 退回软件编码，需要 ffmpeg |
 
-网页驱动的选择与探测顺序见 [`browserDriver`](docs/configuration.md#浏览器与主桌面)。
+网页驱动可在设置页的「高级」选项卡里选择，探测顺序见 [`browserDriver`](docs/configuration.md#浏览器与主桌面)。
 
 ### 三步开始
 
@@ -134,7 +134,7 @@ PCWork 在 Web GUI 右侧提供侧栏面板、画中画、接管窗口和状态�
 
 ## 配置与运维
 
-- 设置菜单（默认快捷键 `Ctrl+Alt+,`）可改画面编码、预览传输、帧率、画面尺寸、桌面尺寸、预览比例与画中画出现时机。
+- 设置菜单（默认快捷键 `Ctrl+Alt+,`）的「基础」选项卡可改画面编码、预览传输、帧率、画面尺寸、桌面尺寸、预览比例、画中画出现时机、空闲自动关闭与单次续期上限；「高级」选项卡可改浏览器路径与驱动、凭据通道、子会话保留与强制接管。
 - 配置项、HTTP API、生命周期、埋点与画质见 [配置与高级选项](docs/configuration.md)。
 - 安装与凭据问题见 [常见问题](docs/faq.md)。
 - 打不开、被占用、启动器服务与完整限制见 [运维与限制](docs/operations.md)。

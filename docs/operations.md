@@ -27,12 +27,12 @@ pcwork-launch.exe --status
 
 Windows 同时只允许一个子会话。远程控制软件、另一个用户或残留会话占着名额时，打开会失败：
 
-- `child_session_occupied`：名额正被别的程序或用户占用，也可能是自己用 `keepSessionWhenClosed=true` 留下的断开会话。先断开或关闭占用方；自己留下时用 `pcwork-session-ctl.exe logoff --expect <会话号> --wait-ms 15000` 注销。
+- `child_session_occupied`：名额正被别的程序或用户占用，也可能是自己在设置页的「高级」选项卡打开「关闭时保留子会话」（`keepSessionWhenClosed`）留下的断开会话。先断开或关闭占用方；自己留下时用 `pcwork-session-ctl.exe logoff --expect <会话号> --wait-ms 15000` 注销。
 - `child_session_ghost`：会话表里查不到占用方，但名额还没释放。重启电脑后再试。
 
-`takeOverForeignChildSession=true` 时才会强制注销占用方，默认不开。
+在设置页的「高级」选项卡打开「强制接管被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
 
-`keepSessionWhenClosed` 是排障开关。打开后 `close` 保留的子会话不会在下次 `open` 时被重连或自动注销，会一直占着名额；插件只报 `child_session_occupied`，不会误连或误杀。把选项改回 `false` 只避免之后继续保留，当前会话仍需注销或重启电脑。
+「关闭时保留子会话」（`keepSessionWhenClosed`）是排障开关。打开后 `close` 保留的子会话不会在下次 `open` 时被重连或自动注销，会一直占着名额；插件只报 `child_session_occupied`，不会误连或误杀。把选项关掉只避免之后继续保留，当前会话仍需注销或重启电脑。
 
 ### 日志
 
@@ -50,7 +50,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 
 - 同时只能有一个独立桌面：同一个用户无法并行开第二个。`close` 会注销自己开的那个。中途被杀时，下次 `open` 会认出自己的残留先注销，再重新登录。
 - 多个对话共用一块桌面时排队。桌面归打开它的对话；别的对话操作会收到 `desktop_not_owner`。面板会区分「自己的」「同宿主别的对话」「别的宿主」，后两种显示为占用并禁用操作。
-- 默认 agent 停止操作 5 分钟后自动关闭独立桌面；后台命令还在跑时不会关闭，状态牌显示倒计时。`idleCloseSeconds` 可以调整，`0` 关闭这条兜底。确实要跨过这段空闲继续用时，agent 调 `pcwork_session renew` 续期，单次上限 `idleRenewMaxSeconds`；续期不改变排队让位规则。
+- 默认 agent 停止操作 5 分钟后自动关闭独立桌面；后台命令还在跑时不会关闭，状态牌显示倒计时。设置页的「空闲自动关闭」可以调整，`0` 表示不自动关闭。确实要跨过这段空闲继续用时，agent 调 `pcwork_session renew` 续期，单次上限在设置页的「单次续期上限」里改；续期不改变排队让位规则。
 - 关闭独立桌面会注销整个 Windows 会话，里面的程序、浏览器与未保存的内容一起结束。
 - 远程控制软件会把子会话当成一台新登录的电脑。子会话存在期间从主控端连进来，画面会落到独立桌面；要还回主桌面只能注销子会话，也就是 `close`。
 

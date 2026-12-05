@@ -306,23 +306,51 @@ test('sidecarCloseTimeoutMs 默认 30 秒并摊平到运行期选项', () => {
   assert.equal(options.sidecarCloseTimeoutMs, 30000)
 })
 
-test('idleRenewMaxSeconds 默认 1 小时并摊平到运行期选项', () => {
-  assert.equal(new Config({}).idleRenewMaxSeconds, 3600)
+test('空闲自动关闭与单次续期上限默认值摊平到运行期选项', () => {
+  assert.equal(new Config({}).idleCloseSeconds.get(), 300)
+  assert.equal(new Config({}).idleRenewMaxSeconds.get(), 3600)
   const options = resolveOptions(makeConfig({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
     passwordBlobPath: join(stateDir, 'credential.dpapi'),
     userName: 'schema-test',
+    idleCloseSeconds: 120,
+    idleRenewMaxSeconds: 600,
   }))
-  assert.equal(options.idleRenewMaxSeconds, 3600)
+  assert.equal(options.idleCloseSeconds, 120)
+  assert.equal(options.idleRenewMaxSeconds, 600)
 })
 
 test('browserDriver 默认 auto，只接三种驱动与 none', () => {
-  assert.equal(new Config({}).browserDriver, 'auto')
+  assert.equal(new Config({}).browserDriver.get(), 'auto')
   for (const value of ['playwright-cli', 'agent-browser', 'none']) {
     assert.doesNotThrow(() => new Config({ browserDriver: value }), value)
   }
   assert.throws(() => new Config({ browserDriver: 'chrome-devtools' }), /browserDriver/)
+})
+
+test('高级设置字段以引用下发，运行期选项按当前值摊平', () => {
+  const config = makeConfig({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'schema-test',
+    browserPath: 'C:\\Chrome\\chrome.exe',
+    browserDriver: 'none',
+    passwordMode: 'env',
+    passwordEnvVar: 'PCWORK_TEST_PASSWORD',
+    keepSessionWhenClosed: true,
+    takeOverForeignChildSession: true,
+  })
+
+  assert.equal(typeof config.browserPath.get, 'function')
+  const options = resolveOptions(config)
+  assert.equal(options.browserPath, 'C:\\Chrome\\chrome.exe')
+  assert.equal(options.browserDriver, 'none')
+  assert.equal(options.passwordMode, 'env')
+  assert.equal(options.passwordEnvVar, 'PCWORK_TEST_PASSWORD')
+  assert.equal(options.keepSessionWhenClosed, true)
+  assert.equal(options.takeOverForeignChildSession, true)
 })
 
 for (const [name, value] of Object.entries(samples)) {
@@ -467,14 +495,21 @@ test('pcwork_task 走过一条任务的始终，不需要先开会话', async ()
   await assert.rejects(tool.execute({ action: 'read', taskId: created.taskId }, undefined), (error) => error.code === 'task_not_found')
 })
 
-test('设置页改的九个字段是 volatile 的，其余字段不随设置页变化', () => {
+test('设置页改的十七个字段是 volatile 的，其余字段不随设置页变化', () => {
   const volatile = Object.entries(Config.dict)
     .filter(([, schema]) => schema?.meta?.volatile === true)
     .map(([key]) => key)
     .sort()
   assert.deepEqual(volatile, [
+    'browserDriver',
+    'browserPath',
     'desktopHeight',
     'desktopWidth',
+    'idleCloseSeconds',
+    'idleRenewMaxSeconds',
+    'keepSessionWhenClosed',
+    'passwordEnvVar',
+    'passwordMode',
     'pipMode',
     'previewAspect',
     'streamCodec',
@@ -482,6 +517,7 @@ test('设置页改的九个字段是 volatile 的，其余字段不随设置页�
     'streamHeight',
     'streamTransport',
     'streamWidth',
+    'takeOverForeignChildSession',
   ])
 })
 

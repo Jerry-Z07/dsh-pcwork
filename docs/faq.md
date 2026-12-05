@@ -43,7 +43,7 @@ npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才
 
 默认 agent 停止操作 5 分钟后，PCWork 会自动关闭独立桌面，释放 Windows 子会话。状态牌会显示自动关闭倒计时；后台命令还在跑时不会关。重新打开即可。
 
-要改时长，调 `idleCloseSeconds`；只这一次要跨过空闲窗口，让 agent 调 `pcwork_session renew` 续期，单次上限 `idleRenewMaxSeconds`。见[配置项](configuration.md#子会话与租约)。
+要改时长，在设置菜单的 PCWork 项目里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。只这一次要跨过空闲窗口，让 agent 调 `pcwork_session renew` 续期。见[配置项](configuration.md#子会话与租约)。
 
 ### 远程控制软件连上后看不到自己的桌面
 
@@ -53,7 +53,7 @@ npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才
 
 Windows 同时只允许一个子会话。远程控制软件、另一个用户或残留会话占着名额时，`open` 会报 `child_session_occupied`；提示 `child_session_ghost` 时会话表里查不到占用方但名额没释放，重启电脑后再试。
 
-`takeOverForeignChildSession=true` 时才会强制注销占用方，默认不开。
+在设置页的「高级」选项卡打开「强制接管被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
 
 ## 系统
 
@@ -81,4 +81,4 @@ powershell -ExecutionPolicy Bypass -File native\credential\store-credential.ps1
 
 ### 想用环境变量提供密码
 
-把 `passwordMode` 设为 `env`，密码放进 `passwordEnvVar` 指向的环境变量（默认 `PCWORK_DESKTOP_PASSWORD`）。插件通过 stdin 交给会话服务，明文不会出现在进程命令行里。
+在设置页的「高级」选项卡把「凭据通道」改为「环境变量」，密码放进「密码环境变量」指向的环境变量（默认 `PCWORK_DESKTOP_PASSWORD`）。插件通过 stdin 交给会话服务，明文不会出现在进程命令行里。
