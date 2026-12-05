@@ -87,6 +87,11 @@
    两条入口在 `InConsoleSession()` 为真时直接拒绝（`console_session_refused`，退出码 63 / 64）：
    在 console 会话里跑它们，键鼠和进程就在用户自己的桌面上。
 
+12. **子会话必须是完整登录桌面。**
+   `userinit` 登录时拉起 explorer 与该账户的整套启动项，这是子会话能接管窗口、
+   弹文件对话框、用 shell 能力的前提；不为了减少依赖或内存去屏蔽 Run、Startup 文件夹
+   或 StartupApproved。要缩小启动项面，只走独立用户配置这条路径，不改登录本身。
+
 ## 症状 → 判读
 
 | 观察 | 含义 |
