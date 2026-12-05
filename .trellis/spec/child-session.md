@@ -92,6 +92,12 @@
    弹文件对话框、用 shell 能力的前提；不为了减少依赖或内存去屏蔽 Run、Startup 文件夹
    或 StartupApproved。要缩小启动项面，只走独立用户配置这条路径，不改登录本身。
 
+13. **显式续期只推迟自动注销。**
+   `pcwork_session renew` 把自动注销的截止时间往后推，单次上限 `idleRenewMaxSeconds`，
+   缺省等于 `idleCloseSeconds`。截止时间存绝对时刻、只往后推：普通活动不会把续期缩短，
+   续期也不会被普通活动抹掉。续期不改变让位规则（`slotYieldIdleSeconds`）与 `close` 语义，
+   agent 用完仍然立刻 `close`。续期只对已打开的桌面有效，别人的桌面不能续。
+
 ## 症状 → 判读
 
 | 观察 | 含义 |

@@ -190,6 +190,8 @@ test('pcwork_handoff 的动作齐全，且只接虚拟桌面', async () => {
 test('pcwork_session 能指定排队时长，回包里带桌面归属与排队名单', () => {
   const tool = tools.get('pcwork_session')
   assert.equal(tool.parameters.properties.waitMs.type, 'number')
+  assert.ok(tool.parameters.properties.action.enum.includes('renew'))
+  assert.equal(tool.parameters.properties.seconds.type, 'number')
   const lost = {
     open: true,
     sessionId: 3,
@@ -235,6 +237,31 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
     },
   }
   assert.deepEqual(validateJsonSchemaValue(tool.output.schema, occupied, 'value'), [])
+
+  // renew 的回包在状态上多一层 renewal：生效与没生效（idleCloseSeconds=0）都要过 schema
+  const renewed = {
+    open: true,
+    sessionId: 3,
+    idleSeconds: 12,
+    autoCloseInMs: 1788000,
+    desktop: { width: 1280, height: 800 },
+    slot: { state: 'open', sessionId: 3, mine: true, waiting: 0, waitingFor: [] },
+    renewal: { renewed: true, seconds: 1800, autoCloseInMs: 1788000 },
+  }
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, renewed, 'value'), [])
+  const notRenewed = { ...renewed, renewal: { renewed: false, seconds: 0, autoCloseInMs: 0, reason: 'idle_close_disabled' } }
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, notRenewed, 'value'), [])
+})
+
+test('pcwork_session renew 在桌面没开时报 session_closed，不假装续上了', async () => {
+  const tool = tools.get('pcwork_session')
+  await assert.rejects(
+    tool.execute({ action: 'renew', seconds: 60 }, undefined),
+    (error) => {
+      assert.equal(error.code, 'session_closed')
+      return true
+    },
+  )
 })
 
 test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {
@@ -277,6 +304,17 @@ test('sidecarCloseTimeoutMs 默认 30 秒并摊平到运行期选项', () => {
     userName: 'schema-test',
   }))
   assert.equal(options.sidecarCloseTimeoutMs, 30000)
+})
+
+test('idleRenewMaxSeconds 默认 1 小时并摊平到运行期选项', () => {
+  assert.equal(new Config({}).idleRenewMaxSeconds, 3600)
+  const options = resolveOptions(makeConfig({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'schema-test',
+  }))
+  assert.equal(options.idleRenewMaxSeconds, 3600)
 })
 
 test('browserDriver 默认 auto，只接三种驱动与 none', () => {

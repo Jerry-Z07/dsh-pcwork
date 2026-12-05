@@ -4,7 +4,7 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 | 工具 | 用途 |
 | --- | --- |
-| `pcwork_session` | 打开、关闭、查看或调整独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
+| `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
 | `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
 | `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
 | `pcwork_wait` | 把主桌面交还给用户，等待「继续」或「收工」。 |

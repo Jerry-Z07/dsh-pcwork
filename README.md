@@ -97,13 +97,15 @@ pcwork_session { action: "close" }
 
 动作要带上最近一次 `pcwork_snapshot` 或 `pcwork_ui tree` 返回的 `observation`。动作改变界面后旧编号立即作废，带旧编号会回 `stale`；`move` 不改变界面，编号可继续使用。
 
+独立桌面全机唯一，用完立刻 `pcwork_session close`。确实要跨过空闲注销的窗口继续用时才 `pcwork_session { action: "renew", seconds: 1800 }` 续期，单次上限 `idleRenewMaxSeconds`；续期不是留着桌面的理由。
+
 ## 工具
 
 PCWork 向 agent 注册 13 个 `pcwork_*` 工具。
 
 | 工具 | 用途 |
 | --- | --- |
-| `pcwork_session` | 打开、关闭、查看或调整独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
+| `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
 | `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
 | `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
 | `pcwork_wait` | 把主桌面交还给用户，等待「继续」或「收工」。 |

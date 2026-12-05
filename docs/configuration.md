@@ -51,6 +51,7 @@
 | `sessionAttempts` | `2` | 同一路线最多试几次；只对 `session_unavailable` 重试，不重试 `child_session_occupied` |
 | `sessionRetryDelayMs` | `15000` | 第 n 次重试前等 `n × 该值` 毫秒 |
 | `idleCloseSeconds` | `300` | 宿主静默多久自动注销子会话；`0` 关掉这条兜底 |
+| `idleRenewMaxSeconds` | `3600` | `pcwork_session renew` 的单次续期上限；更长的等待要分次续期 |
 | `sessionCtlName` | `pcwork-session-ctl.exe` | 名额查询 / 注销工具，独立于会话服务进程 |
 | `childSessionFile` | `child-session.json` | 旧版会话记录；租约接管后只在 `open` 时读一次做迁移，随即删除 |
 | `slotLeaseStaleMs` | `30000` | 租约心跳过期多久算「持有者失联」 |
@@ -158,7 +159,7 @@
 3. 子会话登录后，桌面服务通过 Run 项或 `ONLOGON` 任务连上命名管道。
 4. 工具调用走管道，预览走 `/pcwork/preview/stream.ws`。
 5. `pcwork_session close`：断管道，删登录项，停流进程，关会话服务，注销子会话，还租约。
-6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 300 秒）内没有宿主活动就自动执行第 5 步。
+6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 300 秒）内没有宿主活动就自动执行第 5 步。`pcwork_session renew` 可以把这条兜底的截止时间往后推，单次上限 `idleRenewMaxSeconds`；续期只推迟自动注销，不改变让位规则，也不会缩短之后的普通活动。
 
 全局只允许一个 active 子会话。只 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 owner 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
 
