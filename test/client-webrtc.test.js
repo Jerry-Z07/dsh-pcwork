@@ -79,8 +79,8 @@ function createCanvas() {
   }
 }
 
-function createVideo() {
-  return {
+function createVideo({ withFrameCallback = false } = {}) {
+  const video = {
     style: {},
     muted: false,
     playsInline: false,
@@ -100,10 +100,32 @@ function createVideo() {
       this.removed = true
     },
   }
+  if (withFrameCallback) {
+    let nextId = 1
+    const callbacks = new Map()
+    video.frameCallbacks = callbacks
+    video.requestVideoFrameCallback = (fn) => {
+      const id = nextId
+      nextId += 1
+      callbacks.set(id, fn)
+      return id
+    }
+    video.cancelVideoFrameCallback = (id) => {
+      callbacks.delete(id)
+    }
+    video.runFrameCallback = () => {
+      const first = callbacks.entries().next()
+      if (first.done) return false
+      callbacks.delete(first.value[0])
+      first.value[1](0, {})
+      return true
+    }
+  }
+  return video
 }
 
 /** 加载 client.js 的 factory，返回 __testing 与所有可观测的假对象。 */
-function loadClient({ withPeerConnection = true, withVideoDecoder = false, previewKey = 'test key' } = {}) {
+function loadClient({ withPeerConnection = true, withVideoDecoder = false, withVideoFrameCallback = false, previewKey = 'test key' } = {}) {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   const box = { loaded: null }
   const timers = createTimers()
@@ -244,7 +266,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, previ
     querySelector: () => ({}),
     createElement(tag) {
       if (tag === 'video') {
-        const video = createVideo()
+        const video = createVideo({ withFrameCallback: withVideoFrameCallback })
         videos.push(video)
         return video
       }
@@ -378,6 +400,58 @@ test('ontrack 后把视频帧画到画布并上报 live', async () => {
   assert.equal(env.canvas.draws.length, 1)
   assert.equal(env.canvas.draws[0][0], video)
   stop()
+})
+
+test('有视频帧回调时只在出新帧时绘制', async () => {
+  const env = loadClient({ withVideoFrameCallback: true })
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => assert.fail('不应回退'),
+  })
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+
+  const video = env.videos[0]
+  env.peers[0].ontrack({ streams: [{ id: 'remote' }], track: { kind: 'video' } })
+  assert.equal(env.frames.size(), 0, '有视频帧回调就不排 rAF')
+  assert.equal(video.frameCallbacks.size, 1, '等第一帧视频帧')
+
+  video.readyState = 2
+  video.videoWidth = 640
+  video.videoHeight = 480
+  assert.equal(video.runFrameCallback(), true)
+  assert.equal(env.canvas.width, 640)
+  assert.equal(env.canvas.height, 480)
+  assert.equal(env.canvas.draws.length, 1)
+  assert.equal(video.frameCallbacks.size, 1, '画完继续等下一帧')
+
+  // 没有新帧就不画：165 Hz 的屏幕不会把同一帧重复拷贝
+  assert.equal(env.canvas.draws.length, 1)
+
+  stop()
+  assert.equal(video.frameCallbacks.size, 0, 'stop() 取消挂起的帧回调')
+})
+
+test('镜像画布只在源画布出新帧时重画', () => {
+  const env = loadClient()
+  const target = createCanvas()
+  const stop = env.api.mirrorCanvas(target, env.canvas)
+  assert.equal(target.draws.length, 1, '先画一次当前内容')
+  assert.equal(target.width, env.canvas.width)
+
+  // 源画布没有新帧，镜像不跟着屏幕刷新率重画
+  assert.equal(target.draws.length, 1)
+
+  env.canvas.width = 800
+  env.canvas.height = 600
+  env.api.bumpCanvasFrame(env.canvas)
+  assert.equal(target.draws.length, 2)
+  assert.equal(target.width, 800)
+  assert.equal(target.height, 600)
+
+  stop()
+  env.api.bumpCanvasFrame(env.canvas)
+  assert.equal(target.draws.length, 2, '取消订阅后不再重画')
 })
 
 test('8 秒内没有 ontrack 触发 onFallback 并清理连接', () => {
