@@ -40,6 +40,12 @@ internal static class HelperStub
     private static extern bool GetCursorPos(out POINT p);
 
     [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetCursorInfo(ref CURSORINFO info);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);
+
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -116,6 +122,12 @@ internal static class HelperStub
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT ptScreenPos; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
 
     private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
@@ -448,6 +460,9 @@ internal static class HelperStub
                     + ",\"closeRequested\":" + (SessionBadge.CloseRequested() ? "true" : "false"));
             }
 
+            if (cmd == "cursor")
+                return Reply(id, true, CursorJson());
+
             if (cmd == "snapshot")
             {
                 string path = ArgSnapshotPath(id);
@@ -720,6 +735,62 @@ internal static class HelperStub
         string dir = _framesDir != null ? _framesDir : Path.Combine(Path.GetTempPath(), "pcwork-frames");
         Directory.CreateDirectory(dir);
         return Path.Combine(dir, "shot_" + id + "_" + DateTime.Now.ToString("HHmmssfff") + ".png");
+    }
+
+    /// <summary>
+    /// 当前系统光标的位图与热点：接手页按这个在本地绘制，位置即时、形状与桌面一致。
+    /// 光标被隐藏（全屏播放之类）时只回 visible:false。
+    /// </summary>
+    private static string CursorJson()
+    {
+        CURSORINFO cursor = new CURSORINFO();
+        cursor.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+        if (!GetCursorInfo(ref cursor) || (cursor.flags & 1) == 0 || cursor.hCursor == IntPtr.Zero)
+            return "\"visible\":false";
+        ICONINFO icon;
+        if (!GetIconInfo(cursor.hCursor, out icon))
+            return "\"visible\":false";
+        string image;
+        uint hash;
+        int width;
+        int height;
+        try
+        {
+            // Icon.FromHandle 不接管句柄，Dispose 不会销毁桌面正在用的光标
+            using (Icon glyph = Icon.FromHandle(cursor.hCursor))
+            using (Bitmap bmp = glyph.ToBitmap())
+            {
+                width = bmp.Width;
+                height = bmp.Height;
+                using (MemoryStream stream = new MemoryStream())
+                {
+                    bmp.Save(stream, ImageFormat.Png);
+                    byte[] bytes = stream.ToArray();
+                    hash = Fnv1a(bytes);
+                    image = Convert.ToBase64String(bytes);
+                }
+            }
+        }
+        finally
+        {
+            if (icon.hbmMask != IntPtr.Zero) DeleteObject(icon.hbmMask);
+            if (icon.hbmColor != IntPtr.Zero) DeleteObject(icon.hbmColor);
+        }
+        return "\"visible\":true,\"hash\":\"" + hash.ToString("x8") + "\""
+            + ",\"hotspotX\":" + icon.xHotspot + ",\"hotspotY\":" + icon.yHotspot
+            + ",\"width\":" + width + ",\"height\":" + height
+            + ",\"image\":\"" + image + "\"";
+    }
+
+    private static uint Fnv1a(byte[] bytes)
+    {
+        uint hash = 2166136261u;
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            hash ^= bytes[i];
+            hash *= 16777619u;
+        }
+        return hash;
     }
 
     private static void SaveScreen(string path)

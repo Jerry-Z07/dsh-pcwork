@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { remoteViewerPage } from '../lib/remote-viewer.js'
+import { VIEWER_CSP } from '../lib/session.js'
 
 test('同一张票在别的窗口打开时，旧页面停止重连', () => {
   const html = remoteViewerPage({ secureKey: 'test-key' })
@@ -29,11 +30,36 @@ test('指针锁定被拒时改用绝对坐标接管，状态栏说明指针可�
   assert.match(html, /已接管鼠标键盘（浏览器禁用了指针锁定，鼠标指针保持可见）/)
 })
 
+test('指针锁定保留系统鼠标加速，手感与主桌面一致', () => {
+  const html = remoteViewerPage()
+  assert.doesNotMatch(html, /unadjustedMovement/)
+  assert.match(html, /var result = canvas\.requestPointerLock\(\);/)
+})
+
 test('环境声明拒绝指针锁定时，第一次点击直接接管并转发', () => {
   const html = remoteViewerPage()
   assert.match(html, /navigator\.permissions\.query\(\{ name: 'pointer-lock' \}\)/)
-  assert.match(html, /if \(!lockBlocked\) \{/)
-  assert.match(html, /\n      enterUnlocked\(\);/)
+  assert.match(html, /if \(lockBlocked\) enterUnlocked\(\);/)
+  assert.match(html, /else lockPointer\(\);/)
+})
+
+test('首次接管只捕获，Esc 脱离后重新接管的那一下照样转发', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /var tookOver = false;/)
+  assert.match(html, /if \(!lockBlocked && !tookOver\) \{/)
+  assert.match(html, /tookOver = true;/)
+})
+
+test('按下与抬起按按钮配对，没有锁定时也能收到抬起', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /var pressedButtons = \{ left: false, middle: false, right: false \};/)
+  assert.match(html, /pressedButtons\[name\] = true;/)
+  assert.match(html, /if \(pressedButtons\[name\] !== true\) return;/)
+})
+
+test('无锁定接管时系统光标保持可见', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /body\.unlocked canvas \{ cursor: default; \}/)
 })
 
 test('无锁定接管时 Esc 照常发给桌面', () => {
@@ -47,6 +73,12 @@ test('没接管时鼠标划过画布不发移动，滚轮也不转发', () => {
   assert.match(html, /canvas\.addEventListener\('wheel', function \(event\) \{\n    if \(!captured\) return;/)
 })
 
+test('接手页的 CSP 放行光标位图，其余资源仍然只认自己', () => {
+  assert.match(VIEWER_CSP, /img-src data:;/)
+  assert.match(VIEWER_CSP, /default-src 'none';/)
+  assert.match(VIEWER_CSP, /connect-src 'self'/)
+})
+
 test('视频解码走共享背压控制器，内联源码可解析', () => {
   const html = remoteViewerPage()
   assert.match(html, /function createDecodeBackpressure/)
@@ -57,4 +89,17 @@ test('视频解码走共享背压控制器，内联源码可解析', () => {
   const match = html.match(/<script>([\s\S]*?)<\/script>/)
   assert.notEqual(match, null)
   assert.doesNotThrow(() => new Function(match[1]))
+})
+
+test('拿到桌面光标形状后按真实位图绘制，拿不到保留内置箭头', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /<img id="cursorShape" alt="">/)
+  assert.match(html, /cursorImage\.src = 'data:image\/png;base64,' \+ message\.image;/)
+  assert.match(html, /cursorImage\.style\.transform = 'translate\('/)
+  assert.match(html, /cursorNode\.classList\.add\('shape'\)/)
+  assert.match(html, /if \(cursorTimer === 0\) cursorTimer = setInterval\(pollCursor, 100\);/)
+  assert.match(html, /cursorImage\.addEventListener\('error', function \(\) \{ cursorNode\.classList\.remove\('shape'\); \}\);/)
+  assert.match(html, /send\(\{ type: 'cursor' \}\)/)
+  // 桌面把光标藏起来时不推形状，页面保留上一个，指针位置一直看得见
+  assert.match(html, /function applyCursorShape\(message\) \{\n    if \(typeof message\.image !== 'string' \|\| message\.image\.length === 0\) return;/)
 })

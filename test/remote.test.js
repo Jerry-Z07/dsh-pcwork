@@ -89,6 +89,7 @@ function makeSession(overrides = {}) {
     inputOnly: overrides.inputOnly === true,
     initialMeta: overrides.initialMeta,
     probe: overrides.probe ?? (async () => ({ url: 'https://example.test', passwordInputs: 0 })),
+    cursorShape: overrides.cursorShape,
     ticketTtlMs: overrides.ticketTtlMs ?? 60_000,
     reconnectGraceMs: overrides.reconnectGraceMs ?? 10_000,
     maxBufferedBytes: overrides.maxBufferedBytes ?? MAX_BUFFERED_BYTES,
@@ -372,4 +373,64 @@ test('inputOnly：不建帧源，hello 声明输入通道，用户输入与释�
   assert.equal(recaptured.epoch, 3)
   assert.equal(viewer.messages().at(-1).type, 'control')
   assert.equal(viewer.messages().at(-1).holder, 'user')
+})
+test('接手页要光标形状时按 hash 去重推送，形状没变不再发', async (t) => {
+  const shapes = [
+    { visible: true, hash: 'a1', hotspotX: 1, hotspotY: 2, width: 32, height: 32, image: 'AAAA' },
+    { visible: true, hash: 'a1', hotspotX: 1, hotspotY: 2, width: 32, height: 32, image: 'AAAA' },
+    { visible: true, hash: 'b2', hotspotX: 0, hotspotY: 0, width: 32, height: 32, image: 'BBBB' },
+  ]
+  let index = 0
+  const { session } = makeSession({
+    cursorShape: async () => shapes[Math.min(index, shapes.length - 1)] ?? null,
+  })
+  t.after(() => session.dispose())
+  const viewer = fakeViewer()
+  session.attachViewer(viewer)
+  viewer.deliver({ type: 'ready' })
+  const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+  viewer.deliver({ type: 'cursor' })
+  await flush()
+  index = 1
+  viewer.deliver({ type: 'cursor' })
+  await flush()
+  index = 2
+  viewer.deliver({ type: 'cursor' })
+  await flush()
+
+  const shapesSent = viewer.messages().filter((message) => message.type === 'cursor')
+  assert.equal(shapesSent.length, 2)
+  assert.equal(shapesSent[0].hash, 'a1')
+  assert.equal(shapesSent[0].image, 'AAAA')
+  assert.equal(shapesSent[0].hotspotY, 2)
+  assert.equal(shapesSent[1].hash, 'b2')
+  assert.equal(shapesSent[1].image, 'BBBB')
+})
+
+test('桌面把光标藏起来时推 null，接手页保持上一个形状', async (t) => {
+  const { session } = makeSession({
+    cursorShape: async () => null,
+  })
+  t.after(() => session.dispose())
+  const viewer = fakeViewer()
+  session.attachViewer(viewer)
+  viewer.deliver({ type: 'ready' })
+  viewer.deliver({ type: 'cursor' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(viewer.messages().filter((message) => message.type === 'cursor').length, 0)
+})
+
+test('没有形状来源或查询失败时，接手页收不到光标消息', async (t) => {
+  const { session } = makeSession({
+    cursorShape: async () => { throw new Error('helper 掉线') },
+  })
+  t.after(() => session.dispose())
+  const viewer = fakeViewer()
+  session.attachViewer(viewer)
+  viewer.deliver({ type: 'ready' })
+  viewer.deliver({ type: 'cursor' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(viewer.messages().filter((message) => message.type === 'cursor').length, 0)
+  assert.equal(viewer.closed, null)
 })

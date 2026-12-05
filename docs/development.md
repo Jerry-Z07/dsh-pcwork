@@ -126,7 +126,7 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 - 侧车只在快照时需要抓帧缓冲，1080p 约 28MB、1440p 约 46MB。60 秒没有快照就释放，并压一次 LOH 让页真正退回系统；下一次快照重新分配。开关是 `Sidecar.cs` 的 `CaptureIdleReleaseMs`。
 - Medium broker 300 秒没有收到命令就退出，下次动作再拉起。High broker 不设空闲退出，起它要用户点一次 UAC。开关是 `lib/desktop.js` 的 `MEDIUM_IDLE_SECONDS`，传给原生的是 `--idle-timeout`。
-- 输入热路径查安全桌面状态最多等 300ms，超时按不在安全桌面放行，查询继续在后台补。启动器管道抖动时不会让每次按键跟着卡到 2.5 秒。开关是 `lib/session.js` 的 `SECURE_INPUT_STATE_WAIT_MS`。
+- 输入热路径查安全桌面状态最多等 40ms，超时按不在安全桌面放行，查询继续在后台补。状态缓存 1.2 秒，所以空闲后的第一下输入才付这笔钱，等太久会直接表现为点击延迟。开关是 `lib/session.js` 的 `SECURE_INPUT_STATE_WAIT_MS`。
 
 ---
 
