@@ -104,10 +104,10 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 验证时打开独立桌面，在子会话里执行 `Start-Process notepad -Verb RunAs`。预览页应显示安全桌面；点「是」或「否」后，`consent.exe` 退出，helper 停止，覆盖层自动收起。2026-11-29 已用 session 26 实测通过，2026-12-06 用 session 24 复测了抓帧、鼠标点击「是」和 Alt+Y；面板和画中画所在的 `dsh-app://app` 跨 origin 路径还需要在真实 DSH 面板再验证一次。
 
-2026-12-06 复测补充：
+安全桌面实现的约束：
 
 - 安全桌面上 `SendInput` 需要先 `OpenInputDesktop` 再 `SetThreadDesktop`，否则按键和点击会被静默丢弃。`OpenDesktop("winsta0\\Winlogon")` 这种写法取不到桌面，桌面名在 `Winlogon` 窗口站里就叫 `Winlogon`。UAC 可能在 helper 启动后才切到 `Winlogon`，helper 每轮重新读当前输入桌面名，变化时重新绑定；`stage/open/openError/bound/bindError/name/switched` 写进 `secure-desktop/s<会话>/attach.json`，安全桌面上没有控制台，这是唯一的取证入口。
-- 启动器按「装载它的实例」记安全桌面会话：每个插件实例带自己的 token 与目录，arm 只清理本实例上一轮报过的会话，stop 只停本实例的 helper。改动前一个实例 arm 会把别的实例正在用的 helper 当成过期会话杀掉，多个 DSH 会话同时开着时 UAC 覆盖层会来回消失。
+- 启动器按「装载它的实例」记安全桌面会话：每个插件实例带自己的 token 与目录，arm 只清理本实例上一轮报过的会话，stop 只停本实例的 helper；否则一个实例 arm 会把别的实例正在用的 helper 当成过期会话杀掉，多个 DSH 会话同时开着时 UAC 覆盖层会来回消失。
 - 单元测试不碰本机启动器：`npm test` 用 `--import ./test-support/isolate-launcher.js` 把 `PCWORK_LAUNCHER_PIPE` 指到按进程命名的假服务，装载、停用和安全桌面查询由它应答，拉起进程一律回 `launcher_absent`。因此跑测试不会收掉正在进行的 UAC helper；`test:live`、`test:desktop` 这类 e2e 脚本不加这个预加载。
 - 安全桌面消失后 helper 抓帧失败会留下 `failed: true` 的旧状态文件，`state()` 对它不做新鲜度判定，覆盖层会一直挂着。改状态判定时保留这条例外，否则抓帧卡住时覆盖层会闪。
 
