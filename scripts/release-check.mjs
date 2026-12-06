@@ -3,7 +3,7 @@
 // 真机 e2e 依赖本机桌面与子会话名额，默认不跑，用 --e2e=live,remote,desktop,app 指定。
 
 import { spawnSync } from 'node:child_process'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -223,15 +223,16 @@ await step('导出目标与 dsh 声明', async () => {
 })
 
 await step('README 工具表与注册工具一致', async () => {
-  const source = await readFile(join(root, 'lib/index.js'), 'utf8')
-  const registered = new Set([...source.matchAll(/name: '(pcwork_[a-z_]+)'/g)].map((match) => match[1]))
+  const files = (await readdir(join(root, 'lib'))).filter((file) => /^tools-.*\.js$/.test(file))
+  const sources = await Promise.all(files.map((file) => readFile(join(root, 'lib', file), 'utf8')))
+  const registered = new Set([...sources.join('\n').matchAll(/name: '(pcwork_[a-z_]+)'/g)].map((match) => match[1]))
   const readme = await readFile(join(root, 'README.md'), 'utf8')
   const section = readme.slice(readme.indexOf('## 工具'), readme.indexOf('## 界面'))
   const documented = new Set([...section.matchAll(/^\| `(pcwork_[a-z_]+)`/gm)].map((match) => match[1]))
   const missing = [...registered].filter((name) => !documented.has(name))
   const stale = [...documented].filter((name) => !registered.has(name))
   if (missing.length > 0) throw new Error(`README 工具表缺少 ${missing.join('、')}`)
-  if (stale.length > 0) throw new Error(`README 工具表里的 ${stale.join('、')} 已不在 lib/index.js`)
+  if (stale.length > 0) throw new Error(`README 工具表里的 ${stale.join('、')} 已不在 lib/tools-*.js`)
   const claim = readme.match(/注册 (\d+) 个/)
   if (claim === null) throw new Error('README 没有写注册工具数量')
   if (Number(claim[1]) !== registered.size) throw new Error(`README 写注册 ${claim[1]} 个，实际 ${registered.size} 个`)

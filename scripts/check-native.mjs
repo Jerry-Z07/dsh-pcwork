@@ -5,11 +5,23 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 
 const components = [
-  ['pcwork-sidecar.exe', ['native/sidecar']],
-  ['pcwork-session-ctl.exe', ['native/session']],
-  ['pcwork-helper.exe', ['native/helper']],
-  ['pcwork-stream.exe', ['native/encode/stream_server.cpp']],
-  ['pcwork-desktop.exe', ['native/desktop']],
+  ['pcwork-sidecar.exe', ['native/sidecar', 'native/common']],
+  ['pcwork-session-ctl.exe', ['native/session', 'native/common']],
+  ['pcwork-helper.exe', ['native/helper', 'native/common']],
+  ['pcwork-stream.exe', [
+    'native/encode/stream_server.cpp',
+    'native/encode/encoder.h',
+    'native/encode/encoder_util.h',
+    'native/encode/encoder_nvenc.cpp',
+    'native/encode/encoder_nvenc.h',
+    'native/encode/encoder_vpl.cpp',
+    'native/encode/encoder_vpl.h',
+    'native/encode/encoder_amf.cpp',
+    'native/encode/encoder_amf.h',
+    'native/encode/mft_encoder.cpp',
+    'native/encode/mft_encoder.h',
+  ]],
+  ['pcwork-desktop.exe', ['native/desktop', 'native/common']],
   ['pcwork-launch.exe', ['native/launch']],
 ]
 

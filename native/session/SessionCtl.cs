@@ -177,8 +177,8 @@ internal static class SessionCtl
                         .Append(",\"station\":").Append(Quote(Marshal.PtrToStringUni(info.pWinStationName)))
                         .Append(",\"state\":").Append(Quote(StateName(info.State)))
                         .Append(",\"code\":").Append(info.State)
-                        .Append(",\"user\":").Append(Quote(UserOf(info.SessionId)))
-                        .Append(",\"domain\":").Append(Quote(DomainOf(info.SessionId)))
+                        .Append(",\"user\":").Append(Quote(UserOf((uint)info.SessionId)))
+                        .Append(",\"domain\":").Append(Quote(DomainOf((uint)info.SessionId)))
                         .Append('}');
                 }
             }
@@ -304,7 +304,7 @@ internal static class SessionCtl
             {
                 IntPtr item = new IntPtr(buffer.ToInt64() + i * size);
                 WTS_SESSION_INFO info = (WTS_SESSION_INFO)Marshal.PtrToStructure(item, typeof(WTS_SESSION_INFO));
-                if (info.SessionId == sessionId) { found = true; break; }
+                if (info.SessionId == (int)sessionId) { found = true; break; }
             }
         }
         finally
@@ -324,13 +324,6 @@ internal static class SessionCtl
         return 1;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WTS_SESSION_INFO
-    {
-        public uint SessionId;
-        public IntPtr pWinStationName;
-        public int State;
-    }
 
     private static string UserOf(uint sessionId) { return SessionString(sessionId, WTSUserName); }
 
@@ -378,35 +371,7 @@ internal static class SessionCtl
     /** 令牌完整性级别（TokenIntegrityLevel）：RID 最后四字节就是级别 */
     private static string TokenIntegrity()
     {
-        IntPtr token;
-        if (!OpenProcessToken(GetCurrentProcess(), 0x0008 /*TOKEN_QUERY*/, out token)) return "?";
-        try
-        {
-            int len;
-            GetTokenInformation(token, 25 /*TokenIntegrityLevel*/, IntPtr.Zero, 0, out len);
-            if (len <= 0) return "?";
-            IntPtr buffer = Marshal.AllocHGlobal(len);
-            try
-            {
-                if (!GetTokenInformation(token, 25, buffer, len, out len)) return "?";
-                IntPtr sid = Marshal.ReadIntPtr(buffer, 0);
-                if (sid == IntPtr.Zero) return "?";
-                int count = Marshal.ReadByte(sid, 1);
-                if (count <= 0) return "?";
-                int rid = Marshal.ReadInt32(sid, 8 + 4 * (count - 1));
-                string name;
-                if (rid == 0x0000) name = "Untrusted";
-                else if (rid == 0x1000) name = "Low";
-                else if (rid == 0x2000) name = "Medium";
-                else if (rid == 0x2100) name = "MediumPlus";
-                else if (rid == 0x3000) name = "High";
-                else if (rid == 0x4000) name = "System";
-                else name = "Other";
-                return name + "(0x" + rid.ToString("x") + ")";
-            }
-            finally { Marshal.FreeHGlobal(buffer); }
-        }
-        finally { CloseHandle(token); }
+        return Token.Integrity();
     }
 
     /** 令牌里强制标签的原始 SID，例如 S-1-16-8192；拿不到就是 ? */

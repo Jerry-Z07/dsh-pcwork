@@ -100,26 +100,30 @@ $desktop = Join-Path $OutDir "pcwork-desktop.exe"
 
 Invoke-Native $csc @(
   "/nologo", "/target:winexe", "/out:$sidecar",
-  "native\sidecar\Sidecar.cs",
+  "native\sidecar\Sidecar.cs", "native\sidecar\Sidecar.Diagnostics.cs", "native\sidecar\Sidecar.Rdp.cs",
+  "native\sidecar\Sidecar.Session.cs", "native\common\Json.cs", "native\common\Token.cs",
   "/r:System.Drawing.dll", "/r:System.Security.dll"
 )
 
 Invoke-Native $csc @(
   "/nologo", "/target:winexe", "/out:$helper",
-  "native\helper\Helper.cs", "native\helper\Badge.cs",
+  "native\helper\Helper.cs", "native\helper\Helper.Exec.cs", "native\helper\Helper.Input.cs",
+  "native\helper\Helper.SecureDesktop.cs", "native\helper\Helper.Ui.cs", "native\helper\Badge.cs", "native\common\Json.cs",
+  "native\common\OverlayNative.cs", "native\common\OverlayWindow.cs",
   "/r:System.Drawing.dll",
   "/r:$uiaClient", "/r:$uiaTypes", "/r:$windowsBase"
 )
 
 Invoke-Native $csc @(
   "/nologo", "/target:exe", "/out:$launch",
-  "native\launch\Launch.cs",
+  "native\launch\Launch.cs", "native\launch\Launch.Install.cs", "native\launch\Launch.Service.cs",
+  "native\launch\Launch.SecureDesktop.cs", "native\launch\Launch.SpawnToken.cs", "native\launch\Launch.Pipe.cs",
   "/r:System.Security.dll"
 )
 
 Invoke-Native $csc @(
   "/nologo", "/target:exe", "/out:$sessionCtl",
-  "native\session\SessionCtl.cs"
+  "native\session\SessionCtl.cs", "native\common\Token.cs"
 )
 
 Invoke-Native $csc @(
@@ -128,8 +132,10 @@ Invoke-Native $csc @(
   "/r:$uiaClient", "/r:$uiaTypes", "/r:$windowsBase",
   "/r:$winmd", "/r:$winRuntime",
   "/r:$facadeRuntime", "/r:$facadeInterop",
-  "native\desktop\Broker.cs", "native\desktop\Native.cs", "native\desktop\Support.cs", "native\desktop\Lanes.cs",
-  "native\desktop\Capture.cs", "native\desktop\Pipe.cs", "native\desktop\Hud.cs"
+  "native\desktop\Broker.cs", "native\desktop\Broker.Service.Capture.cs", "native\desktop\Broker.Service.Input.cs",
+  "native\desktop\Broker.Service.Ui.cs", "native\desktop\Native.cs", "native\common\Json.cs", "native\desktop\Lanes.cs",
+  "native\desktop\Capture.cs", "native\desktop\Pipe.cs", "native\desktop\Hud.cs",
+  "native\common\OverlayNative.cs", "native\common\OverlayWindow.cs"
 )
 
 $clArgs = @(
@@ -149,8 +155,9 @@ Invoke-Native "cl.exe" ($clArgs + @(
 ) + $libs)
 
 Invoke-Native "cl.exe" ($clArgs + @(
-  "native\encode\stream_server.cpp",
-  "/Fo:$OutDir\stream_server.obj",
+  "native\encode\stream_server.cpp", "native\encode\encoder_nvenc.cpp",
+  "native\encode\encoder_vpl.cpp", "native\encode\encoder_amf.cpp", "native\encode\mft_encoder.cpp",
+  "/Fo:$OutDir\",
   "/Fe:$OutDir\pcwork-stream.exe",
   "/link"
 ) + $libs)

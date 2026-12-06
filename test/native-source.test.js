@@ -1,0 +1,45 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const native = join(root, 'native')
+const skipped = new Set(['winrt', 'third_party', 'tools', 'out'])
+
+function sourceFiles(dir) {
+  const files = []
+  for (const name of readdirSync(dir)) {
+    if (skipped.has(name)) continue
+    const path = join(dir, name)
+    if (statSync(path).isDirectory()) files.push(...sourceFiles(path))
+    else if (name.endsWith('.cs')) files.push(path)
+  }
+  return files
+}
+
+test('手写 C# 的 COM 接口都保留 ComImport 与 Guid 特性', () => {
+  for (const file of sourceFiles(native)) {
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+    lines.forEach((line, index) => {
+      if (!/^\s*(?:private|internal|public)?\s*interface\s+I[A-Za-z0-9_]+\s*$/.test(line)) return
+      const attributes = lines.slice(Math.max(0, index - 6), index).join('\n')
+      assert.match(attributes, /\[ComImport/, `${relative(root, file)}:${index + 1} 缺少 ComImport`)
+      assert.match(attributes, /Guid\("/, `${relative(root, file)}:${index + 1} 缺少 Guid`)
+    })
+  }
+})
+
+test('侧车密码写入失败时返回凭据错误而不是继续连接', () => {
+  const source = readFileSync(join(native, 'sidecar', 'Sidecar.Session.cs'), 'utf8')
+  const match = source.match(/ClearTextPassword failed[\s\S]{0,500}?return 11;/)
+  assert.ok(match, '密码写入失败的 catch 应提前返回')
+  assert.match(match[0], /EmitError\("credential_unavailable"/)
+})
+
+test('安全桌面循环每轮重新绑定当前输入桌面', () => {
+  const source = readFileSync(join(native, 'helper', 'Helper.SecureDesktop.cs'), 'utf8')
+  assert.match(source, /while \(!File\.Exists\(Path\.Combine\(sessionDir, "stop"\)\)\)[\s\S]{0,400}?AttachSecureDesktopInput\(sessionDir\)/)
+  assert.match(source, /\\"desktop\\":/)
+})

@@ -59,13 +59,13 @@ internal static class Hud
     private static bool _started;
     private static IntPtr _hwnd;
     private static Thread _thread;
-    private static WndProcDelegate _proc;
+    private static OverlayWndProc _proc;
     private static float _scale = 1f;
     private static int _width = BaseWidth;
     private static int _height = BaseHeight;
     private static int _lastError;
     private static IntPtr _btnHwnd;
-    private static WndProcDelegate _btnProc;
+    private static OverlayWndProc _btnProc;
     private static bool _waiting;
     private static string _click;
     private static int _hover = -1;
@@ -77,167 +77,17 @@ internal static class Hud
     private static int _until;
     private static int _ttlMs = 30000;
 
-    private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WNDCLASSEX
-    {
-        public uint cbSize;
-        public uint style;
-        public IntPtr lpfnWndProc;
-        public int cbClsExtra;
-        public int cbWndExtra;
-        public IntPtr hInstance;
-        public IntPtr hIcon;
-        public IntPtr hCursor;
-        public IntPtr hbrBackground;
-        public string lpszMenuName;
-        public string lpszClassName;
-        public IntPtr hIconSm;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RECT
-    {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MONITORINFO
-    {
-        public uint cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PAINTSTRUCT
-    {
-        public IntPtr hdc;
-        public bool fErase;
-        public RECT rcPaint;
-        public bool fRestore;
-        public bool fIncUpdate;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
-        public byte[] rgbReserved;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MSG
-    {
-        public IntPtr hwnd;
-        public uint message;
-        public IntPtr wParam;
-        public IntPtr lParam;
-        public uint time;
-        public int ptX;
-        public int ptY;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TRACKMOUSEEVENT
-    {
-        public uint cbSize;
-        public uint dwFlags;
-        public IntPtr hwndTrack;
-        public uint dwHoverTime;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int X;
-        public int Y;
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern ushort RegisterClassEx(ref WNDCLASSEX clasp);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreateWindowEx(int exStyle, string className, string windowName, int style,
-        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr BeginPaint(IntPtr hwnd, out PAINTSTRUCT paint);
-
-    [DllImport("user32.dll")]
-    private static extern bool EndPaint(IntPtr hwnd, ref PAINTSTRUCT paint);
-
-    [DllImport("user32.dll")]
-    private static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hwnd, int cmd);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
-
-    [DllImport("user32.dll")]
-    private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern int GetMessage(out MSG msg, IntPtr hwnd, uint filterMin, uint filterMax);
-
-    [DllImport("user32.dll")]
-    private static extern bool TranslateMessage(ref MSG msg);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr DispatchMessage(ref MSG msg);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetTimer(IntPtr hwnd, IntPtr id, uint elapse, IntPtr proc);
-
-    [DllImport("user32.dll")]
-    private static extern bool KillTimer(IntPtr hwnd, IntPtr id);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out POINT point);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr LoadCursorW(IntPtr instance, IntPtr name);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetCursor(IntPtr cursor);
-
-    [DllImport("user32.dll")]
-    private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT track);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandleW(string name);
 
     /// <summary>逻辑像素换物理像素（按牌子所在显示器的 DPI）。</summary>
     private static int Px(int value)
     {
-        return (int)Math.Round(value * _scale);
+        return OverlayWindow.Px(value, _scale);
     }
 
     /// <summary>把一句可能带换行、又太长的话压成一行，超长截断加省略号。</summary>
     private static string OneLine(string text, int max)
     {
-        if (string.IsNullOrEmpty(text)) return "";
-        string flat = text.Replace("\r", " ").Replace("\n", " ").Replace("\t", " ").Trim();
-        while (flat.Contains("  ")) flat = flat.Replace("  ", " ");
-        if (flat.Length <= max) return flat;
-        return flat.Substring(0, max - 1) + "…";
+        return OverlayWindow.OneLine(text, max);
     }
 
     /// <summary>起一次 UI 线程。重复调用无副作用。</summary>
@@ -257,53 +107,27 @@ internal static class Hud
     private static void Pump()
     {
         _proc = WndProc;
-        WNDCLASSEX clasp = new WNDCLASSEX();
-        clasp.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
-        clasp.style = 0;
-        clasp.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_proc);
-        clasp.lpszClassName = "PcworkHudWindow";
-        clasp.hInstance = GetModuleHandleW(null);
-        try
-        {
-            if (RegisterClassEx(ref clasp) == 0) _lastError = Marshal.GetLastWin32Error();
-        }
-        catch (Exception ex) { _lastError = ex.HResult; }
+        int error;
+        if (!OverlayWindow.Register("PcworkHudWindow", _proc, out error)) _lastError = error;
 
         // 不分层：常量 alpha 会让下层画面透上来，白底页面上笔画看着发虚
         int exStyle = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        _hwnd = CreateWindowEx(exStyle, "PcworkHudWindow", "PCWork", WS_POPUP, 0, 0, _width, _height,
-            IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
+        _hwnd = OverlayWindow.Create("PcworkHudWindow", exStyle, _width, _height, out error);
         if (_hwnd == IntPtr.Zero)
         {
-            _lastError = Marshal.GetLastWin32Error();
+            _lastError = error;
             return;
         }
 
         // 按钮条是另一个窗口：牌子本身必须保持穿透，只有这块小条吃点击，
         // 而且要能拿到鼠标消息，所以不能带 WS_EX_TRANSPARENT。
         _btnProc = ButtonProc;
-        WNDCLASSEX btnClass = new WNDCLASSEX();
-        btnClass.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
-        btnClass.style = 0;
-        btnClass.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_btnProc);
-        btnClass.lpszClassName = "PcworkHudButtons";
-        btnClass.hInstance = GetModuleHandleW(null);
-        try
-        {
-            if (RegisterClassEx(ref btnClass) == 0) _lastError = Marshal.GetLastWin32Error();
-        }
-        catch (Exception ex) { _lastError = ex.HResult; }
+        if (!OverlayWindow.Register("PcworkHudButtons", _btnProc, out error)) _lastError = error;
         int btnExStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        _btnHwnd = CreateWindowEx(btnExStyle, "PcworkHudButtons", "PCWork", WS_POPUP, 0, 0, _btnWidth, _btnHeight,
-            IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
-        if (_btnHwnd == IntPtr.Zero) _lastError = Marshal.GetLastWin32Error();
+        _btnHwnd = OverlayWindow.Create("PcworkHudButtons", btnExStyle, _btnWidth, _btnHeight, out error);
+        if (_btnHwnd == IntPtr.Zero) _lastError = error;
 
-        MSG msg;
-        while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
-        {
-            TranslateMessage(ref msg);
-            DispatchMessage(ref msg);
-        }
+        OverlayWindow.Run();
     }
 
     private static IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -315,7 +139,7 @@ internal static class Hud
         }
         if (msg == WM_APP_HIDE)
         {
-            ShowWindow(hwnd, SW_HIDE);
+            OverlayNative.ShowWindow(hwnd, SW_HIDE);
             lock (Sync) { _visible = false; }
             return IntPtr.Zero;
         }
@@ -327,27 +151,27 @@ internal static class Hud
                 lock (Sync) { expired = _visible && !_waiting && unchecked(Environment.TickCount - _until) > 0; }
                 if (expired)
                 {
-                    KillTimer(hwnd, new IntPtr(2));
-                    ShowWindow(hwnd, SW_HIDE);
+                    OverlayNative.KillTimer(hwnd, new IntPtr(2));
+                    OverlayNative.ShowWindow(hwnd, SW_HIDE);
                     lock (Sync) { _visible = false; }
-                    if (_btnHwnd != IntPtr.Zero) PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
+                    if (_btnHwnd != IntPtr.Zero) OverlayNative.PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
                 }
                 return IntPtr.Zero;
             }
-            KillTimer(hwnd, new IntPtr(1));
-            ShowWindow(hwnd, SW_HIDE);
+            OverlayNative.KillTimer(hwnd, new IntPtr(1));
+            OverlayNative.ShowWindow(hwnd, SW_HIDE);
             lock (Sync) { _visible = false; _waiting = false; }
-            if (_btnHwnd != IntPtr.Zero) PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
+            if (_btnHwnd != IntPtr.Zero) OverlayNative.PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
             return IntPtr.Zero;
         }
         if (msg == 0x000F) // WM_PAINT
         {
             PAINTSTRUCT ps;
-            BeginPaint(hwnd, out ps);
-            EndPaint(hwnd, ref ps);
+            OverlayNative.BeginPaint(hwnd, out ps);
+            OverlayNative.EndPaint(hwnd, ref ps);
             return IntPtr.Zero;
         }
-        return DefWindowProc(hwnd, msg, wParam, lParam);
+        return OverlayNative.DefWindowProc(hwnd, msg, wParam, lParam);
     }
 
     private static void Paint(IntPtr hwnd)
@@ -398,27 +222,27 @@ internal static class Hud
     /// <summary>把牌子摆到目标窗口所在显示器的右上角，尺寸按这块显示器的 DPI 定。</summary>
     private static void Place(IntPtr target, IntPtr self)
     {
-        IntPtr monitor = MonitorFromWindow(target == IntPtr.Zero ? self : target, MONITOR_DEFAULTTONEAREST);
+        IntPtr monitor = OverlayNative.MonitorFromWindow(target == IntPtr.Zero ? self : target, MONITOR_DEFAULTTONEAREST);
         MONITORINFO info = new MONITORINFO();
         info.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
         int right = 1920;
         int top = 0;
-        if (GetMonitorInfo(monitor, ref info))
+        if (OverlayNative.GetMonitorInfo(monitor, ref info))
         {
             right = info.rcWork.Right;
             top = info.rcWork.Top;
         }
         // 先落到目标显示器（不改尺寸），再问这块显示器的 DPI，才能算出正确的物理像素尺寸
-        SetWindowPos(self, HWND_TOPMOST, right - Px(BaseWidth) - Px(24), top + Px(24), 0, 0,
+        OverlayNative.SetWindowPos(self, HWND_TOPMOST, right - Px(BaseWidth) - Px(24), top + Px(24), 0, 0,
             SWP_NOSIZE | SWP_NOACTIVATE);
-        uint dpi = GetDpiForWindow(self);
+        uint dpi = OverlayNative.GetDpiForWindow(self);
         if (dpi != 0) _scale = dpi / 96f;
         lock (Sync)
         {
             _width = Px(BaseWidth);
             _height = Px(_note != null && _note.Length > 0 ? BaseHeightNote : BaseHeight);
         }
-        SetWindowPos(self, HWND_TOPMOST, right - _width - Px(24), top + Px(24), _width, _height, SWP_NOACTIVATE);
+        OverlayNative.SetWindowPos(self, HWND_TOPMOST, right - _width - Px(24), top + Px(24), _width, _height, SWP_NOACTIVATE);
     }
 
     /// <summary>立租约时亮牌：告诉用户「现在这块桌面由 agent 在动」。</summary>
@@ -438,12 +262,12 @@ internal static class Hud
         IntPtr hwnd = _hwnd;
         if (hwnd == IntPtr.Zero) { StartAndWait(); hwnd = _hwnd; }
         if (hwnd == IntPtr.Zero) return;
-        KillTimer(hwnd, new IntPtr(1));
-        SetTimer(hwnd, new IntPtr(2), 1000, IntPtr.Zero);
+        OverlayNative.KillTimer(hwnd, new IntPtr(1));
+        OverlayNative.SetTimer(hwnd, new IntPtr(2), 1000, IntPtr.Zero);
         Place(target, hwnd);
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        InvalidateRect(hwnd, IntPtr.Zero, false);
-        PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        OverlayNative.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        OverlayNative.InvalidateRect(hwnd, IntPtr.Zero, false);
+        OverlayNative.PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>动作计数变了就刷一行字，牌子本身不动；这一下也把租约到期时刻往后推。</summary>
@@ -457,7 +281,7 @@ internal static class Hud
                 + "/" + Math.Max(total, 1).ToString(CultureInfo.InvariantCulture);
         }
         IntPtr hwnd = _hwnd;
-        if (hwnd != IntPtr.Zero) PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        if (hwnd != IntPtr.Zero) OverlayNative.PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>收工或被用户接手：换成一句话，两秒半后自己消失。</summary>
@@ -473,10 +297,10 @@ internal static class Hud
         }
         IntPtr hwnd = _hwnd;
         if (hwnd == IntPtr.Zero) return;
-        InvalidateRect(hwnd, IntPtr.Zero, false);
-        PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
-        KillTimer(hwnd, new IntPtr(2));
-        SetTimer(hwnd, new IntPtr(1), 2500, IntPtr.Zero);
+        OverlayNative.InvalidateRect(hwnd, IntPtr.Zero, false);
+        OverlayNative.PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        OverlayNative.KillTimer(hwnd, new IntPtr(2));
+        OverlayNative.SetTimer(hwnd, new IntPtr(1), 2500, IntPtr.Zero);
     }
 
     /// <summary>
@@ -511,11 +335,11 @@ internal static class Hud
         IntPtr hwnd = _hwnd;
         if (hwnd == IntPtr.Zero) { StartAndWait(); hwnd = _hwnd; }
         if (hwnd == IntPtr.Zero) return;
-        KillTimer(hwnd, new IntPtr(1));
-        KillTimer(hwnd, new IntPtr(2));
+        OverlayNative.KillTimer(hwnd, new IntPtr(1));
+        OverlayNative.KillTimer(hwnd, new IntPtr(2));
         Place(target, hwnd);
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        OverlayNative.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        OverlayNative.PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
         PlaceButtons(hwnd);
     }
 
@@ -544,13 +368,13 @@ internal static class Hud
             _note = "";
             _accent = Color.FromArgb(0x3C, 0x9E, 0x5F);
         }
-        if (_btnHwnd != IntPtr.Zero) PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
+        if (_btnHwnd != IntPtr.Zero) OverlayNative.PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
         IntPtr hwnd = _hwnd;
         if (hwnd == IntPtr.Zero) return;
-        InvalidateRect(hwnd, IntPtr.Zero, false);
-        PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
-        KillTimer(hwnd, new IntPtr(2));
-        SetTimer(hwnd, new IntPtr(1), 2500, IntPtr.Zero);
+        OverlayNative.InvalidateRect(hwnd, IntPtr.Zero, false);
+        OverlayNative.PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        OverlayNative.KillTimer(hwnd, new IntPtr(2));
+        OverlayNative.SetTimer(hwnd, new IntPtr(1), 2500, IntPtr.Zero);
     }
 
     /// <summary>没等到用户：按钮收走，牌子照常自收。</summary>
@@ -563,7 +387,7 @@ internal static class Hud
             _click = null;
             _hover = -1;
         }
-        if (_btnHwnd != IntPtr.Zero) PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
+        if (_btnHwnd != IntPtr.Zero) OverlayNative.PostMessage(_btnHwnd, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
         Leave(false, "没等到你，PCWork 停在这里");
     }
 
@@ -574,9 +398,9 @@ internal static class Hud
     public static void Shutdown()
     {
         IntPtr hwnd = _hwnd;
-        if (hwnd != IntPtr.Zero) PostMessage(hwnd, WM_APP_HIDE, IntPtr.Zero, IntPtr.Zero);
+        if (hwnd != IntPtr.Zero) OverlayNative.PostMessage(hwnd, WM_APP_HIDE, IntPtr.Zero, IntPtr.Zero);
         IntPtr btn = _btnHwnd;
-        if (btn != IntPtr.Zero) PostMessage(btn, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
+        if (btn != IntPtr.Zero) OverlayNative.PostMessage(btn, WM_APP_BTNS, IntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>牌子窗口的句柄，0 表示还没建起来（排障用）。</summary>
@@ -610,10 +434,10 @@ internal static class Hud
         IntPtr btn = _btnHwnd;
         if (btn == IntPtr.Zero) return;
         RECT cardRect;
-        if (!GetWindowRect(card, out cardRect)) return;
-        SetWindowPos(btn, HWND_TOPMOST, cardRect.Right - Px(BaseButtonBarWidth), cardRect.Bottom + Px(8), 0, 0,
+        if (!OverlayNative.GetWindowRect(card, out cardRect)) return;
+        OverlayNative.SetWindowPos(btn, HWND_TOPMOST, cardRect.Right - Px(BaseButtonBarWidth), cardRect.Bottom + Px(8), 0, 0,
             SWP_NOSIZE | SWP_NOACTIVATE);
-        uint dpi = GetDpiForWindow(btn);
+        uint dpi = OverlayNative.GetDpiForWindow(btn);
         if (dpi != 0) _scale = dpi / 96f;
         lock (Sync)
         {
@@ -623,9 +447,9 @@ internal static class Hud
             _rectResume = NewRect(0, 0, width, _btnHeight);
             _rectStop = NewRect(width + Px(BaseButtonGap), 0, width, _btnHeight);
         }
-        SetWindowPos(btn, HWND_TOPMOST, cardRect.Right - _btnWidth, cardRect.Bottom + Px(8), _btnWidth, _btnHeight, SWP_NOACTIVATE);
-        ShowWindow(btn, SW_SHOWNOACTIVATE);
-        InvalidateRect(btn, IntPtr.Zero, false);
+        OverlayNative.SetWindowPos(btn, HWND_TOPMOST, cardRect.Right - _btnWidth, cardRect.Bottom + Px(8), _btnWidth, _btnHeight, SWP_NOACTIVATE);
+        OverlayNative.ShowWindow(btn, SW_SHOWNOACTIVATE);
+        OverlayNative.InvalidateRect(btn, IntPtr.Zero, false);
     }
 
     private static RECT NewRect(int left, int top, int width, int height)
@@ -643,24 +467,22 @@ internal static class Hud
         RECT resume;
         RECT stop;
         lock (Sync) { resume = _rectResume; stop = _rectStop; }
-        if (x >= resume.Left && x < resume.Right && y >= resume.Top && y < resume.Bottom) return 0;
-        if (x >= stop.Left && x < stop.Right && y >= stop.Top && y < stop.Bottom) return 1;
-        return -1;
+        return OverlayWindow.HitButton(resume, stop, 2, x, y);
     }
 
     private static IntPtr ButtonProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
         if (msg == WM_APP_BTNS)
         {
-            ShowWindow(hwnd, SW_HIDE);
+            OverlayNative.ShowWindow(hwnd, SW_HIDE);
             lock (Sync) { _hover = -1; }
             return IntPtr.Zero;
         }
         if (msg == 0x000F) // WM_PAINT
         {
             PAINTSTRUCT ps;
-            BeginPaint(hwnd, out ps);
-            EndPaint(hwnd, ref ps);
+            OverlayNative.BeginPaint(hwnd, out ps);
+            OverlayNative.EndPaint(hwnd, ref ps);
             PaintButtons(hwnd);
             return IntPtr.Zero;
         }
@@ -672,18 +494,18 @@ internal static class Hud
             int hot = HitButton(x, y);
             bool changed;
             lock (Sync) { changed = _hover != hot; _hover = hot; }
-            if (changed) InvalidateRect(hwnd, IntPtr.Zero, false);
+            if (changed) OverlayNative.InvalidateRect(hwnd, IntPtr.Zero, false);
             TRACKMOUSEEVENT track = new TRACKMOUSEEVENT();
             track.cbSize = (uint)Marshal.SizeOf(typeof(TRACKMOUSEEVENT));
             track.dwFlags = TME_LEAVE;
             track.hwndTrack = hwnd;
-            TrackMouseEvent(ref track);
+            OverlayNative.TrackMouseEvent(ref track);
             return IntPtr.Zero;
         }
         if (msg == WM_MOUSELEAVE)
         {
             lock (Sync) { _hover = -1; }
-            InvalidateRect(hwnd, IntPtr.Zero, false);
+            OverlayNative.InvalidateRect(hwnd, IntPtr.Zero, false);
             return IntPtr.Zero;
         }
         if (msg == WM_SETCURSOR)
@@ -692,10 +514,10 @@ internal static class Hud
             lock (Sync) { hot = _hover; }
             if (hot >= 0)
             {
-                SetCursor(LoadCursorW(IntPtr.Zero, IDC_HAND));
+                OverlayNative.SetCursor(OverlayNative.LoadCursorW(IntPtr.Zero, IDC_HAND));
                 return new IntPtr(1);
             }
-            return DefWindowProc(hwnd, msg, wParam, lParam);
+            return OverlayNative.DefWindowProc(hwnd, msg, wParam, lParam);
         }
         if (msg == WM_LBUTTONUP)
         {
@@ -706,11 +528,11 @@ internal static class Hud
             if (hot >= 0)
             {
                 lock (Sync) { _click = hot == 0 ? "resume" : "stop"; _hover = -1; }
-                ShowWindow(hwnd, SW_HIDE);
+                OverlayNative.ShowWindow(hwnd, SW_HIDE);
             }
             return IntPtr.Zero;
         }
-        return DefWindowProc(hwnd, msg, wParam, lParam);
+        return OverlayNative.DefWindowProc(hwnd, msg, wParam, lParam);
     }
 
     private static void PaintButtons(IntPtr hwnd)
@@ -730,33 +552,7 @@ internal static class Hud
         }
         using (Graphics g = Graphics.FromHwnd(hwnd))
         {
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.FromArgb(24, 26, 30));
-            using (Pen edge = new Pen(Color.FromArgb(58, 62, 70)))
-                g.DrawRectangle(edge, 0, 0, width - 1, height - 1);
-            DrawButton(g, resume, "继续", hover == 0, true);
-            DrawButton(g, stop, "收工", hover == 1, false);
-        }
-    }
-
-    private static void DrawButton(Graphics g, RECT rect, string text, bool hot, bool primary)
-    {
-        Color back = hot
-            ? Color.FromArgb(0x3A, 0x44, 0x55)
-            : (primary ? Color.FromArgb(0x2C, 0x35, 0x44) : Color.FromArgb(0x25, 0x28, 0x2E));
-        using (SolidBrush fill = new SolidBrush(back))
-            g.FillRectangle(fill, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
-        using (Pen edge = new Pen(primary ? Color.FromArgb(0x2F, 0x7D, 0xE1) : Color.FromArgb(0x4A, 0x4F, 0x59)))
-            g.DrawRectangle(edge, rect.Left, rect.Top, rect.Right - rect.Left - 1, rect.Bottom - rect.Top - 1);
-        using (Font font = new Font("Microsoft YaHei UI", Px(13), FontStyle.Regular, GraphicsUnit.Pixel))
-        using (SolidBrush ink = new SolidBrush(primary ? Color.FromArgb(0xFA, 0xFB, 0xFC) : Color.FromArgb(0xD0, 0xD6, 0xDF)))
-        using (StringFormat format = new StringFormat())
-        {
-            format.Alignment = StringAlignment.Center;
-            format.LineAlignment = StringAlignment.Center;
-            g.DrawString(text, font, ink,
-                new RectangleF(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top), format);
+            OverlayWindow.PaintButtonBar(g, width, height, resume, stop, 2, hover, "继续", "收工", 1, 0, _scale);
         }
     }
 

@@ -1,35 +1,26 @@
 // 面板把错误翻成用户说法：认得的错误码给一句能照做的，认不得的给通用兜底，原始报错不上界面。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { createClientLoader } from '../test-support/client-loader.js'
 
 /** 载入面板工厂，取 __testing 里的导出；不跑 effect，不发请求 */
 function loadTesting() {
-  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  const box = { loaded: null }
-  const context = vm.createContext({
-    URL,
-    fetch: async () => {
-      throw new Error('测试不联网')
+  const client = createClientLoader({
+    globals: {
+      fetch: async () => {
+        throw new Error('测试不联网')
+      },
     },
-    window: { __ModuleLoader__: { load: (mod) => { box.loaded = mod } } },
-  })
-  vm.runInContext(source, context, { filename: 'lib/client.js' })
-  const client = box.loaded.factory((name) => {
-    if (name === 'react') {
-      return {
-        createElement: () => null,
-        useState: () => [null, () => {}],
-        useCallback: (fn) => fn,
-        useMemo: (fn) => fn(),
-        useEffect: () => {},
-        useRef: (init) => ({ current: init }),
-      }
-    }
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
-    throw new Error(`unexpected require: ${name}`)
-  })
+    react: {
+      createElement: () => null,
+      useState: () => [null, () => {}],
+      useCallback: (fn) => fn,
+      useMemo: (fn) => fn(),
+      useEffect: () => {},
+      useRef: (init) => ({ current: init }),
+    },
+    primitives: {},
+  }).client
   return client.__testing
 }
 

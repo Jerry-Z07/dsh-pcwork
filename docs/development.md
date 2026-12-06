@@ -8,11 +8,13 @@
 
 ```text
 PCWork/
-├─ lib/ 插件主体，43 个文件，按职责分九组
+├─ lib/ 插件主体，62 个文件，按职责分十组
 ├─ native/ 原生程序源码，构建产物写 native/out
 │  ├─ sidecar/ session/ helper/ launch/ desktop/ encode/ 六个 exe 的源码
-│  ├─ spawn/ 独立启动器，未进当前构建
-│  ├─ capture/ 抓帧与指针注入探针，只构建 wgc_probe
+│  ├─ common/ 各 exe 共用的 JSON、令牌与覆盖窗口源码，跟随各 exe 一起编译
+│  ├─ tools/spawn/ 独立启动器，未进当前构建
+│  ├─ tools/probes/ 未进当前构建的抓帧与指针注入探针
+│  ├─ capture/ 只构建 wgc_probe
 │  ├─ credential/ DPAPI 凭据写入脚本
 │  └─ third_party/ AMF 与 VPL 头文件
 ├─ test/ e2e/ test-support/ 单元测试、真机端到端测试与测试夹具
@@ -29,13 +31,14 @@ PCWork/
 
 ```text
 lib/
-├─ 入口与面板：index.js api.js client.js
+├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.settings.js
+├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js ui-tree.js
 ├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js
 ├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js native-stage.js integrity.js lease.js
-├─ 预览流：stream.js stream-probe.js webrtc.js ws.js
+├─ 预览流：preview-page.js stream.js stream-probe.js webrtc.js ws.js decode-backpressure.js mirror.js
 ├─ 接手：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js
 ├─ 浏览器：browser.js browser-session.js cdp.js
-├─ 主桌面：desktop.js grants.js secure-desktop.js
+├─ 主桌面：desktop.js desktop-guard.js grants.js secure-desktop.js
 ├─ 安装与就绪：readiness.js setup.js setup-install.js
 └─ 共用：options.js platform.js metrics.js external-open.js log-retention.js
 ```
@@ -82,7 +85,7 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 ## UIA 观测与动作
 
-`native/helper/Helper.cs` 的 `Collect` 一次遍历同时产出节点、`cut`/`cc`、匹配数与耗时。验证顺序：
+`native/helper/Helper.Ui.cs` 的 `Collect` 一次遍历同时产出节点、`cut`/`cc`、匹配数与耗时。验证顺序：
 
 1. `npm run build:native` 后重启 DSH，确认暂存目录里的 `pcwork-helper.exe` 与 `native/out` 同大小；运行中的进程不会自动换二进制。
 2. 开独立桌面，`pcwork_ui tree` 读记事本，`complete=true`、`cut=0`、行首有 `*` 与缩进；再对资源管理器这类深树读一次，应出现 `cut` 与 `complete=false`。
@@ -99,11 +102,11 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 安全桌面页的点击和键盘走 `POST <apiRoute>/secure/input`。预览路由只接 GET/HEAD，把输入挂在预览路由下会被宿主回 405；改输入端点时要同时改 `securePage` 里的 `apiRoute`。
 
-验证时打开独立桌面，在子会话里执行 `Start-Process notepad -Verb RunAs`。预览页应显示安全桌面；点「是」或「否」后，`consent.exe` 退出，helper 停止，覆盖层自动收起。2026-11-29 已用 session 26 实测通过；面板和画中画所在的 `dsh-app://app` 跨 origin 路径还需要在真实 DSH 面板再验证一次。
+验证时打开独立桌面，在子会话里执行 `Start-Process notepad -Verb RunAs`。预览页应显示安全桌面；点「是」或「否」后，`consent.exe` 退出，helper 停止，覆盖层自动收起。2026-11-29 已用 session 26 实测通过，2026-12-06 用 session 24 复测了抓帧、鼠标点击「是」和 Alt+Y；面板和画中画所在的 `dsh-app://app` 跨 origin 路径还需要在真实 DSH 面板再验证一次。
 
 2026-12-06 复测补充：
 
-- 安全桌面上 `SendInput` 需要先 `OpenInputDesktop` 再 `SetThreadDesktop`，否则按键和点击会被静默丢弃。`OpenDesktop("winsta0\\Winlogon")` 这种写法取不到桌面，桌面名在 `Winlogon` 窗口站里就叫 `Winlogon`；helper 把 `stage/open/openError/bound/bindError` 写进 `secure-desktop/s<会话>/attach.json`，安全桌面上没有控制台，这是唯一的取证入口。
+- 安全桌面上 `SendInput` 需要先 `OpenInputDesktop` 再 `SetThreadDesktop`，否则按键和点击会被静默丢弃。`OpenDesktop("winsta0\\Winlogon")` 这种写法取不到桌面，桌面名在 `Winlogon` 窗口站里就叫 `Winlogon`。UAC 可能在 helper 启动后才切到 `Winlogon`，helper 每轮重新读当前输入桌面名，变化时重新绑定；`stage/open/openError/bound/bindError/name/switched` 写进 `secure-desktop/s<会话>/attach.json`，安全桌面上没有控制台，这是唯一的取证入口。
 - 启动器按「装载它的实例」记安全桌面会话：每个插件实例带自己的 token 与目录，arm 只清理本实例上一轮报过的会话，stop 只停本实例的 helper。改动前一个实例 arm 会把别的实例正在用的 helper 当成过期会话杀掉，多个 DSH 会话同时开着时 UAC 覆盖层会来回消失。
 - 单元测试不碰本机启动器：`npm test` 用 `--import ./test-support/isolate-launcher.js` 把 `PCWORK_LAUNCHER_PIPE` 指到按进程命名的假服务，装载、停用和安全桌面查询由它应答，拉起进程一律回 `launcher_absent`。因此跑测试不会收掉正在进行的 UAC helper；`test:live`、`test:desktop` 这类 e2e 脚本不加这个预加载。
 - 安全桌面消失后 helper 抓帧失败会留下 `failed: true` 的旧状态文件，`state()` 对它不做新鲜度判定，覆盖层会一直挂着。改状态判定时保留这条例外，否则抓帧卡住时覆盖层会闪。

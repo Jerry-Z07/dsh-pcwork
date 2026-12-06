@@ -235,6 +235,12 @@ test('安全桌面页把输入失败显示出来', () => {
   assert.match(html, /输入没有生效/)
 })
 
+test('安全桌面页把对象错误转成可读文字', () => {
+  const html = securePage({ apiRoute: '/pcwork/api' })
+  assert.match(html, /function describe\(value\)/)
+  assert.match(html, /throw new Error\(describe\(reason\)\)/)
+})
+
 test('安全桌面页在抓帧失败时显示重试而不是等待', () => {
   const html = securePage({ apiRoute: '/pcwork/api' })
   assert.match(html, /画面抓取失败/)

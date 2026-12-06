@@ -1,10 +1,9 @@
 // WebRTC 主路径的客户端契约：信令、候选转发、绘制、超时回退和停止清理。
-// 这里用 vm 执行 client.js 的信封，假的 WebSocket、RTCPeerConnection、定时器和 rAF
+// 这里用 test-support/client-loader.js 执行客户端 chunk，假的 WebSocket、RTCPeerConnection、定时器和 rAF
 // 让连接过程完全可观测，不碰真实网络和真实计时器。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { createClientLoader } from '../test-support/client-loader.js'
 
 /** 连等几个微任务，等 setRemoteDescription→createAnswer→setLocalDescription 这条链走完。 */
 async function flush() {
@@ -124,10 +123,8 @@ function createVideo({ withFrameCallback = false } = {}) {
   return video
 }
 
-/** 加载 client.js 的 factory，返回 __testing 与所有可观测的假对象。 */
+/** 加载 client 入口，返回 __testing 与所有可观测的假对象。 */
 function loadClient({ withPeerConnection = true, withVideoDecoder = false, withVideoFrameCallback = false, previewKey = 'test key' } = {}) {
-  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  const box = { loaded: null }
   const timers = createTimers()
   const frames = createFrames()
   const clock = { now: 1_000_000 }
@@ -281,30 +278,6 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
     },
   }
 
-  const context = vm.createContext({
-    URL,
-    document,
-    __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:9/' },
-    pcworkBoot: { previewKey },
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
-    requestAnimationFrame: frames.requestAnimationFrame,
-    cancelAnimationFrame: frames.cancelAnimationFrame,
-    // 停帧看门狗按 Date.now() 判超时，假时钟让它可推进
-    Date: { now: () => clock.now },
-    WebSocket: FakeWebSocket,
-    ...(withPeerConnection ? { RTCPeerConnection: FakeRTCPeerConnection } : {}),
-    ...(withVideoDecoder ? { VideoDecoder: FakeVideoDecoder } : {}),
-    EncodedVideoChunk: class FakeEncodedVideoChunk {
-      constructor(init) {
-        Object.assign(this, init)
-      }
-    },
-    window: { __ModuleLoader__: { load: (mod) => { box.loaded = mod } } },
-  })
-  vm.runInContext(source, context, { filename: 'lib/client.js' })
-  assert.equal(typeof box.loaded?.factory, 'function', '信封没有交回 factory')
-
   const react = {
     createElement: (...args) => ({ type: args[0], props: args[1] ?? {}, children: args.slice(2) }),
     useState: () => [null, () => {}],
@@ -313,11 +286,30 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
     useEffect: () => {},
     useRef: (value) => ({ current: value }),
   }
-  const client = box.loaded.factory((name) => {
-    if (name === 'react') return react
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
-    throw new Error(`unexpected require: ${name}`)
-  })
+  const client = createClientLoader({
+    globals: {
+      document,
+      __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:9/' },
+      pcworkBoot: { previewKey },
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      requestAnimationFrame: frames.requestAnimationFrame,
+      cancelAnimationFrame: frames.cancelAnimationFrame,
+      // 停帧看门狗按 Date.now() 判超时，假时钟让它可推进
+      Date: { now: () => clock.now },
+      WebSocket: FakeWebSocket,
+      ...(withPeerConnection ? { RTCPeerConnection: FakeRTCPeerConnection } : {}),
+      ...(withVideoDecoder ? { VideoDecoder: FakeVideoDecoder } : {}),
+      EncodedVideoChunk: class FakeEncodedVideoChunk {
+        constructor(init) {
+          Object.assign(this, init)
+        }
+      },
+      window: {},
+    },
+    react,
+    primitives: {},
+  }).client
 
   return {
     api: client.__testing,

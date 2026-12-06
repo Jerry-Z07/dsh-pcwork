@@ -1,24 +1,13 @@
 // 客户端注册段的双入口：装了 dsh-better-sidebar 进它的 tab 名册，没装注册成 shell 右栏自带的
 // tab 类型。两条路互斥，且与加载顺序无关：better-sidebar 排在后面到场时也要接管。
-// 这里不跑真浏览器：用 vm 执行 lib/client.js 的信封拿到 factory，再喂一个只实现用到的几个
-// cordis 行为的假上下文，注册动作本身就是要验的结果。
+// 这里不跑真浏览器：用 test-support/client-loader.js 执行主文件与 chunk 注册，
+// 再喂一个只实现用到的几个 cordis 行为的假上下文，注册动作本身就是要验的结果。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { createClientLoader } from '../test-support/client-loader.js'
 
-/** 读 lib/client.js，返回 loader 信封里带出来的模块对象（已跑过 factory）。 */
+/** 用客户端 loader 替身执行入口，返回主模块对象。 */
 function loadClient(globals = {}) {
-  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  const box = { loaded: null }
-  const context = vm.createContext({
-    URL,
-    window: { __ModuleLoader__: { load: (mod) => { box.loaded = mod } } },
-    ...(globals.location === undefined ? {} : { location: globals.location }),
-    ...(globals.transport === undefined ? {} : { __DSH_TRANSPORT__: globals.transport }),
-  })
-  vm.runInContext(source, context, { filename: 'lib/client.js' })
-  assert.equal(typeof box.loaded?.factory, 'function', '信封没有交回 factory')
   // 面板与图标只在渲染时碰 react，注册段只需要 createElement
   const react = {
     createElement: (type, props, ...children) => ({
@@ -29,11 +18,14 @@ function loadClient(globals = {}) {
     useEffect: () => {},
     useRef: (init) => ({ current: init }),
   }
-  return box.loaded.factory((name) => {
-    if (name === 'react') return react
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return fakePrimitives()
-    throw new Error(`unexpected require: ${name}`)
-  })
+  return createClientLoader({
+    globals: {
+      ...(globals.location === undefined ? {} : { location: globals.location }),
+      ...(globals.transport === undefined ? {} : { __DSH_TRANSPORT__: globals.transport }),
+    },
+    react,
+    primitives: fakePrimitives(),
+  }).client
 }
 
 /**
@@ -220,13 +212,13 @@ function fakeContext({ services = {}, disposers = [] } = {}) {
   return { ctx, provide: ctx.provide }
 }
 
-test('没有 dsh-better-sidebar：注册成 shell 右栏的 tab 类型与内容', () => {
+test('没有 dsh-better-sidebar：注册成 shell 右栏的 tab 类型与内容', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const better = fakeBetterSidebar()
   const { ctx } = fakeContext({ services: { sidebarRightTabs: shell.sidebarRightTabs, slots: shell.slots } })
 
-  client.apply(ctx)
+  await client.apply(ctx)
 
   assert.equal(better.tabs.length, 0)
   assert.equal(shell.types.length, 1)
@@ -254,7 +246,7 @@ test('没有 dsh-better-sidebar：注册成 shell 右栏的 tab 类型与内容'
   assert.equal(typeof overlay.component, 'function')
 })
 
-test('装了 dsh-better-sidebar：只进它的名册，不再注册 shell 右栏', () => {
+test('装了 dsh-better-sidebar：只进它的名册，不再注册 shell 右栏', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const better = fakeBetterSidebar()
@@ -262,7 +254,7 @@ test('装了 dsh-better-sidebar：只进它的名册，不再注册 shell 右栏
     services: { betterSidebar: better, sidebarRightTabs: shell.sidebarRightTabs, slots: shell.slots },
   })
 
-  client.apply(ctx)
+  await client.apply(ctx)
 
   assert.equal(better.tabs.length, 1)
   assert.deepEqual(
@@ -281,7 +273,7 @@ test('装了 dsh-better-sidebar：只进它的名册，不再注册 shell 右栏
   assert.equal(shell.bodies[0].name, 'shell.overlay')
 })
 
-test('dsh-better-sidebar 后到场：摘掉 shell 右栏入口，换成它的名册', () => {
+test('dsh-better-sidebar 后到场：摘掉 shell 右栏入口，换成它的名册', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const better = fakeBetterSidebar()
@@ -289,7 +281,7 @@ test('dsh-better-sidebar 后到场：摘掉 shell 右栏入口，换成它的名
     services: { sidebarRightTabs: shell.sidebarRightTabs, slots: shell.slots },
   })
 
-  client.apply(ctx)
+  await client.apply(ctx)
   const tabBodies = () => shell.bodies.filter((body) => body.name === 'sidebar.right.pane.tab')
   assert.equal(shell.types.length, 1)
   assert.equal(tabBodies().length, 1)
@@ -301,12 +293,12 @@ test('dsh-better-sidebar 后到场：摘掉 shell 右栏入口，换成它的名
   assert.equal(tabBodies().length, 0, 'tab 内容应被撤销')
 })
 
-test('原生入口的 tab 内容把 tab 可见性交给面板', () => {
+test('原生入口的 tab 内容把 tab 可见性交给面板', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const { ctx } = fakeContext({ services: { sidebarRightTabs: shell.sidebarRightTabs, slots: shell.slots } })
 
-  client.apply(ctx)
+  await client.apply(ctx)
   const body = shell.bodies[0].component
   const hidden = body({ useTabInfo: () => ({ tab: { visible: false } }) })
   const shown = body({ useTabInfo: () => ({ tab: { visible: true } }) })
@@ -315,7 +307,7 @@ test('原生入口的 tab 内容把 tab 可见性交给面板', () => {
   assert.equal(shown.props.visible, true)
 })
 
-test('设置页：命名空间被服务时挂到设置菜单分区，不再被服务时摘掉', () => {
+test('设置页：命名空间被服务时挂到设置菜单分区，不再被服务时摘掉', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const configForms = fakeConfigForms(['pcwork'])
@@ -329,7 +321,7 @@ test('设置页：命名空间被服务时挂到设置菜单分区，不再被�
     },
   })
 
-  client.apply(ctx)
+  await client.apply(ctx)
 
   const pages = () => shell.bodies.filter((body) => body.name === 'settings.section')
   assert.equal(pages().length, 1)
@@ -394,7 +386,7 @@ test('Web 页面：没有 streamBaseUrl 时退回 location.origin', () => {
   )
 })
 
-test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规格提交', () => {
+test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规格提交', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const { ctx } = fakeContext({
@@ -405,7 +397,7 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
       locale: fakeLocale(),
     },
   })
-  client.apply(ctx)
+  await client.apply(ctx)
 
   const page = shell.bodies.find((body) => body.name === 'settings.section').component
   const field = () => ({ text: '0', overridden: false, invalid: false })

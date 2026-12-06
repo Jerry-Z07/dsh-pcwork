@@ -195,10 +195,10 @@ test('共享模块可直接内联并工作', () => {
   assert.deepEqual(requests, ['dequeue'])
 })
 
-test('client 内联副本与共享模块源码一致', () => {
-  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+test('client.stream 内联副本与共享模块源码一致', () => {
+  const source = readFileSync(new URL('../lib/client.stream.js', import.meta.url), 'utf8')
   const match = source.match(/\/\/ decode-backpressure:start\r?\n([\s\S]*?)\r?\n\s*[\/]{2} decode-backpressure:end/)
-  assert.notEqual(match, null, 'client.js 缺少内联标记')
+  assert.notEqual(match, null, 'client.stream.js 缺少内联标记')
   const normalize = (text) => text.split('\n').map((line) => line.trim()).filter(Boolean).join('\n')
   assert.equal(normalize(match[1]), normalize(createDecodeBackpressure.toString()))
 })

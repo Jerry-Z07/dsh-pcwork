@@ -1,10 +1,9 @@
 // 侧栏面板的布局契约：窗口在上、信息在下，一盏灯显示状态，信息最多两行。
-// 这里不跑真浏览器：vm 执行信封拿到 factory，再用只实现用到的几个钩子的假 react 渲染一次，
-// 直接读返回的元素树。
+// 这里不跑真浏览器：用 test-support/client-loader.js 执行客户端 chunk，
+// 再用只实现用到的几个钩子的假 react 渲染一次，直接读返回的元素树。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { createClientLoader } from '../test-support/client-loader.js'
 
 /**
  * 渲染一次 PcworkPanel，返回规范化后的元素树。
@@ -12,30 +11,6 @@ import vm from 'node:vm'
  * streamError、streamNonce、streamNote、snapshot），effect 不执行，因此不会发请求。
  */
 function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, sessionId, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' }, windowUrl = 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' } = {}) {
-  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  const box = { loaded: null }
-  const context = vm.createContext({
-    URL,
-    fetch: async (url) => {
-      requests.push(url)
-      if (url.endsWith('/window')) return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, url: windowUrl }) }
-      if (preview.error !== undefined) {
-        return { ok: false, status: 503, json: async () => ({ error: { code: 'preview_unavailable', message: preview.error } }) }
-      }
-      return { ok: true, status: 200, json: async () => ({ url: preview.url }) }
-    },
-    window: {
-      __ModuleLoader__: { load: (mod) => { box.loaded = mod } },
-      open: (url, target) => {
-        if (blockBlank && url === '') return null
-        const tab = { url, target, opener: {}, location: {}, closed: false, close() { this.closed = true } }
-        opens.push(tab)
-        return tab
-      },
-    },
-  })
-  vm.runInContext(source, context, { filename: 'lib/client.js' })
-  assert.equal(typeof box.loaded?.factory, 'function', '信封没有交回 factory')
   const queue = [state, null, null, busy, null, 0, null, null]
   const react = {
     createElement: (type, props, ...children) => ({
@@ -48,11 +23,28 @@ function renderPanel({ state = null, busy = null, opens = [], requests = [], blo
     useEffect: () => {},
     useRef: (init) => ({ current: init }),
   }
-  const client = box.loaded.factory((name) => {
-    if (name === 'react') return react
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
-    throw new Error(`unexpected require: ${name}`)
-  })
+  const client = createClientLoader({
+    globals: {
+      fetch: async (url) => {
+        requests.push(url)
+        if (url.endsWith('/window')) return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, url: windowUrl }) }
+        if (preview.error !== undefined) {
+          return { ok: false, status: 503, json: async () => ({ error: { code: 'preview_unavailable', message: preview.error } }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ url: preview.url }) }
+      },
+      window: {
+        open: (url, target) => {
+          if (blockBlank && url === '') return null
+          const tab = { url, target, opener: {}, location: {}, closed: false, close() { this.closed = true } }
+          opens.push(tab)
+          return tab
+        },
+      },
+    },
+    react,
+    primitives: {},
+  }).client
   return render(client.__testing.PcworkPanel({ visible: true, sessionId }))
 }
 

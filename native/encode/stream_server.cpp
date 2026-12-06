@@ -13,10 +13,6 @@
 #include <dxgi1_2.h>
 #include <mfapi.h>
 #include <mfidl.h>
-#include <mftransform.h>
-#include <icodecapi.h>
-#include <codecapi.h>
-#include <mferror.h>
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
@@ -42,16 +38,12 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <avrt.h>
 #include <appmodel.h>
-#include "nvEncodeAPI.h"
-#include "vpl/mfxdispatcher.h"
-#include "vpl/mfxvideo.h"
-#include "amf/core/Factory.h"
-#include "amf/core/Context.h"
-#include "amf/core/Surface.h"
-#include "amf/core/Buffer.h"
-#include "amf/components/VideoEncoderVCE.h"
-#include "amf/components/VideoEncoderHEVC.h"
-#include "amf/components/VideoEncoderAV1.h"
+#include "encoder.h"
+#include "encoder_util.h"
+#include "encoder_nvenc.h"
+#include "encoder_vpl.h"
+#include "encoder_amf.h"
+#include "mft_encoder.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -72,40 +64,6 @@ using winrt::guid_of;
 using winrt::put_abi;
 using winrt::check_hresult;
 using winrt::get_activation_factory;
-
-static FILE *g_log = nullptr;
-static std::mutex g_logLock;
-static std::atomic<bool> g_quiet{ false };
-
-static void Log(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    char line[1024];
-    vsnprintf(line, sizeof(line), fmt, args);
-    va_end(args);
-    std::lock_guard<std::mutex> guard(g_logLock);
-    if (!g_quiet) printf("%s\n", line);
-    if (g_log) { fprintf(g_log, "%s\n", line); fflush(g_log); }
-}
-
-static double QpcNowMs()
-{
-    static const double frequency = []
-    {
-        LARGE_INTEGER value = {};
-        QueryPerformanceFrequency(&value);
-        return value.QuadPart > 0 ? (double)value.QuadPart : 1.0;
-    }();
-    LARGE_INTEGER counter = {};
-    QueryPerformanceCounter(&counter);
-    return (double)counter.QuadPart * 1000.0 / frequency;
-}
-
-static double NowMs()
-{
-    return QpcNowMs();
-}
 
 // WGC 只允许 Medium 及以上完整性。进程被命令行沙箱或受限令牌降到 Low 时，
 // CreateForMonitor 会回 0x80070005，日志要先能看出是哪一种令牌。
@@ -142,17 +100,6 @@ static std::string PackageTag()
     std::string text((size_t)size - 1, '\0');
     WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, text.data(), size, nullptr, nullptr);
     return text;
-}
-
-// ---------------------------------------------------------------- 编码器子进程
-// 编码器名 → 码流封装：H.264/HEVC 走 Annex-B，AV1 走 IVF（每帧 12 字节头，载荷是裸 OBU）。
-enum class Codec { H264, Hevc, Av1 };
-
-static Codec CodecOf(const std::string &encoder)
-{
-    if (encoder.rfind("hevc", 0) == 0 || encoder.rfind("libx265", 0) == 0) return Codec::Hevc;
-    if (encoder.rfind("av1", 0) == 0 || encoder.rfind("libsvtav1", 0) == 0 || encoder.rfind("libaom", 0) == 0) return Codec::Av1;
-    return Codec::H264;
 }
 
 class EncoderPipe
@@ -294,84 +241,6 @@ static void Broadcast(const BYTE *payload, int size, bool key)
     if (key) g_keyFrames++;
 }
 
-// ---------------------------------------------------------------- 码流切分
-// H.264/HEVC 访问单元切分：遇到 VCL NAL 开始新单元（首个 VCL 之前的参数集/AUD 归属该单元）。
-struct NalSpan { size_t begin; size_t end; int type; };
-
-static int NalTypeOf(Codec codec, BYTE header)
-{
-    return codec == Codec::Hevc ? (header >> 1) & 0x3F : header & 0x1F;
-}
-
-/** HEVC 的 VCL 是 NAL 类型 0..31；H.264 是 1..5 */
-static bool IsVcl(Codec codec, int type)
-{
-    return codec == Codec::Hevc ? (type >= 0 && type <= 31) : (type >= 1 && type <= 5);
-}
-
-/** 关键帧判据：H.264 的 IDR/SPS、HEVC 的 BLA/IDR/CRA */
-static bool IsKeyNal(Codec codec, int type)
-{
-    if (codec == Codec::Hevc) return type >= 16 && type <= 21;
-    return type == 5 || type == 7;
-}
-
-static std::vector<NalSpan> SplitNals(const std::vector<BYTE> &buffer, Codec codec)
-{
-    std::vector<NalSpan> spans;
-    size_t i = 0;
-    const size_t n = buffer.size();
-    while (i + 3 < n)
-    {
-        size_t start = SIZE_MAX;
-        for (size_t k = i; k + 3 < n; k++)
-        {
-            if (buffer[k] == 0 && buffer[k + 1] == 0 && buffer[k + 2] == 1) { start = k; break; }
-        }
-        if (start == SIZE_MAX) break;
-        int type = 0;
-        int headerIndex = (int)start + 3;
-        if (headerIndex < (int)n) type = NalTypeOf(codec, buffer[headerIndex]);
-        size_t next = SIZE_MAX;
-        for (size_t k = start + 3; k + 3 < n; k++)
-        {
-            if (buffer[k] == 0 && buffer[k + 1] == 0 && buffer[k + 2] == 1) { next = k; break; }
-        }
-        spans.push_back(NalSpan{ start, next == SIZE_MAX ? n : next, type });
-        if (next == SIZE_MAX) break;
-        i = next;
-    }
-    return spans;
-}
-
-// AV1 的 low-overhead 流里，sequence header OBU 只在关键帧前出现，用它判关键帧。
-static bool HasSequenceHeaderObu(const BYTE *data, uint32_t size)
-{
-    uint32_t i = 0;
-    while (i + 1 < size)
-    {
-        BYTE header = data[i];
-        int type = (header >> 3) & 0x0F;
-        bool extension = (header & 0x04) != 0;
-        bool hasSize = (header & 0x02) != 0;
-        if (type == 1) return true; // OBU_SEQUENCE_HEADER
-        i += 1;
-        if (extension) i += 1;
-        if (!hasSize) return false; // 没有长度字段时无法跳过，剩下的交给下一次
-        uint64_t length = 0;
-        int shift = 0;
-        while (i < size && shift < 56)
-        {
-            BYTE byte = data[i++];
-            length |= (uint64_t)(byte & 0x7F) << shift;
-            shift += 7;
-            if ((byte & 0x80) == 0) break;
-        }
-        i += (uint32_t)length;
-    }
-    return false;
-}
-
 // ---------------------------------------------------------------- GPU 零拷贝 H.264
 // WGC 的 BGRA 纹理先拷进自建纹理，再由 ID3D11VideoProcessor 转 NV12；
 // NV12 纹理用 MFCreateDXGISurfaceBuffer 包成 IMFSample 交给硬件 MFT。
@@ -382,738 +251,12 @@ static std::atomic<long long> g_gpuFrames{ 0 }, g_gpuDrops{ 0 };
 
 static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint);
 
-static winrt::com_ptr<IMFMediaType> MakeVideoType(const GUID &subtype, UINT32 width, UINT32 height, UINT32 fps, UINT32 bitrate)
-{
-    winrt::com_ptr<IMFMediaType> type;
-    if (FAILED(MFCreateMediaType(type.put()))) return {};
-    type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    type->SetGUID(MF_MT_SUBTYPE, subtype);
-    MFSetAttributeSize(type.get(), MF_MT_FRAME_SIZE, width, height);
-    MFSetAttributeRatio(type.get(), MF_MT_FRAME_RATE, fps, 1);
-    MFSetAttributeRatio(type.get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    if (bitrate) type->SetUINT32(MF_MT_AVG_BITRATE, bitrate);
-    return type;
-}
-
-// NVENC 三个 codec 共用同一套会话与预设，只有 GUID 和码流配置字段不同。
-static const GUID &NvEncCodecGuid(Codec codec)
-{
-    if (codec == Codec::Hevc) return NV_ENC_CODEC_HEVC_GUID;
-    if (codec == Codec::Av1) return NV_ENC_CODEC_AV1_GUID;
-    return NV_ENC_CODEC_H264_GUID;
-}
-
-static const char *CodecTag(Codec codec)
-{
-    if (codec == Codec::Hevc) return "hevc";
-    if (codec == Codec::Av1) return "av1";
-    return "h264";
-}
-
-// NVENC 直连编码：NVENC 自己的 D3D11 输入纹理与 VideoProcessor 输出复用同一张
-// NV12 纹理，省掉 MFT 的 ProcessInput/ProcessOutput 事件往返。只加载
-// nvEncodeAPI64.dll，不依赖 nvEncodeAPI.lib；驱动不支持时由调用方回退 MFT 或 ffmpeg。
-class NvEncEncoder
-{
-public:
-    ~NvEncEncoder() { Stop(); }
-
-    bool Start(ID3D11Device *device, int width, int height, int fps, int bitrate, Codec codec)
-    {
-        codec_ = codec;
-        module_ = LoadLibraryW(L"nvEncodeAPI64.dll");
-        if (!module_) return Fail("nvEncodeAPI64.dll unavailable");
-        auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(GetProcAddress(module_, "NvEncodeAPICreateInstance"));
-        if (!create) return Fail("NvEncodeAPICreateInstance missing");
-        functions_.version = NV_ENCODE_API_FUNCTION_LIST_VER;
-        if (create(&functions_) != NV_ENC_SUCCESS) return Fail("NvEncodeAPICreateInstance failed");
-
-        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open = {};
-        open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-        open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
-        open.device = device;
-        open.apiVersion = NVENCAPI_VERSION;
-        if (functions_.nvEncOpenEncodeSessionEx(&open, &encoder_) != NV_ENC_SUCCESS)
-            return Fail("nvEncOpenEncodeSessionEx failed");
-
-        NV_ENC_PRESET_CONFIG preset = {};
-        preset.version = NV_ENC_PRESET_CONFIG_VER;
-        preset.presetCfg.version = NV_ENC_CONFIG_VER;
-        if (functions_.nvEncGetEncodePresetConfigEx(encoder_, NvEncCodecGuid(codec_), NV_ENC_PRESET_P4_GUID,
-                                                    NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS)
-            return Fail("nvEncGetEncodePresetConfigEx failed");
-
-        NV_ENC_CONFIG config = preset.presetCfg;
-        config.version = NV_ENC_CONFIG_VER;
-        config.frameIntervalP = 1;
-        config.gopLength = (uint32_t)(fps * 2);
-        config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        config.rcParams.averageBitRate = (uint32_t)bitrate;
-        config.rcParams.maxBitRate = (uint32_t)bitrate;
-        config.rcParams.vbvBufferSize = (uint32_t)(bitrate / 32);
-        config.rcParams.vbvInitialDelay = config.rcParams.vbvBufferSize;
-        config.rcParams.enableLookahead = 0;
-        config.rcParams.lookaheadDepth = 0;
-        // 每个关键帧都重发参数集，新观看端不必等下一次 IDR 之外的东西。
-        if (codec_ == Codec::H264)
-        {
-            config.encodeCodecConfig.h264Config.idrPeriod = (uint32_t)(fps * 2);
-            config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
-        }
-        else if (codec_ == Codec::Hevc)
-        {
-            config.encodeCodecConfig.hevcConfig.idrPeriod = (uint32_t)(fps * 2);
-            config.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
-        }
-        else
-        {
-            config.encodeCodecConfig.av1Config.idrPeriod = (uint32_t)(fps * 2);
-            config.encodeCodecConfig.av1Config.repeatSeqHdr = 1;
-            config.encodeCodecConfig.av1Config.chromaFormatIDC = 1;
-        }
-
-        NV_ENC_INITIALIZE_PARAMS init = {};
-        init.version = NV_ENC_INITIALIZE_PARAMS_VER;
-        init.encodeGUID = NvEncCodecGuid(codec_);
-        init.presetGUID = NV_ENC_PRESET_P4_GUID;
-        init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
-        init.encodeWidth = (uint32_t)width;
-        init.encodeHeight = (uint32_t)height;
-        init.darWidth = (uint32_t)width;
-        init.darHeight = (uint32_t)height;
-        init.frameRateNum = (uint32_t)fps;
-        init.frameRateDen = 1;
-        init.enablePTD = 1;
-        init.maxEncodeWidth = (uint32_t)width;
-        init.maxEncodeHeight = (uint32_t)height;
-        init.encodeConfig = &config;
-        if (functions_.nvEncInitializeEncoder(encoder_, &init) != NV_ENC_SUCCESS)
-            return Fail("nvEncInitializeEncoder failed");
-
-        NV_ENC_CREATE_BITSTREAM_BUFFER buffer = {};
-        buffer.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-        buffer.size = 4 * 1024 * 1024;
-        if (functions_.nvEncCreateBitstreamBuffer(encoder_, &buffer) != NV_ENC_SUCCESS)
-            return Fail("nvEncCreateBitstreamBuffer failed");
-        bitstream_ = buffer.bitstreamBuffer;
-        width_ = width;
-        height_ = height;
-        fps_ = fps > 0 ? fps : 30;
-        return true;
-    }
-
-    void Stop()
-    {
-        if (functions_.nvEncDestroyBitstreamBuffer && bitstream_)
-        {
-            functions_.nvEncDestroyBitstreamBuffer(encoder_, bitstream_);
-            bitstream_ = nullptr;
-        }
-        for (auto &item : registered_)
-            if (functions_.nvEncUnregisterResource) functions_.nvEncUnregisterResource(encoder_, item.second);
-        registered_.clear();
-        if (functions_.nvEncDestroyEncoder && encoder_)
-        {
-            functions_.nvEncDestroyEncoder(encoder_);
-            encoder_ = nullptr;
-        }
-        functions_ = {};
-        if (module_)
-        {
-            FreeLibrary(module_);
-            module_ = nullptr;
-        }
-    }
-
-    bool RegisterTexture(ID3D11Texture2D *texture, NV_ENC_REGISTERED_PTR *out)
-    {
-        NV_ENC_REGISTER_RESOURCE reg = {};
-        reg.version = NV_ENC_REGISTER_RESOURCE_VER;
-        reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
-        reg.resourceToRegister = texture;
-        reg.width = (uint32_t)width_;
-        reg.height = (uint32_t)height_;
-        reg.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
-        reg.bufferUsage = NV_ENC_INPUT_IMAGE;
-        if (functions_.nvEncRegisterResource(encoder_, &reg) != NV_ENC_SUCCESS)
-            return Fail("nvEncRegisterResource failed");
-        registered_.push_back({texture, reg.registeredResource});
-        *out = reg.registeredResource;
-        return true;
-    }
-
-    // keyframe 由驱动给出：AV1 的 OBU 流没法像 Annex-B 那样扫 NAL 类型，统一用 pictureType。
-    bool Encode(NV_ENC_REGISTERED_PTR registered, std::vector<BYTE> &packet, bool &keyframe, bool forceIdr,
-                long long &mapUs, long long &encodeUs, long long &lockUs)
-    {
-        double t0 = NowMs();
-        NV_ENC_MAP_INPUT_RESOURCE map = {};
-        map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
-        map.registeredResource = registered;
-        if (functions_.nvEncMapInputResource(encoder_, &map) != NV_ENC_SUCCESS)
-            return Fail("nvEncMapInputResource failed");
-        double t1 = NowMs();
-
-        NV_ENC_PIC_PARAMS picture = {};
-        picture.version = NV_ENC_PIC_PARAMS_VER;
-        picture.inputBuffer = map.mappedResource;
-        picture.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
-        picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
-        picture.inputTimeStamp = (uint64_t)(pts_ * 10000);
-        picture.outputBitstream = bitstream_;
-        if (forceIdr) picture.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR;
-        if (functions_.nvEncEncodePicture(encoder_, &picture) != NV_ENC_SUCCESS)
-        {
-            functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
-            return Fail("nvEncEncodePicture failed");
-        }
-        double t2 = NowMs();
-
-        NV_ENC_LOCK_BITSTREAM lock = {};
-        lock.version = NV_ENC_LOCK_BITSTREAM_VER;
-        lock.outputBitstream = bitstream_;
-        lock.doNotWait = 0;
-        if (functions_.nvEncLockBitstream(encoder_, &lock) != NV_ENC_SUCCESS)
-        {
-            functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
-            return Fail("nvEncLockBitstream failed");
-        }
-        double t3 = NowMs();
-        keyframe = lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I;
-        packet.assign((const BYTE *)lock.bitstreamBufferPtr, (const BYTE *)lock.bitstreamBufferPtr + lock.bitstreamSizeInBytes);
-        functions_.nvEncUnlockBitstream(encoder_, bitstream_);
-        functions_.nvEncUnmapInputResource(encoder_, map.mappedResource);
-        pts_ += 1000.0 / fps_;
-        mapUs = (long long)((t1 - t0) * 1000);
-        encodeUs = (long long)((t2 - t1) * 1000);
-        lockUs = (long long)((t3 - t2) * 1000);
-        return true;
-    }
-
-    const char *LastError() const { return lastError_; }
-
-private:
-    bool Fail(const char *what)
-    {
-        snprintf(lastError_, sizeof(lastError_), "%s", what);
-        Log("gpu nvenc %s", what);
-        return false;
-    }
-
-    HMODULE module_ = nullptr;
-    NV_ENCODE_API_FUNCTION_LIST functions_ = {};
-    void *encoder_ = nullptr;
-    NV_ENC_OUTPUT_PTR bitstream_ = nullptr;
-    Codec codec_ = Codec::H264;
-    std::vector<std::pair<ID3D11Texture2D *, NV_ENC_REGISTERED_PTR>> registered_;
-    int width_ = 0;
-    int height_ = 0;
-    int fps_ = 30;
-    double pts_ = 0;
-    char lastError_[256] = {};
-};
-
-// Intel oneVPL 直连编码。走 2.x dispatcher（libvpl.dll），编码表面由运行时分配，
-// 每帧在 GPU 内拷贝一次，不需要 ffmpeg，也不回读 CPU。
-class VplEncoder
-{
-public:
-    ~VplEncoder() { Stop(); }
-
-    bool Start(ID3D11Device *device, ID3D11DeviceContext *context, int width, int height, int fps, int bitrate,
-               Codec codec)
-    {
-        Stop();
-        codec_ = codec;
-        device_ = device;
-        context_ = context;
-        width_ = width;
-        height_ = height;
-        fps_ = fps > 0 ? fps : 30;
-        if (!device_ || !context_ || width_ <= 0 || height_ <= 0) return Fail("invalid device or size");
-
-        module_ = LoadLibraryW(L"libvpl.dll");
-        if (!module_) return Fail("libvpl.dll not found");
-        if (!Resolve()) return Fail("libvpl.dll missing exports");
-
-        const mfxU32 codecId = codec == Codec::Hevc ? MFX_CODEC_HEVC : codec == Codec::Av1 ? MFX_CODEC_AV1 : MFX_CODEC_AVC;
-        loader_ = Load();
-        if (!loader_) return Fail("MFXLoad failed");
-        mfxConfig cfg = CreateConfig(loader_);
-        if (!cfg) return Fail("MFXCreateConfig failed");
-        bool filtered = SetU32(cfg, "mfxImplDescription.Impl", MFX_IMPL_TYPE_HARDWARE) &&
-                        SetU32(cfg, "mfxImplDescription.AccelerationMode", MFX_ACCEL_MODE_VIA_D3D11) &&
-                        SetU32(cfg, "mfxImplDescription.mfxEncoderDescription.encoder.CodecID", codecId);
-        if (!filtered) return Fail("vpl config filters rejected");
-        mfxStatus sts = CreateSession(loader_, 0, &session_);
-        if (sts != MFX_ERR_NONE || !session_) return Fail("no vpl hardware encoder for this codec");
-
-        mfxVersion version = {};
-        sts = QueryVersion(session_, &version);
-        if (sts != MFX_ERR_NONE) return Fail("MFXQueryVersion failed");
-        Log("vpl session api=%u.%u codec=%s", version.Major, version.Minor, CodecTag(codec));
-
-        sts = SetHandle(session_, MFX_HANDLE_D3D11_DEVICE, device_);
-        if (sts != MFX_ERR_NONE) return Fail("vpl SetHandle failed");
-
-        mfxVideoParam par = {};
-        par.AsyncDepth = 1;
-        par.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
-        par.mfx.CodecId = codecId;
-        par.mfx.TargetUsage = MFX_TARGETUSAGE_BALANCED;
-        par.mfx.TargetKbps = (mfxU16)(bitrate / 1000);
-        // CBR 的 VBV 取半秒；取太大时 720p 这类低 level 的组合会被编码器直接拒掉。
-        par.mfx.BufferSizeInKB = (mfxU16)(bitrate / 16384 > 64 ? bitrate / 16384 : 64);
-        par.mfx.RateControlMethod = MFX_RATECONTROL_CBR;
-        par.mfx.GopPicSize = (mfxU16)(fps_ * 2);
-        par.mfx.GopRefDist = 1;
-        par.mfx.LowPower = MFX_CODINGOPTION_ON;
-        par.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
-        par.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
-        par.mfx.FrameInfo.FrameRateExtN = (mfxU32)fps_;
-        par.mfx.FrameInfo.FrameRateExtD = 1;
-        par.mfx.FrameInfo.CropW = (mfxU16)width_;
-        par.mfx.FrameInfo.CropH = (mfxU16)height_;
-        par.mfx.FrameInfo.Width = (mfxU16)width_;
-        par.mfx.FrameInfo.Height = (mfxU16)height_;
-        par.mfx.FrameInfo.PicStruct = MFX_PICSTRUCT_PROGRESSIVE;
-        par.mfx.FrameInfo.BitDepthLuma = 8;
-        par.mfx.FrameInfo.BitDepthChroma = 8;
-
-        sts = EncodeQuery(session_, &par, &par);
-        if (sts != MFX_ERR_NONE)
-        {
-            // 低功耗编码器在部分老驱动上不可用，退到固定功能编码器再试一次。
-            par.mfx.LowPower = MFX_CODINGOPTION_OFF;
-            sts = EncodeQuery(session_, &par, &par);
-        }
-        if (sts != MFX_ERR_NONE) return Fail("vpl encoder query rejected");
-        sts = EncodeInit(session_, &par);
-        if (sts != MFX_ERR_NONE) return Fail("vpl encoder init failed");
-
-        bits_.resize((size_t)width_ * height_ * 3 / 2 + (1 << 20));
-        frameWidth_ = width_;
-        frameHeight_ = height_;
-        ready_ = true;
-        return true;
-    }
-
-    void Stop()
-    {
-        ready_ = false;
-        if (session_)
-        {
-            if (EncodeClose) EncodeClose(session_);
-            Close(session_);
-            session_ = nullptr;
-        }
-        if (loader_)
-        {
-            Unload(loader_);
-            loader_ = nullptr;
-        }
-        if (module_)
-        {
-            FreeLibrary(module_);
-            module_ = nullptr;
-        }
-    }
-
-    bool Alive() const { return ready_; }
-    const char *LastError() const { return lastError_; }
-    int FrameWidth() const { return frameWidth_; }
-    int FrameHeight() const { return frameHeight_; }
-
-    // 输入纹理尺寸必须是 FrameWidth()×FrameHeight()，多余的边由 VideoProcessor 留空，
-    // 编码器按 CropW/CropH 裁掉。
-    bool Encode(ID3D11Texture2D *nv12, std::vector<BYTE> &packet, bool &keyframe, bool forceKeyframe)
-    {
-        packet.clear();
-        keyframe = false;
-        if (!ready_) return false;
-
-        mfxFrameSurface1 *surface = nullptr;
-        mfxStatus sts = GetSurface(session_, &surface);
-        if (sts != MFX_ERR_NONE || !surface) { SetError("vpl get surface failed"); return false; }
-
-        mfxHDL handle = nullptr;
-        mfxResourceType resource = MFX_RESOURCE_SYSTEM_SURFACE;
-        sts = surface->FrameInterface->GetNativeHandle(surface, &handle, &resource);
-        if (sts != MFX_ERR_NONE || !handle)
-        {
-            surface->FrameInterface->Release(surface);
-            SetError("vpl surface handle failed");
-            return false;
-        }
-        D3D11_TEXTURE2D_DESC src = {};
-        nv12->GetDesc(&src);
-        D3D11_TEXTURE2D_DESC dst = {};
-        ((ID3D11Texture2D *)handle)->GetDesc(&dst);
-        if (dst.Width != src.Width || dst.Height != src.Height)
-        {
-            Log("vpl surface mismatch src=%ux%u dst=%ux%u", src.Width, src.Height, dst.Width, dst.Height);
-            surface->FrameInterface->Release(surface);
-            SetError("vpl surface size mismatch");
-            return false;
-        }
-        context_->CopyResource((ID3D11Texture2D *)handle, nv12);
-
-        mfxBitstream bitstream = {};
-        bitstream.MaxLength = (mfxU32)bits_.size();
-        bitstream.Data = bits_.data();
-        mfxEncodeCtrl ctrl = {};
-        mfxEncodeCtrl *ctrlPtr = nullptr;
-        if (forceKeyframe)
-        {
-            ctrl.FrameType = MFX_FRAMETYPE_I | MFX_FRAMETYPE_IDR | MFX_FRAMETYPE_REF;
-            ctrlPtr = &ctrl;
-        }
-        mfxSyncPoint sync = nullptr;
-        sts = EncodeFrame(session_, ctrlPtr, surface, &bitstream, &sync);
-        surface->FrameInterface->Release(surface);
-        if (sts == MFX_ERR_MORE_DATA) return true;
-        if (sts != MFX_ERR_NONE)
-        {
-            char msg[64] = {};
-            snprintf(msg, sizeof(msg), "vpl encode failed %d", (int)sts);
-            SetError(msg);
-            return false;
-        }
-        if (sync)
-        {
-            sts = Sync(session_, sync, MFX_INFINITE);
-            if (sts != MFX_ERR_NONE) { char msg[64] = {}; snprintf(msg, sizeof(msg), "vpl sync failed %d", (int)sts); SetError(msg); return false; }
-        }
-        if (bitstream.DataLength == 0) return true;
-
-        packet.assign(bitstream.Data, bitstream.Data + bitstream.DataLength);
-        if (codec_ == Codec::Av1) keyframe = HasSequenceHeaderObu(packet.data(), (uint32_t)packet.size());
-        else
-        {
-            for (auto &span : SplitNals(packet, codec_))
-            {
-                if (IsKeyNal(codec_, span.type)) { keyframe = true; break; }
-            }
-        }
-        return true;
-    }
-
-private:
-    bool Fail(const char *what)
-    {
-        SetError(what);
-        Stop();
-        return false;
-    }
-
-    void SetError(const char *what)
-    {
-        snprintf(lastError_, sizeof(lastError_), "%s", what);
-        Log("vpl %s", lastError_);
-    }
-
-    static int Align16(int value) { return (value + 15) & ~15; }
-
-    template <typename T>
-    bool Get(const char *name, T &fn, bool required = true)
-    {
-        fn = reinterpret_cast<T>(GetProcAddress(module_, name));
-        if (!fn && required) { Log("vpl missing export %s", name); return false; }
-        return true;
-    }
-
-    bool Resolve()
-    {
-        bool ok = true;
-        ok &= Get("MFXLoad", Load);
-        ok &= Get("MFXUnload", Unload);
-        ok &= Get("MFXCreateConfig", CreateConfig);
-        ok &= Get("MFXSetConfigFilterProperty", SetFilter);
-        ok &= Get("MFXCreateSession", CreateSession);
-        ok &= Get("MFXClose", Close);
-        ok &= Get("MFXQueryVersion", QueryVersion);
-        ok &= Get("MFXVideoCORE_SetHandle", SetHandle);
-        ok &= Get("MFXVideoCORE_SyncOperation", Sync);
-        ok &= Get("MFXMemory_GetSurfaceForEncode", GetSurface);
-        ok &= Get("MFXVideoENCODE_Query", EncodeQuery);
-        ok &= Get("MFXVideoENCODE_Init", EncodeInit);
-        ok &= Get("MFXVideoENCODE_EncodeFrameAsync", EncodeFrame);
-        ok &= Get("MFXVideoENCODE_Close", EncodeClose, false);
-        return ok;
-    }
-
-    bool SetU32(mfxConfig cfg, const char *name, mfxU32 value)
-    {
-        mfxVariant variant = {};
-        variant.Type = MFX_VARIANT_TYPE_U32;
-        variant.Data.U32 = value;
-        return SetFilter(cfg, (const mfxU8 *)name, variant) == MFX_ERR_NONE;
-    }
-
-    HMODULE module_ = nullptr;
-    mfxLoader loader_ = nullptr;
-    mfxSession session_ = nullptr;
-    ID3D11Device *device_ = nullptr;
-    ID3D11DeviceContext *context_ = nullptr;
-    Codec codec_ = Codec::H264;
-    int width_ = 0, height_ = 0, fps_ = 30, frameWidth_ = 0, frameHeight_ = 0;
-    bool ready_ = false;
-    std::vector<BYTE> bits_;
-    char lastError_[256] = {};
-
-    decltype(&MFXLoad) Load = nullptr;
-    decltype(&MFXUnload) Unload = nullptr;
-    decltype(&MFXCreateConfig) CreateConfig = nullptr;
-    decltype(&MFXSetConfigFilterProperty) SetFilter = nullptr;
-    decltype(&MFXCreateSession) CreateSession = nullptr;
-    decltype(&MFXClose) Close = nullptr;
-    decltype(&MFXQueryVersion) QueryVersion = nullptr;
-    decltype(&MFXVideoCORE_SetHandle) SetHandle = nullptr;
-    decltype(&MFXVideoCORE_SyncOperation) Sync = nullptr;
-    decltype(&MFXMemory_GetSurfaceForEncode) GetSurface = nullptr;
-    decltype(&MFXVideoENCODE_Query) EncodeQuery = nullptr;
-    decltype(&MFXVideoENCODE_Init) EncodeInit = nullptr;
-    decltype(&MFXVideoENCODE_EncodeFrameAsync) EncodeFrame = nullptr;
-    decltype(&MFXVideoENCODE_Close) EncodeClose = nullptr;
-};
-
-
-// AMD 的 AMF 运行时（amfrt64.dll）随驱动安装；没有 AMD 适配器时 Start 直接失败，由调用方降级。
-class AmfEncoder
-{
-public:
-    ~AmfEncoder() { Stop(); }
-
-    bool Start(ID3D11Device *device, int width, int height, int fps, int bitrate, Codec codec)
-    {
-        Stop();
-        codec_ = codec;
-        width_ = width;
-        height_ = height;
-        fps_ = fps > 0 ? fps : 30;
-        if (!device || width <= 0 || height <= 0) return Fail("invalid device or size");
-
-        module_ = LoadLibraryW(AMF_DLL_NAME);
-        if (!module_) return Fail("amfrt64.dll not found");
-        AMFInit_Fn init = reinterpret_cast<AMFInit_Fn>(GetProcAddress(module_, AMF_INIT_FUNCTION_NAME));
-        if (!init) return Fail("amfrt64.dll missing AMFInit");
-        AMF_RESULT res = init(AMF_FULL_VERSION, &factory_);
-        if (res != AMF_OK || !factory_) { Log("amf AMFInit failed %d", (int)res); return Fail("AMFInit failed"); }
-        res = factory_->CreateContext(&context_);
-        if (res != AMF_OK || !context_) { Log("amf CreateContext failed %d", (int)res); return Fail("AMF context failed"); }
-        res = context_->InitDX11(device);
-        if (res != AMF_OK) { Log("amf InitDX11 failed %d", (int)res); return Fail("AMF InitDX11 failed"); }
-
-        const wchar_t *componentId = codec_ == Codec::Hevc ? AMFVideoEncoder_HEVC
-                                     : codec_ == Codec::Av1 ? AMFVideoEncoder_AV1
-                                     : AMFVideoEncoderVCE_AVC;
-        res = factory_->CreateComponent(context_, componentId, &encoder_);
-        if (res != AMF_OK || !encoder_) { Log("amf CreateComponent failed %d", (int)res); return Fail("AMF encoder unavailable"); }
-        ApplyProperties(bitrate);
-        res = encoder_->Init(amf::AMF_SURFACE_NV12, width_, height_);
-        if (res != AMF_OK) { Log("amf Init failed %d", (int)res); return Fail("AMF encoder Init failed"); }
-        Log("amf encoder ready %dx%d codec=%s", width_, height_, CodecTag(codec_));
-        return true;
-    }
-
-    void Stop()
-    {
-        for (auto &entry : surfaces_)
-        {
-            if (entry.surface) entry.surface->Release();
-        }
-        surfaces_.clear();
-        if (encoder_)
-        {
-            encoder_->Terminate();
-            encoder_->Release();
-            encoder_ = nullptr;
-        }
-        if (context_)
-        {
-            context_->Terminate();
-            context_->Release();
-            context_ = nullptr;
-        }
-        factory_ = nullptr;
-        if (module_)
-        {
-            FreeLibrary(module_);
-            module_ = nullptr;
-        }
-    }
-
-    bool Alive() const { return encoder_ != nullptr; }
-    const char *LastError() const { return lastError_; }
-    int FrameWidth() const { return width_; }
-    int FrameHeight() const { return height_; }
-
-    // 输入纹理按原尺寸交给 AMF，编码器自己处理内部的 16 像素对齐。
-    bool Encode(ID3D11Texture2D *nv12, std::vector<BYTE> &packet, bool &keyframe, bool forceKeyframe)
-    {
-        packet.clear();
-        keyframe = false;
-        if (!encoder_) return false;
-        amf::AMFSurface *surface = SurfaceFor(nv12);
-        if (!surface) { SetError("amf surface failed"); return false; }
-
-        if (forceKeyframe) SetForceType(true);
-        AMF_RESULT res = AMF_OK;
-        for (int spin = 0; spin < 200; ++spin)
-        {
-            res = encoder_->SubmitInput(surface);
-            if (res != AMF_INPUT_FULL) break;
-            Pull(packet, keyframe);
-            Sleep(1);
-        }
-        if (forceKeyframe) SetForceType(false);
-        if (res != AMF_OK) { char msg[64] = {}; snprintf(msg, sizeof(msg), "amf submit failed %d", (int)res); SetError(msg); return false; }
-
-        for (int spin = 0; spin < 200; ++spin)
-        {
-            if (Pull(packet, keyframe)) return true;
-            Sleep(1);
-        }
-        return true;
-    }
-
-private:
-    struct SurfaceEntry
-    {
-        ID3D11Texture2D *texture;
-        amf::AMFSurface *surface;
-    };
-
-    amf::AMFSurface *SurfaceFor(ID3D11Texture2D *texture)
-    {
-        for (auto &entry : surfaces_)
-        {
-            if (entry.texture == texture) return entry.surface;
-        }
-        amf::AMFSurface *surface = nullptr;
-        AMF_RESULT res = context_->CreateSurfaceFromDX11Native(texture, &surface, nullptr);
-        if (res != AMF_OK || !surface)
-        {
-            Log("amf CreateSurfaceFromDX11Native failed %d", (int)res);
-            return nullptr;
-        }
-        surfaces_.push_back({ texture, surface });
-        return surface;
-    }
-
-    bool Pull(std::vector<BYTE> &packet, bool &keyframe)
-    {
-        amf::AMFData *data = nullptr;
-        AMF_RESULT res = encoder_->QueryOutput(&data);
-        if (res != AMF_OK || !data)
-        {
-            if (data) data->Release();
-            return false;
-        }
-        amf::AMFBuffer *buffer = nullptr;
-        if (data->QueryInterface(amf::AMFBuffer::IID(), reinterpret_cast<void **>(&buffer)) == AMF_OK && buffer)
-        {
-            const BYTE *native = static_cast<const BYTE *>(buffer->GetNative());
-            packet.assign(native, native + buffer->GetSize());
-            buffer->Release();
-        }
-        data->Release();
-        if (packet.empty()) return false;
-        if (codec_ == Codec::Av1) keyframe = HasSequenceHeaderObu(packet.data(), (uint32_t)packet.size());
-        else
-        {
-            for (auto &span : SplitNals(packet, codec_))
-            {
-                if (IsKeyNal(codec_, span.type)) { keyframe = true; break; }
-            }
-        }
-        return true;
-    }
-
-    void ApplyProperties(int bitrate)
-    {
-        const amf_int64 idr = (amf_int64)fps_ * 2;
-        switch (codec_)
-        {
-        case Codec::Hevc:
-            Set(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY);
-            Set(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
-            Set(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, bitrate);
-            Set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR);
-            Set(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, idr);
-            break;
-        case Codec::Av1:
-            Set(AMF_VIDEO_ENCODER_AV1_USAGE, AMF_VIDEO_ENCODER_AV1_USAGE_ULTRA_LOW_LATENCY);
-            Set(AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, bitrate);
-            Set(AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CBR);
-            Set(AMF_VIDEO_ENCODER_AV1_GOP_SIZE, idr);
-            break;
-        default:
-            Set(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY);
-            Set(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH);
-            Set(AMF_VIDEO_ENCODER_TARGET_BITRATE, bitrate);
-            Set(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
-            Set(AMF_VIDEO_ENCODER_B_PIC_PATTERN, 0);
-            Set(AMF_VIDEO_ENCODER_IDR_PERIOD, idr);
-            break;
-        }
-    }
-
-    void Set(const wchar_t *name, amf_int64 value)
-    {
-        AMF_RESULT res = encoder_->SetProperty(name, amf::AMFVariant(value));
-        if (res != AMF_OK) Log("amf property %ls rejected %d", name, (int)res);
-    }
-
-    void SetForceType(bool on)
-    {
-        const wchar_t *name = nullptr;
-        amf_int64 type = 0;
-        switch (codec_)
-        {
-        case Codec::Hevc:
-            name = AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE;
-            type = on ? (amf_int64)AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR : (amf_int64)AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_NONE;
-            break;
-        case Codec::Av1:
-            name = AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE;
-            type = on ? (amf_int64)AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_KEY : (amf_int64)AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_NONE;
-            break;
-        default:
-            name = AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE;
-            type = on ? (amf_int64)AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR : (amf_int64)AMF_VIDEO_ENCODER_PICTURE_TYPE_NONE;
-            break;
-        }
-        encoder_->SetProperty(name, amf::AMFVariant(type));
-    }
-
-    bool Fail(const char *what)
-    {
-        SetError(what);
-        Stop();
-        return false;
-    }
-
-    void SetError(const char *what)
-    {
-        snprintf(lastError_, sizeof(lastError_), "%s", what);
-        Log("amf %s", lastError_);
-    }
-
-    HMODULE module_ = nullptr;
-    amf::AMFFactory *factory_ = nullptr;
-    amf::AMFContext *context_ = nullptr;
-    amf::AMFComponent *encoder_ = nullptr;
-    Codec codec_ = Codec::H264;
-    int width_ = 0, height_ = 0, fps_ = 30;
-    std::vector<SurfaceEntry> surfaces_;
-    char lastError_[256] = {};
-};
-
+// GPU 编码编排：负责 D3D11 VideoProcessor 颜色转换、槽位排队和编码线程，编码本身交给后端实现。
 class GpuEncoder
 {
 public:
+    GpuEncoder()
+        : nvEnc_(CreateNvEncEncoder()), vplEnc_(CreateVplEncoder()), amfEnc_(CreateAmfEncoder()), mftEnc_(CreateMftEncoder()) {}
     ~GpuEncoder() { Stop(); }
 
     bool Start(ID3D11Device *device, ID3D11DeviceContext *context, int captureWidth, int captureHeight,
@@ -1130,7 +273,6 @@ public:
         width_ = outWidth > 0 ? outWidth : captureWidth;
         height_ = outHeight > 0 ? outHeight : captureHeight;
         fps_ = fps > 0 ? fps : 30;
-        duration_ = 10000000LL / fps_;
         if (!device_ || !context_ || inWidth_ <= 0 || inHeight_ <= 0 || width_ <= 0 || height_ <= 0)
             return Fail("invalid device or size");
 
@@ -1139,38 +281,54 @@ public:
         UINT resetToken = 0;
         if (FAILED(MFCreateDXGIDeviceManager(&resetToken, manager_.put()))) return Fail("MFCreateDXGIDeviceManager failed");
         if (FAILED(manager_->ResetDevice(dxgi.get(), resetToken))) return Fail("ResetDevice failed");
+
+        EncoderParams params;
+        params.device = device_;
+        params.context = context_;
+        params.deviceManager = manager_.get();
+        params.width = width_;
+        params.height = height_;
+        params.fps = fps_;
+        params.bitrate = bitrate_;
+        params.codec = codec_;
         // 后端在创建纹理前定下来：VPL 的编码表面按 16 像素对齐，槽位 NV12 纹理要按对齐后的尺寸建。
-        if (nvEnc_.Start(device_, width_, height_, fps_, bitrate, codec_)) useNvEnc_ = true;
-        else if (vplEnc_.Start(device_, context_, width_, height_, fps_, bitrate, codec_)) useVpl_ = true;
-        else if (amfEnc_.Start(device_, width_, height_, fps_, bitrate, codec_)) useAmf_ = true;
-        encWidth_ = useVpl_ ? vplEnc_.FrameWidth() : useAmf_ ? amfEnc_.FrameWidth() : width_;
-        encHeight_ = useVpl_ ? vplEnc_.FrameHeight() : useAmf_ ? amfEnc_.FrameHeight() : height_;
+        if (nvEnc_->Start(params)) { backend_ = BackendKind::Nvenc; active_ = nvEnc_.get(); }
+        else if (vplEnc_->Start(params)) { backend_ = BackendKind::Vpl; active_ = vplEnc_.get(); }
+        else if (amfEnc_->Start(params)) { backend_ = BackendKind::Amf; active_ = amfEnc_.get(); }
+        encWidth_ = width_;
+        encHeight_ = height_;
+        if (backend_ == BackendKind::Vpl || backend_ == BackendKind::Amf)
+        {
+            encWidth_ = active_->FrameWidth();
+            encHeight_ = active_->FrameHeight();
+        }
 
         if (!CreateProcessor()) return false;
         if (!CreateSlots()) return false;
 
-        if (useNvEnc_)
+        if (backend_ == BackendKind::Nvenc)
         {
             bool registered = true;
             for (int i = 0; i < kSlots; i++)
             {
-                if (!nvEnc_.RegisterTexture(slots_[i].nv12.get(), &slots_[i].nvencResource))
+                if (!nvEnc_->RegisterTexture(slots_[i].nv12.get(), &slots_[i].nvencResource))
                 {
                     registered = false;
                     break;
                 }
             }
-            if (!registered) { nvEnc_.Stop(); useNvEnc_ = false; }
+            if (!registered) { nvEnc_->Stop(); backend_ = BackendKind::Mft; active_ = nullptr; }
         }
         // MFT 只有 H.264 编码器；HEVC/AV1 在没有 GPU 后端时交给调用方回退 ffmpeg。
-        if (!useNvEnc_ && !useVpl_ && !useAmf_ && codec_ != Codec::H264) return Fail("no gpu encoder and no MFT for this codec");
-        if (!useNvEnc_ && !useVpl_ && !useAmf_ && !CreateMft(bitrate)) return false;
-
-        if (!useNvEnc_ && !useVpl_ && !useAmf_)
+        if (backend_ == BackendKind::Mft && codec_ != Codec::H264) return Fail("no gpu encoder and no MFT for this codec");
+        if (backend_ == BackendKind::Mft)
         {
-            HRESULT hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-            if (SUCCEEDED(hr)) hr = mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-            if (FAILED(hr)) return Fail("start streaming failed", hr);
+            if (!mftEnc_->Start(params))
+            {
+                snprintf(lastError_, sizeof(lastError_), "%s", mftEnc_->LastError());
+                return false;
+            }
+            active_ = mftEnc_.get();
         }
 
         running_ = true;
@@ -1180,7 +338,7 @@ public:
 
     /**
      * 采集尺寸变化时重建编码器。Stop 会置 stopping_，Start 不会清，所以这里显式复位；
-     * 后端选择标志也要清，否则 encWidth_ 会沿用上一轮 VPL/AMF 的对齐尺寸。
+     * 后端选择也要清，否则 encWidth_ 会沿用上一轮 VPL/AMF 的对齐尺寸。
      */
     bool Restart(int captureWidth, int captureHeight)
     {
@@ -1191,9 +349,8 @@ public:
         const Codec codec = codec_;
         Stop();
         stopping_ = false;
-        useNvEnc_ = false;
-        useVpl_ = false;
-        useAmf_ = false;
+        backend_ = BackendKind::Mft;
+        active_ = nullptr;
         encWidth_ = encHeight_ = 0;
         {
             std::lock_guard<std::mutex> guard(queueLock_);
@@ -1208,25 +365,27 @@ public:
         if (stopping_.exchange(true)) return;
         queueCv_.notify_all();
         if (thread_.joinable()) thread_.join();
-        nvEnc_.Stop();
-        vplEnc_.Stop();
-        amfEnc_.Stop();
-        if (mft_)
-        {
-            mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-            mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            mft_ = nullptr;
-            eventGenerator_ = nullptr;
-        }
+        nvEnc_->Stop();
+        vplEnc_->Stop();
+        amfEnc_->Stop();
+        mftEnc_->Stop();
         running_ = false;
     }
 
     bool Alive() const { return running_ && !stopping_; }
     const char *LastError() const { return lastError_; }
-    const char *Backend() const { return useNvEnc_ ? "nvenc" : useVpl_ ? "vpl" : useAmf_ ? "amf" : "mft"; }
+    const char *Backend() const
+    {
+        switch (backend_)
+        {
+        case BackendKind::Nvenc: return "nvenc";
+        case BackendKind::Vpl: return "vpl";
+        case BackendKind::Amf: return "amf";
+        default: return "mft";
+        }
+    }
 
-    // 卡住时 stats 线程只打印到最近一阶段，定位是拷贝、转换还是 NVENC。
+    // 卡住时 stats 线程只打印到最近一阶段，定位是拷贝、转换还是编码。
     const char *StageName() const
     {
         switch (stage_.load())
@@ -1277,15 +436,16 @@ public:
     }
 
 private:
+    enum class BackendKind { Nvenc, Vpl, Amf, Mft };
     static constexpr int kSlots = 3;
 
-    NvEncEncoder nvEnc_;
-    VplEncoder vplEnc_;
-    AmfEncoder amfEnc_;
+    std::unique_ptr<INvencEncoder> nvEnc_;
+    std::unique_ptr<IVideoEncoder> vplEnc_;
+    std::unique_ptr<IVideoEncoder> amfEnc_;
+    std::unique_ptr<IVideoEncoder> mftEnc_;
+    BackendKind backend_ = BackendKind::Mft;
+    IVideoEncoder *active_ = nullptr;
     Codec codec_ = Codec::H264;
-    bool useNvEnc_ = false;
-    bool useVpl_ = false;
-    bool useAmf_ = false;
     int encWidth_ = 0, encHeight_ = 0;
     std::atomic<int> stage_{ 0 };
     std::atomic<double> stageAt_{ 0 };
@@ -1303,7 +463,7 @@ private:
         winrt::com_ptr<ID3D11VideoProcessorInputView> inputView;
         winrt::com_ptr<ID3D11VideoProcessorOutputView> outputView;
         winrt::com_ptr<IMFSample> sample;
-        NV_ENC_REGISTERED_PTR nvencResource = nullptr;
+        void *nvencResource = nullptr;
         double submittedAt = 0;
         bool inFlight = false;
     };
@@ -1364,110 +524,6 @@ private:
             RECT target = { 0, 0, width_, height_ };
             videoContext_->VideoProcessorSetOutputTargetRect(processor_.get(), TRUE, &target);
         }
-        return true;
-    }
-
-    bool CreateMft(int bitrate)
-    {
-        MFT_REGISTER_TYPE_INFO outputInfo = { MFMediaType_Video, MFVideoFormat_H264 };
-        IMFActivate **acts = nullptr;
-        UINT32 count = 0;
-        HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &outputInfo, &acts, &count);
-        if (FAILED(hr)) return Fail("MFTEnumEx failed", hr);
-
-        // 先试 Microsoft AVC DX12 Encoder，再试 NVIDIA 的 MFT。Intel QSV 在虚拟显示器
-        // 下能通过类型协商但不出帧，不能作为编码路径。
-        for (int pass = 0; pass < 2 && !mft_; pass++)
-        {
-            for (UINT32 i = 0; i < count && !mft_; i++)
-            {
-                LPWSTR name = nullptr;
-                UINT32 length = 0;
-                acts[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length);
-                bool isDx12 = name && wcsstr(name, L"DX12") != nullptr;
-                bool isNvidia = name && wcsstr(name, L"NVIDIA") != nullptr;
-                bool wanted = pass == 0 ? isDx12 : isNvidia;
-                if (!wanted)
-                {
-                    if (name) CoTaskMemFree(name);
-                    continue;
-                }
-                IMFTransform *candidate = nullptr;
-                hr = acts[i]->ActivateObject(IID_PPV_ARGS(&candidate));
-                if (SUCCEEDED(hr) && candidate)
-                {
-                    bool usable = PrepareMft(candidate, bitrate);
-                    if (usable) mft_.attach(candidate);
-                    else candidate->Release();
-                }
-                if (name)
-                {
-                    char narrow[256] = {};
-                    WideCharToMultiByte(CP_UTF8, 0, name, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
-                    Log("gpu mft %s activate=%s usable=%d", narrow, SUCCEEDED(hr) ? "ok" : "fail", mft_ ? 1 : 0);
-                    CoTaskMemFree(name);
-                }
-            }
-        }
-        for (UINT32 i = 0; i < count; i++) if (acts[i]) acts[i]->Release();
-        CoTaskMemFree(acts);
-        if (!mft_) return Fail("no usable DX12/NVIDIA H.264 MFT");
-        return true;
-    }
-
-    bool PrepareMft(IMFTransform *candidate, int bitrate)
-    {
-        winrt::com_ptr<IMFAttributes> attrs;
-        if (FAILED(candidate->GetAttributes(attrs.put()))) return false;
-        UINT32 aware = 0, async = 0;
-        attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware);
-        if (!aware) { Log("gpu prep not d3d11 aware"); return false; }
-        attrs->GetUINT32(MF_TRANSFORM_ASYNC, &async);
-        if (async) attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
-
-        HRESULT hr = candidate->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)manager_.get());
-        if (FAILED(hr)) { Log("gpu prep set manager 0x%08lX", (unsigned long)hr); return false; }
-
-        auto output = MakeVideoType(MFVideoFormat_H264, (UINT32)width_, (UINT32)height_, (UINT32)fps_, (UINT32)bitrate);
-        if (!output) return false;
-        output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
-        hr = candidate->SetOutputType(0, output.get(), 0);
-        if (FAILED(hr)) { Log("gpu prep set output 0x%08lX", (unsigned long)hr); return false; }
-        auto input = MakeVideoType(MFVideoFormat_NV12, (UINT32)width_, (UINT32)height_, (UINT32)fps_, 0);
-        if (!input) return false;
-        hr = candidate->SetInputType(0, input.get(), 0);
-        if (FAILED(hr)) { Log("gpu prep set input 0x%08lX", (unsigned long)hr); return false; }
-        // 不设它时 MFT 会先攒 8 帧才出第一个输出，端到端延迟会多出约 8 个帧间隔。
-        // 类型协商之后再设，Microsoft AVC DX12 Encoder 在协商前不认这个属性。
-        attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
-
-        winrt::com_ptr<ICodecAPI> codec;
-        if (SUCCEEDED(candidate->QueryInterface(IID_PPV_ARGS(codec.put()))))
-        {
-            VARIANT value;
-            VariantInit(&value);
-            value.vt = VT_UI4;
-            value.ulVal = eAVEncCommonRateControlMode_CBR;
-            codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &value);
-            value.ulVal = (ULONG)bitrate;
-            codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
-            // H.264 的 HRD 缓冲以字节计；缩到四分之一秒，保持 CBR 与目标码率不变。
-            value.ulVal = (ULONG)(bitrate / 32);
-            codec->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
-            value.ulVal = 4;
-            codec->SetValue(&CODECAPI_AVEncNumWorkerThreads, &value);
-            value.ulVal = 0;
-            codec->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &value);
-            value.ulVal = (ULONG)(fps_ * 2);
-            codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &value);
-            VariantClear(&value);
-            value.vt = VT_BOOL;
-            value.boolVal = VARIANT_TRUE;
-            codec->SetValue(&CODECAPI_AVLowLatencyMode, &value);
-            VariantClear(&value);
-        }
-        hr = candidate->QueryInterface(IID_PPV_ARGS(eventGenerator_.put()));
-        if (FAILED(hr)) { Log("gpu prep event generator 0x%08lX", (unsigned long)hr); return false; }
         return true;
     }
 
@@ -1554,247 +610,53 @@ private:
 
     bool EncodeSlot(int slot)
     {
-        if (useNvEnc_)
-        {
-            D3D11_VIDEO_PROCESSOR_STREAM nvStream = {};
-            nvStream.Enable = TRUE;
-            nvStream.OutputIndex = 0;
-            nvStream.InputFrameOrField = 0;
-            nvStream.pInputSurface = slots_[slot].inputView.get();
-            SetStage(2);
-            double nvConvertStart = NowMs();
-            HRESULT nvHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &nvStream);
-            double nvConvertEnd = NowMs();
-            SetStage(0);
-            if (FAILED(nvHr)) { SetError("VideoProcessorBlt failed", nvHr); return false; }
-            g_gpuConvertUs += (long long)((nvConvertEnd - nvConvertStart) * 1000);
-
-            std::vector<BYTE> packet;
-            bool keyframe = false;
-            long long mapUs = 0, encodeUs = 0, lockUs = 0;
-            SetStage(3);
-            bool encoded = nvEnc_.Encode(slots_[slot].nvencResource, packet, keyframe, g_keyframeRequested.exchange(false),
-                                         mapUs, encodeUs, lockUs);
-            SetStage(0);
-            if (!encoded) return false;
-            g_gpuInputUs += mapUs + encodeUs;
-            g_gpuOutputUs += lockUs;
-            g_gpuFrames++;
-            double nvEncMs = NowMs() - slots_[slot].submittedAt;
-            g_gpuEncUs += (long long)(nvEncMs * 1000);
-            if (!packet.empty())
-            {
-                SetStage(4);
-                BroadcastAccessUnit(packet.data(), packet.size(), nvEncMs, codec_, keyframe);
-                SetStage(0);
-            }
-            return true;
-        }
-
-        if (useAmf_)
-        {
-            D3D11_VIDEO_PROCESSOR_STREAM amfStream = {};
-            amfStream.Enable = TRUE;
-            amfStream.OutputIndex = 0;
-            amfStream.InputFrameOrField = 0;
-            amfStream.pInputSurface = slots_[slot].inputView.get();
-            SetStage(2);
-            double amfConvertStart = NowMs();
-            HRESULT amfHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &amfStream);
-            double amfConvertEnd = NowMs();
-            SetStage(0);
-            if (FAILED(amfHr)) { SetError("VideoProcessorBlt failed", amfHr); return false; }
-            g_gpuConvertUs += (long long)((amfConvertEnd - amfConvertStart) * 1000);
-
-            std::vector<BYTE> packet;
-            bool keyframe = false;
-            SetStage(3);
-            bool encoded = amfEnc_.Encode(slots_[slot].nv12.get(), packet, keyframe, g_keyframeRequested.exchange(false));
-            SetStage(0);
-            if (!encoded) { SetError(amfEnc_.LastError()); return false; }
-            g_gpuFrames++;
-            double amfEncMs = NowMs() - slots_[slot].submittedAt;
-            g_gpuEncUs += (long long)(amfEncMs * 1000);
-            if (!packet.empty())
-            {
-                SetStage(4);
-                BroadcastAccessUnit(packet.data(), packet.size(), amfEncMs, codec_, keyframe);
-                SetStage(0);
-            }
-            return true;
-        }
-
-        if (useVpl_)
-        {
-            D3D11_VIDEO_PROCESSOR_STREAM vplStream = {};
-            vplStream.Enable = TRUE;
-            vplStream.OutputIndex = 0;
-            vplStream.InputFrameOrField = 0;
-            vplStream.pInputSurface = slots_[slot].inputView.get();
-            SetStage(2);
-            double vplConvertStart = NowMs();
-            HRESULT vplHr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &vplStream);
-            double vplConvertEnd = NowMs();
-            SetStage(0);
-            if (FAILED(vplHr)) { SetError("VideoProcessorBlt failed", vplHr); return false; }
-            g_gpuConvertUs += (long long)((vplConvertEnd - vplConvertStart) * 1000);
-
-            std::vector<BYTE> packet;
-            bool keyframe = false;
-            SetStage(3);
-            bool encoded = vplEnc_.Encode(slots_[slot].nv12.get(), packet, keyframe, g_keyframeRequested.exchange(false));
-            SetStage(0);
-            if (!encoded) { SetError(vplEnc_.LastError()); return false; }
-            g_gpuFrames++;
-            double vplEncMs = NowMs() - slots_[slot].submittedAt;
-            g_gpuEncUs += (long long)(vplEncMs * 1000);
-            if (!packet.empty())
-            {
-                SetStage(4);
-                BroadcastAccessUnit(packet.data(), packet.size(), vplEncMs, codec_, keyframe);
-                SetStage(0);
-            }
-            return true;
-        }
-
+        const bool mft = backend_ == BackendKind::Mft;
         D3D11_VIDEO_PROCESSOR_STREAM stream = {};
         stream.Enable = TRUE;
         stream.OutputIndex = 0;
         stream.InputFrameOrField = 0;
         stream.pInputSurface = slots_[slot].inputView.get();
-
+        if (!mft) SetStage(2);
         double convertStart = NowMs();
         HRESULT hr = videoContext_->VideoProcessorBlt(processor_.get(), slots_[slot].outputView.get(), 0, 1, &stream);
         double convertEnd = NowMs();
+        if (!mft) SetStage(0);
         if (FAILED(hr)) { SetError("VideoProcessorBlt failed", hr); return false; }
         g_gpuConvertUs += (long long)((convertEnd - convertStart) * 1000);
 
-        hr = slots_[slot].sample->SetSampleTime(pts_);
-        if (FAILED(hr)) { SetError("SetSampleTime failed", hr); return false; }
-        hr = slots_[slot].sample->SetSampleDuration(duration_);
-        if (FAILED(hr)) { SetError("SetSampleDuration failed", hr); return false; }
-        pts_ += duration_;
+        EncoderFrame frame;
+        frame.texture = slots_[slot].nv12.get();
+        frame.registeredResource = slots_[slot].nvencResource;
+        frame.sample = slots_[slot].sample.get();
+        frame.forceKeyframe = mft ? false : g_keyframeRequested.exchange(false);
+        frame.cancel = &stopping_;
+        EncoderTimings timings;
+        frame.timings = &timings;
 
-        double inputStart = NowMs();
-        hr = mft_->ProcessInput(0, slots_[slot].sample.get(), 0);
-        double inputEnd = NowMs();
-        if (FAILED(hr))
+        std::vector<BYTE> packet;
+        bool keyframe = false;
+        SetStage(3);
+        EncodeStatus status = active_->Encode(frame, packet, keyframe);
+        SetStage(0);
+        if (status == EncodeStatus::Failed)
         {
-            if (hr == MF_E_NOTACCEPTING) { g_gpuDrops++; return true; }
-            SetError("ProcessInput failed", hr);
+            // NVENC 与 MFT 的失败已在实现里写过日志，VPL/AMF 由这里带出错误原因。
+            if (backend_ == BackendKind::Vpl || backend_ == BackendKind::Amf) SetError(active_->LastError());
             return false;
         }
-        g_gpuInputUs += (long long)((inputEnd - inputStart) * 1000);
-
-        if (!WaitOutput(slot)) return false;
-        double outputEnd = NowMs();
-        double encMs = outputEnd - slots_[slot].submittedAt;
-        g_gpuOutputUs += (long long)((outputEnd - inputEnd) * 1000);
-        g_gpuEncUs += (long long)(encMs * 1000);
+        if (status == EncodeStatus::Dropped) { g_gpuDrops++; return true; }
+        g_gpuInputUs += timings.mapUs + timings.encodeUs + timings.inputUs;
+        g_gpuOutputUs += timings.lockUs + timings.outputUs;
         g_gpuFrames++;
+        double encMs = NowMs() - slots_[slot].submittedAt;
+        g_gpuEncUs += (long long)(encMs * 1000);
+        if (!packet.empty())
+        {
+            SetStage(4);
+            BroadcastAccessUnit(packet.data(), packet.size(), encMs, codec_, mft ? -1 : (keyframe ? 1 : 0));
+            SetStage(0);
+        }
         return true;
-    }
-
-    bool WaitOutput(int slot)
-    {
-        ULONGLONG deadline = GetTickCount64() + 1000;
-        for (;;)
-        {
-            if (stopping_) return false;
-            IMFMediaEvent *event = nullptr;
-            HRESULT hr = eventGenerator_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
-            if (hr == MF_E_NO_EVENTS_AVAILABLE)
-            {
-                if (GetTickCount64() > deadline) { SetError("MFT output timeout"); return false; }
-                Sleep(1);
-                continue;
-            }
-            if (FAILED(hr)) { SetError("GetEvent failed", hr); return false; }
-            MediaEventType type = MEUnknown;
-            HRESULT status = S_OK;
-            event->GetType(&type);
-            event->GetStatus(&status);
-            event->Release();
-            if (type == METransformHaveOutput)
-            {
-                if (FAILED(status)) { SetError("MFT output error", status); return false; }
-                return ProcessOutput(slot);
-            }
-            if (type == MEError) { SetError("MFT error event", status); return false; }
-        }
-    }
-
-    bool ProcessOutput(int slot)
-    {
-        MFT_OUTPUT_STREAM_INFO info = {};
-        HRESULT hr = mft_->GetOutputStreamInfo(0, &info);
-        if (FAILED(hr)) { SetError("GetOutputStreamInfo failed", hr); return false; }
-        const bool providesSamples = (info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
-
-        MFT_OUTPUT_DATA_BUFFER output = {};
-        output.dwStreamID = 0;
-        winrt::com_ptr<IMFSample> allocated;
-        if (!providesSamples)
-        {
-            hr = MFCreateSample(allocated.put());
-            if (FAILED(hr)) { SetError("MFCreateSample output failed", hr); return false; }
-            winrt::com_ptr<IMFMediaBuffer> outputBuffer;
-            DWORD size = info.cbSize ? info.cbSize : (DWORD)(width_ * height_ * 3 / 2);
-            hr = MFCreateMemoryBuffer(size, outputBuffer.put());
-            if (FAILED(hr)) { SetError("MFCreateMemoryBuffer failed", hr); return false; }
-            allocated->AddBuffer(outputBuffer.get());
-            output.pSample = allocated.get();
-        }
-
-        DWORD status = 0;
-        hr = mft_->ProcessOutput(0, 1, &output, &status);
-        if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
-        {
-            if (output.pSample && output.pSample != allocated.get()) output.pSample->Release();
-            if (output.pEvents) output.pEvents->Release();
-            return RenegotiateOutput();
-        }
-        if (FAILED(hr))
-        {
-            if (output.pSample && output.pSample != allocated.get()) output.pSample->Release();
-            if (output.pEvents) output.pEvents->Release();
-            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
-            SetError("ProcessOutput failed", hr);
-            return false;
-        }
-
-        IMFSample *sample = output.pSample ? output.pSample : allocated.get();
-        if (sample)
-        {
-            winrt::com_ptr<IMFMediaBuffer> contiguous;
-            if (SUCCEEDED(sample->ConvertToContiguousBuffer(contiguous.put())))
-            {
-                BYTE *data = nullptr;
-                DWORD maxLength = 0, currentLength = 0;
-                if (SUCCEEDED(contiguous->Lock(&data, &maxLength, &currentLength)) && currentLength > 0)
-                {
-                    double encMs = NowMs() - slots_[slot].submittedAt;
-                    BroadcastAccessUnit(data, currentLength, encMs, Codec::H264, -1);
-                }
-                if (data) contiguous->Unlock();
-            }
-        }
-        if (output.pSample && output.pSample != allocated.get()) output.pSample->Release();
-        if (output.pEvents) output.pEvents->Release();
-        return true;
-    }
-
-    bool RenegotiateOutput()
-    {
-        for (DWORD index = 0; index < 8; index++)
-        {
-            winrt::com_ptr<IMFMediaType> type;
-            HRESULT hr = mft_->GetOutputAvailableType(0, index, type.put());
-            if (hr == MF_E_NO_MORE_TYPES) break;
-            if (SUCCEEDED(hr) && SUCCEEDED(mft_->SetOutputType(0, type.get(), 0))) return true;
-        }
-        SetError("output type renegotiation failed");
-        return false;
     }
 
     ID3D11Device *device_ = nullptr;
@@ -1804,11 +666,8 @@ private:
     winrt::com_ptr<ID3D11VideoProcessorEnumerator> enumerator_;
     winrt::com_ptr<ID3D11VideoProcessor> processor_;
     winrt::com_ptr<IMFDXGIDeviceManager> manager_;
-    winrt::com_ptr<IMFTransform> mft_;
-    winrt::com_ptr<IMFMediaEventGenerator> eventGenerator_;
     Slot slots_[kSlots];
     int inWidth_ = 0, inHeight_ = 0, outWidth_ = 0, outHeight_ = 0, width_ = 0, height_ = 0, fps_ = 30, bitrate_ = 0;
-    LONGLONG duration_ = 0, pts_ = 0;
     std::thread thread_;
     std::mutex queueLock_;
     std::condition_variable queueCv_;
@@ -2043,16 +902,24 @@ static std::string ProbeVplCodecs(ID3D11Device *device, ID3D11DeviceContext *con
     int found = 0;
     for (const Entry &entry : entries)
     {
-        VplEncoder encoder;
-        if (encoder.Start(device, context, 640, 480, 30, 1000000, entry.codec))
+        auto encoder = CreateVplEncoder();
+        EncoderParams params;
+        params.device = device;
+        params.context = context;
+        params.width = 640;
+        params.height = 480;
+        params.fps = 30;
+        params.bitrate = 1000000;
+        params.codec = entry.codec;
+        if (encoder->Start(params))
         {
             if (found++ > 0) codecs += ",";
             codecs += JsonString(entry.name);
-            encoder.Stop();
+            encoder->Stop();
         }
         else if (reason.empty())
         {
-            reason = encoder.LastError();
+            reason = encoder->LastError();
         }
     }
     codecs += "]";
@@ -2067,16 +934,23 @@ static std::string ProbeAmfCodecs(ID3D11Device *device, std::string &reason)
     int found = 0;
     for (const Entry &entry : entries)
     {
-        AmfEncoder encoder;
-        if (encoder.Start(device, 640, 480, 30, 1000000, entry.codec))
+        auto encoder = CreateAmfEncoder();
+        EncoderParams params;
+        params.device = device;
+        params.width = 640;
+        params.height = 480;
+        params.fps = 30;
+        params.bitrate = 1000000;
+        params.codec = entry.codec;
+        if (encoder->Start(params))
         {
             if (found++ > 0) codecs += ",";
             codecs += JsonString(entry.name);
-            encoder.Stop();
+            encoder->Stop();
         }
         else if (reason.empty())
         {
-            reason = encoder.LastError();
+            reason = encoder->LastError();
         }
     }
     codecs += "]";

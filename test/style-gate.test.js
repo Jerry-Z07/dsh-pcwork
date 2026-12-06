@@ -29,11 +29,25 @@ const primaryUserDocs = [
 
 const uiFiles = [
   'lib/client.js',
+  'lib/client.shared.js',
+  'lib/client.stream.js',
+  'lib/client.pip.js',
+  'lib/client.panel.js',
+  'lib/client.settings.js',
   'lib/remote-viewer.js',
   'native/helper/Badge.cs',
   'native/desktop/Hud.cs',
   'locale/zh.json',
   'locale/en.json',
+]
+
+const clientFiles = [
+  'lib/client.js',
+  'lib/client.shared.js',
+  'lib/client.stream.js',
+  'lib/client.pip.js',
+  'lib/client.panel.js',
+  'lib/client.settings.js',
 ]
 
 const bannedTerms = ['虚拟桌面', '抓快照', '打开会话', '关闭会话', '侧车', '智能体']
@@ -56,6 +70,12 @@ async function walk(dir, extensions, skipNames) {
     if (extensions.has(extname(entry.name))) files.push(join(dir, entry.name))
   }
   return files
+}
+
+async function readClientSources() {
+  const sources = []
+  for (const file of clientFiles) sources.push({ file, source: await read(file) })
+  return sources
 }
 
 function markdownLinks(text) {
@@ -189,7 +209,7 @@ const directionWords = ['上方', '下方', '左侧', '右侧', '此处', '这�
 const sentenceLength = 10
 
 /**
- * 扫 client.js 的字符串字面量，跳过注释与模板字面量。
+ * 扫客户端源文件的字符串字面量，跳过注释与模板字面量。
  * @param {string} source 源文件
  * @returns {{ marked: Array<{ text: string, line: number }>, unmarked: Array<{ text: string, line: number }> }}
  */
@@ -287,17 +307,20 @@ function scanClientCopy(source) {
 }
 
 test('面板文案都包在 ui() 里', async () => {
-  const { unmarked } = scanClientCopy(await read('lib/client.js'))
-  const listing = unmarked.map(({ text, line }) => `${line}: ${text}`)
+  const listing = []
+  for (const { file, source } of await readClientSources()) {
+    for (const { text, line } of scanClientCopy(source).unmarked) listing.push(`${file}:${line}: ${text}`)
+  }
   assert.deepEqual(listing, [], '这些中文字没包 ui()，用户看的字和开发看的字分不开')
 })
 
 test('同一句界面文案只写一次', async () => {
-  const { marked } = scanClientCopy(await read('lib/client.js'))
   const seen = new Map()
-  for (const { text, line } of marked) {
-    if (text.length < sentenceLength) continue
-    seen.set(text, [...(seen.get(text) ?? []), line])
+  for (const { file, source } of await readClientSources()) {
+    for (const { text, line } of scanClientCopy(source).marked) {
+      if (text.length < sentenceLength) continue
+      seen.set(text, [...(seen.get(text) ?? []), `${file}:${line}`])
+    }
   }
   const repeated = [...seen]
     .filter(([, lines]) => lines.length > 1)
@@ -306,9 +329,11 @@ test('同一句界面文案只写一次', async () => {
 })
 
 test('界面文案不写方位指路', async () => {
-  const { marked } = scanClientCopy(await read('lib/client.js'))
-  const hits = marked
-    .filter(({ text }) => directionWords.some((word) => text.includes(word)))
-    .map(({ text, line }) => `${line}: ${text}`)
+  const hits = []
+  for (const { file, source } of await readClientSources()) {
+    for (const { text, line } of scanClientCopy(source).marked) {
+      if (directionWords.some((word) => text.includes(word))) hits.push(`${file}:${line}: ${text}`)
+    }
+  }
   assert.deepEqual(hits, [], '文案要说出是哪个字段，不用上方、下方、这里指路')
 })
