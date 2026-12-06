@@ -145,9 +145,8 @@ internal static class Launch
             log.Step("stop_service", () =>
             {
                 if (!serviceExistedBefore) return;
-                RunSc("stop " + ServiceName);
-                if (!WaitServiceState("STOPPED", 5000))
-                    throw new Exception("service did not reach STOPPED in 5000ms");
+                if (!StopService(5000))
+                    throw new Exception("service did not reach STOPPED in 15s");
             });
 
             // 备份失败必须中止：没有原始 bin，后续覆盖无法回滚。
@@ -364,6 +363,70 @@ internal static class Launch
         return query.IndexOf("RUNNING", StringComparison.Ordinal) >= 0;
     }
 
+    /**
+     * 停服务。SCM 收不到服务应答时一直回 1061，升级就卡在等 STOPPED；
+     * 这时只能杀进程，再删服务清掉恢复策略，否则旧副本会被重新拉起。
+     */
+    private static bool StopService(int graceMs)
+    {
+        RunSc("stop " + ServiceName, true);
+        if (WaitServiceState("STOPPED", graceMs)) return true;
+
+        int pid = ServiceProcessId();
+        if (pid > 0)
+        {
+            Log("service stop timeout, killing pid=" + pid);
+            ForceKillProcess(pid);
+        }
+        WaitServiceState("STOPPED", 3000);
+        // DeleteService 对运行中的服务也可用：标记删除后 SCM 不会再按恢复策略重启它
+        RunSc("delete " + ServiceName, true);
+        return WaitServiceGone(5000);
+    }
+
+    private static bool WaitServiceGone(int timeoutMs)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < timeoutMs)
+        {
+            string query;
+            if (Sc("query " + ServiceName, out query) == 1060) return true;
+            Thread.Sleep(200);
+        }
+        return false;
+    }
+
+    private static int ServiceProcessId()
+    {
+        string output = RunSc("queryex " + ServiceName, true);
+        int at = output.IndexOf("PID", StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return 0;
+        int colon = output.IndexOf(':', at);
+        if (colon < 0) return 0;
+        int start = colon + 1;
+        while (start < output.Length && !char.IsDigit(output[start])) start++;
+        int end = start;
+        while (end < output.Length && char.IsDigit(output[end])) end++;
+        int pid;
+        return end > start && int.TryParse(output.Substring(start, end - start), out pid) ? pid : 0;
+    }
+
+    private static void ForceKillProcess(int pid)
+    {
+        ProcessStartInfo psi = new ProcessStartInfo("taskkill.exe", "/F /PID " + pid);
+        psi.UseShellExecute = false;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.CreateNoWindow = true;
+        using (Process p = Process.Start(psi))
+        {
+            string output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit(10000);
+            Log("taskkill /F /PID " + pid + " exit " + p.ExitCode + " " + output.Trim());
+        }
+        if (ProcessAlive(pid)) KillProcess(pid);
+    }
+
     private static RollbackResult Rollback(InstallBackup backup, List<string> touched, bool configTouched,
         bool binDirCreated, bool serviceStateKnown, bool serviceExistedBefore, bool serviceWasRunningBefore)
     {
@@ -374,11 +437,12 @@ internal static class Launch
         // 服务状态未知说明安装还没走到服务操作，回滚不能碰安装前就存在的服务。
         if (serviceExistsNow && serviceStateKnown)
         {
-            TryQuiet(() => RunSc("stop " + ServiceName, true));
-            if (!WaitServiceState("STOPPED", 5000))
+            bool stopped = false;
+            TryQuiet(() => { stopped = StopService(5000); });
+            if (!stopped)
             {
                 result.Ok = false;
-                Log("rollback: service did not reach STOPPED in 5s");
+                Log("rollback: service did not reach STOPPED in 15s");
                 result.Message = "partial";
                 if (backup.Dir != null) result.Message += " backup=" + backup.Dir;
                 return result;
@@ -662,6 +726,7 @@ internal static class Launch
 
     // ---------- 服务 ----------
     private static IntPtr _statusHandle = IntPtr.Zero;
+    private static ServiceControlHandler _controlHandler;
     private static int _serviceState = 1; // SERVICE_STOPPED
     private static ManualResetEvent _stopEvent = new ManualResetEvent(false);
 
@@ -710,7 +775,10 @@ internal static class Launch
 
     private static void ServiceMain(int argc, IntPtr argv)
     {
-        _statusHandle = RegisterServiceCtrlHandlerExW(ServiceName, ServiceControl, IntPtr.Zero);
+        // 回调必须用静态字段留住：只传方法组时 delegate 在注册返回后可能被 GC 回收，
+        // 之后 SCM 的 STOP 就再也送不进来
+        if (_controlHandler == null) _controlHandler = ServiceControl;
+        _statusHandle = RegisterServiceCtrlHandlerExW(ServiceName, _controlHandler, IntPtr.Zero);
         if (_statusHandle == IntPtr.Zero) return;
 
         SetState(2 /*START_PENDING*/, 5000);

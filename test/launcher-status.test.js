@@ -2,7 +2,7 @@
 // 两种文本都是本机实测输出（2026-11-25 服务崩成 STOPPED / 1067 的那次）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { launcherExePath, launcherUnavailableMessage, parseStatus } from '../lib/launcher.js'
+import { installFailure, launcherExePath, launcherUnavailableMessage, parseStatus } from '../lib/launcher.js'
 
 const STOPPED_STATUS = [
   'version=1.1.0',
@@ -104,4 +104,16 @@ test('读不到状态时退回通用说明，仍给出可执行命令', () => {
   const message = launcherUnavailableMessage(noAnswerError(), undefined)
   assert.match(message, /没有应答/)
   assert.ok(message.includes('--repair'))
+})
+
+test('更新卡在停服务时给专用错误码', () => {
+  const stuck = installFailure({ ok: false, step: 'stop_service' }, '安装失败：任意文本')
+  assert.equal(stuck.code, 'launcher_service_stuck')
+  assert.equal(stuck.message, '启动器服务没有停下，更新没有完成')
+  assert.equal(stuck.result.step, 'stop_service')
+
+  const other = installFailure({ ok: false, step: 'copy_binary' }, '安装失败：磁盘满')
+  assert.equal(other.code, 'launcher_install_failed')
+  assert.equal(other.message, '安装失败：磁盘满')
+  assert.equal(installFailure(undefined, '没有结果').code, 'launcher_install_failed')
 })

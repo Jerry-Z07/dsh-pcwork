@@ -40,6 +40,16 @@ test('认得的错误码给一句能照做的', () => {
   assert.equal(explainError({ code: 'platform_unsupported' }), '当前系统不支持这个操作。')
 })
 
+test('启动器错误说清卡在哪一步', () => {
+  const { explainError } = loadTesting()
+  assert.equal(
+    explainError({ code: 'launcher_service_stuck' }),
+    '启动器服务没有停下，更新没有完成。再更新一次会强制结束旧服务。'
+  )
+  assert.equal(explainError({ code: 'launcher_install_cancelled' }), '提权被取消，启动器没有更新。')
+  assert.equal(explainError({ code: 'launcher_install_pending' }), '提权窗口被安全桌面挡住，请在本机点一次「是」。')
+})
+
 test('网络失败、超时和 5xx 各有说法', () => {
   const { explainError } = loadTesting()
   assert.equal(explainError(new TypeError('Failed to fetch')), '连不上本地服务，刷新页面后重试。')
@@ -49,9 +59,10 @@ test('网络失败、超时和 5xx 各有说法', () => {
 
 test('认不得的错误只给兜底，原始报错不上界面', () => {
   const { explainError } = loadTesting()
-  const text = explainError(new Error('TypeError: Cannot read properties of undefined'))
-  assert.equal(text, '没有成功，重试一次。')
+  const text = explainError(new Error('TypeError: Cannot read properties of undefined'), '更新启动器')
+  assert.equal(text, '更新启动器没有成功，重试一次。')
   assert.ok(!text.includes('Cannot read'), '原始报错不能出现在界面文案里')
+  assert.equal(explainError(new Error('boom')), '没有成功，重试一次。')
 })
 
 test('已经是用户说法的错误原样返回', () => {

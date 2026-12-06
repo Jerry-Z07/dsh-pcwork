@@ -28,3 +28,8 @@
 6. **RDP 2055 是登录被拒，先查 `--user` 与凭据是不是同一个账户。**
    `userName` 会作为 RDP 登录名传给侧车，对不上本机账户就是 `SSL_ERR_LOGON_FAILURE`；
    改了 Windows 密码要重跑 `native/credential/store-credential.ps1`。不要先往 TLS 或子会话开关上查。
+
+7. **`stop_service` 不能只等 `STOPPED`。**
+   服务不响应 STOP（`sc` 回 1061）时，按 `sc queryex` 的 PID 强制结束进程，再 `sc delete`。
+   只杀进程不够：恢复策略会在 5 秒后把旧副本拉起来；只等 STOPPED 则升级永远卡在这一步。
+   服务控件回调必须用静态字段留住 delegate，否则 GC 后 STOP 送不进来。
