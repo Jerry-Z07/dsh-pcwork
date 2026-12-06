@@ -10,7 +10,7 @@
 
 3. **捕获设备按主显示器选择。** 先找驱动主显示器的 `IDXGIOutput` 对应适配器并在其上建 D3D11 device；编码器厂商与该适配器不一致时再退到厂商适配器。`--probe` 同时报告 `outputs` 与 `primaryAdapter`，`stream-probe` 不解析这两个字段，它们用于诊断，不参与候选过滤。
 
-4. **WebRTC 只发单向视频，H.264 / HEVC / AV1 都有 RTP 通道。** H.264 与 HEVC 用长度前缀加 `Length` packetizer，AV1 整包交给 `TemporalUnit` packetizer；载荷类型固定 96/97/98。`WebRtcHub` 为每个观看端建一条 track，上限 3；H.264 等 SPS 取 profile-level-id，HEVC/AV1 等第一帧关键帧，最长 8 秒，超时向页面回 `webrtc_no_keyframe`；等待之前先向编码器要一帧 IDR，桌面空闲时编码器可能很久不出关键帧，干等只会等到超时。新观看端就绪后再要一帧，补上缓存关键帧之后缺参考帧的增量帧；这个命令对 NVENC 与 oneVPL 生效，其它编码器靠 2 秒 GOP 自愈。同一个页面只开一条观看端：面板在播时画中画镜像面板画布，不另连一条。
+4. **WebRTC 只发单向视频，H.264 / HEVC / AV1 都有 RTP 通道。** H.264 与 HEVC 用长度前缀加 `Length` packetizer，AV1 整包交给 `TemporalUnit` packetizer；载荷类型固定 96/97/98。`WebRtcHub` 为每个观看端建一条 track，上限 3；H.264 等 SPS 取 profile-level-id，HEVC/AV1 等第一帧关键帧，最长 8 秒，超时向页面回 `webrtc_no_keyframe`；等待之前先向编码器要一帧 IDR，桌面空闲时编码器可能很久不出关键帧，干等只会等到超时。轨道打开后再要一帧，补上缓存关键帧之后缺参考帧的增量帧；轨道打开前请求的 IDR 会因 `#open` 为 false 被丢掉，只有打开后的请求能续播。这个命令对 NVENC 与 oneVPL 生效，其它编码器靠 2 秒 GOP 自愈。同一个页面只开一条观看端：面板在播时画中画镜像面板画布，不另连一条。
 
 5. **同一张接手票只保留最新连接。** 同一票的新控制连接接替旧连接，旧连接以 4001 关闭并提示查看页已在另一个窗口打开。控制 WS 每 10 秒发一次 ping，30 秒收不到任何入站帧就按超时关闭，防止半开连接占住观看者位。
 
