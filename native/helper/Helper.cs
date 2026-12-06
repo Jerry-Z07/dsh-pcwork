@@ -172,6 +172,8 @@ internal static class HelperStub
     /// <summary>单实例闸门：进程活着就一直占着，别让 GC 把它收走</summary>
     private static Mutex _singleInstance;
     private static string _framesDir;
+    // 安全桌面线程持有的 Winlogon 桌面句柄，进程退出前一直有效
+    private static IntPtr _secureDesktop = IntPtr.Zero;
     // exec 的熔断参数：单条命令的硬超时与「回给宿主的文本」上限（缓冲区另算，见 OutputSink）
     private const string BuildStamp = "2026-11-23T23:20+pointer";
     private static readonly Dictionary<long, string> _passMeta = new Dictionary<long, string>();
@@ -681,6 +683,18 @@ internal static class HelperStub
 
     [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenDesktop(string desktop, uint flags, bool inherit, uint access);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr desktop);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr desktop);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetUserObjectInformationW(IntPtr handle, int index, StringBuilder buffer, int length, out int needed);
 
@@ -889,6 +903,47 @@ internal static class HelperStub
         return found != 0;
     }
 
+    /// <summary>
+    /// Winlogon 桌面上的 SendInput 需要 DESKTOP_JOURNALPLAYBACK，否则鼠标事件被静默丢弃。
+    /// 启动器已经把进程投到该桌面，这里再按 JOURNALPLAYBACK 打开桌面句柄并绑到本线程。
+    /// 绑定结果落盘，安全桌面上没有控制台，只能这样取证。
+    /// </summary>
+    private static void AttachSecureDesktopInput(string dir)
+    {
+        const uint DESKTOP_READOBJECTS = 0x0001;
+        const uint DESKTOP_JOURNALPLAYBACK = 0x0020;
+        const uint DESKTOP_WRITEOBJECTS = 0x0080;
+        const uint DESKTOP_SWITCHDESKTOP = 0x0100;
+        uint access = DESKTOP_READOBJECTS | DESKTOP_JOURNALPLAYBACK | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP;
+        string stage = "input";
+        IntPtr desktop = OpenInputDesktop(0, false, access);
+        if (desktop == IntPtr.Zero)
+        {
+            stage = "winlogon";
+            desktop = OpenDesktop("Winlogon", 0, false, access);
+        }
+        if (desktop == IntPtr.Zero)
+        {
+            stage = "winsta0-winlogon";
+            desktop = OpenDesktop("winsta0\\Winlogon", 0, false, access);
+        }
+        int openError = desktop == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+        bool bound = desktop != IntPtr.Zero && SetThreadDesktop(desktop);
+        int bindError = desktop != IntPtr.Zero && !bound ? Marshal.GetLastWin32Error() : 0;
+        WriteResult(Path.Combine(dir, "attach.json"),
+            "{\"stage\":" + Str(stage) + ",\"open\":" + (desktop != IntPtr.Zero ? "true" : "false") +
+            ",\"openError\":" + openError + ",\"bound\":" + (bound ? "true" : "false") +
+            ",\"bindError\":" + bindError + "}");
+        if (bound)
+        {
+            _secureDesktop = desktop;
+            Log("secure desktop input attached via " + stage);
+            return;
+        }
+        if (desktop != IntPtr.Zero) CloseDesktop(desktop);
+        Log("secure desktop attach failed stage=" + stage + " open=" + openError + " bind=" + bindError);
+    }
+
     // 安全桌面 helper：进程由启动器投递到 winsta0\Winlogon。这里只抓帧、写状态、
     // 处理文件队列里的输入；不切换桌面，避免重演“输入跑到用户主桌面”的事故。
     private static int SecureDesktop(string dir, string token)
@@ -899,6 +954,7 @@ internal static class HelperStub
         // 每个会话一个子目录：console 与子会话的同意窗口可能同时存在，不能互相覆盖帧
         string sessionDir = Path.Combine(dir, "s" + sessionId);
         Directory.CreateDirectory(sessionDir);
+        AttachSecureDesktopInput(sessionDir);
         string statusPath = Path.Combine(sessionDir, "status.json");
         string framePath = Path.Combine(sessionDir, "frame.jpg");
         long seq = 0;
@@ -950,6 +1006,11 @@ internal static class HelperStub
             Thread.Sleep(captured ? 100 : 300);
         }
         WriteResult(statusPath, "{\"active\":false,\"session\":" + sessionId + ",\"updated\":" + NowMs() + "}");
+        if (_secureDesktop != IntPtr.Zero)
+        {
+            CloseDesktop(_secureDesktop);
+            _secureDesktop = IntPtr.Zero;
+        }
         Log("secure desktop stop");
         return 0;
     }

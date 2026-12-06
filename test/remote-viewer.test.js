@@ -99,6 +99,22 @@ test('视频解码走共享背压控制器，内联源码可解析', () => {
   assert.doesNotThrow(() => new Function(match[1]))
 })
 
+test('安全桌面出现时冻结主画面接管状态，退出后交回点击重新接管', () => {
+  const html = remoteViewerPage({ secureKey: 'test-key' })
+  assert.match(html, /var secureActive = false;/)
+  assert.match(html, /setSecureMode\(data\.active === true\)/)
+  assert.match(html, /captureHint\.textContent = '安全桌面操作中'/)
+  assert.match(html, /captureHint\.textContent = '已脱离 · 点击画面重新接手'/)
+  // 不允许再由安全消息直接改 captured，否则状态栏和按钮锁会互相打架
+  assert.doesNotMatch(html, /if \(data\.active\) \{\s*captured = false;/)
+})
+
+test('安全桌面期间连接状态不能覆盖 UAC 状态', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /if \(secureActive && text !== '安全桌面（UAC）'\) return;/)
+  assert.match(html, /if \(message\.type === 'status'\) \{\s*if \(secureActive\) return;/)
+})
+
 test('拿到桌面光标形状后按真实位图绘制，拿不到保留内置箭头', () => {
   const html = remoteViewerPage()
   assert.match(html, /<img id="cursorShape" alt="">/)

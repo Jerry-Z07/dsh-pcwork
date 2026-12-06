@@ -669,13 +669,13 @@ internal static class Launch
     // UAC 提示出现在发起提权的那个会话，虚拟桌面里的程序在子会话，
     // 所以候选会话既包括 console，也包括插件报上来的子会话。
     private static readonly object _secureLock = new object();
-    private static bool _secureArmed;
     private static bool _secureMonitorStarted;
-    private static string _secureDir;
-    private static string _secureToken;
+    // 每个插件实例带自己的 token 和目录，按会话记录归属：一个实例装载或退出只动自己的会话，
+    // 不会把别的实例正在用的 helper 停掉。多个 DSH 会话同时开着时这是常态。
+    private static readonly Dictionary<uint, string> _secureSessions = new Dictionary<uint, string>();
+    private static readonly Dictionary<string, string> _secureDirs = new Dictionary<string, string>();
     // 会话号 → helper 进程号：每个会话各有一个，帧与输入落在该会话自己的子目录
     private static readonly Dictionary<uint, int> _securePids = new Dictionary<uint, int>();
-    private static readonly HashSet<uint> _secureSessions = new HashSet<uint>();
     // consent 消失后各会话的计时起点，连续两个提示之间不重启 helper
     private static readonly Dictionary<uint, DateTime> _secureGoneAt = new Dictionary<uint, DateTime>();
     private static long _secureSeq;
@@ -1010,15 +1010,16 @@ internal static class Launch
         List<uint> stale = new List<uint>();
         lock (_secureLock)
         {
-            _secureArmed = true;
-            _secureDir = dir;
-            _secureToken = token;
-            // 重新 arm 换了会话时，上一轮的 helper 不能继续留在旧会话里。
-            foreach (uint session in new List<uint>(_securePids.Keys))
-                if (!next.Contains(session)) stale.Add(session);
-            _secureSessions.Clear();
-            foreach (uint session in next) _secureSessions.Add(session);
-            _secureGoneAt.Clear();
+            _secureDirs[token] = dir;
+            // 只清掉本实例上一轮报过、这一轮没报的会话；别的实例的会话原样留着
+            foreach (KeyValuePair<uint, string> pair in new List<KeyValuePair<uint, string>>(_secureSessions))
+                if (pair.Value == token && !next.Contains(pair.Key)) stale.Add(pair.Key);
+            foreach (uint session in next) _secureSessions[session] = token;
+            foreach (uint session in stale)
+            {
+                _secureSessions.Remove(session);
+                _secureGoneAt.Remove(session);
+            }
         }
         foreach (uint session in stale) StopSecureHelper(session);
         StartSecureMonitor();
@@ -1031,8 +1032,6 @@ internal static class Launch
         lock (_secureLock)
         {
             string token = JsonField(json, "token");
-            if (_secureArmed && !string.Equals(token, _secureToken, StringComparison.Ordinal))
-                return "{\"ok\":false,\"error\":\"bad_token\"}";
             StringBuilder helpers = new StringBuilder();
             foreach (KeyValuePair<uint, int> pair in _securePids)
             {
@@ -1040,32 +1039,38 @@ internal static class Launch
                 if (helpers.Length > 0) helpers.Append(',');
                 helpers.Append("{\"session\":").Append(pair.Key).Append(",\"pid\":").Append(pair.Value).Append('}');
             }
-            // token 只存在启动器内存里，状态查询只回能力与 helper 列表
-            return "{\"ok\":true,\"armed\":" + BoolJson(_secureArmed) + ",\"active\":" + BoolJson(helpers.Length > 0) +
-                   ",\"helpers\":[" + helpers + "],\"dir\":" + JsonStr(_secureDir ?? "") + "}";
+            // token 只存在启动器内存里，状态查询只回能力、helper 列表和调用方自己的目录
+            return "{\"ok\":true,\"armed\":" + BoolJson(_secureSessions.Count > 0) + ",\"active\":" + BoolJson(helpers.Length > 0) +
+                   ",\"helpers\":[" + helpers + "],\"dir\":" + JsonStr(SecureDirOf(token)) + "}";
         }
+    }
+
+    private static string SecureDirOf(string token)
+    {
+        string dir;
+        return token != null && _secureDirs.TryGetValue(token, out dir) ? dir : "";
     }
 
     private static string HandleSecureInput(string json)
     {
         lock (_secureLock)
         {
-            if (!_secureArmed) return "{\"ok\":false,\"error\":\"secure_not_active\"}";
-            string token = JsonField(json, "token");
-            if (!string.Equals(token, _secureToken, StringComparison.Ordinal))
-                return "{\"ok\":false,\"error\":\"bad_token\"}";
             uint session;
             if (!uint.TryParse(JsonField(json, "session") ?? "", out session))
                 return "{\"ok\":false,\"error\":\"session_required\"}";
+            string token = JsonField(json, "token");
+            string owner;
+            if (!_secureSessions.TryGetValue(session, out owner) || !string.Equals(token, owner, StringComparison.Ordinal))
+                return "{\"ok\":false,\"error\":\"bad_token\"}";
             int pid;
             if (!_securePids.TryGetValue(session, out pid) || !ProcessAlive(pid))
                 return "{\"ok\":false,\"error\":\"secure_not_active\"}";
-            string dir = Path.Combine(_secureDir, "s" + session);
+            string dir = Path.Combine(SecureDirOf(owner), "s" + session);
             long id = ++_secureSeq;
             // 直接把原始请求扩展 token 后落盘：helper 的 Handle 认 cmd/x/y/text/vk 等字段。
             string body = json.TrimEnd();
             if (body.EndsWith("}")) body = body.Substring(0, body.Length - 1);
-            body += ",\"id\":" + id + ",\"token\":" + JsonStr(_secureToken) + "}";
+            body += ",\"id\":" + id + ",\"token\":" + JsonStr(owner) + "}";
             try
             {
                 Directory.CreateDirectory(dir);
@@ -1083,19 +1088,25 @@ internal static class Launch
         }
     }
 
+    // 只停本实例装的那些会话：另一个 DSH 会话的 UAC 覆盖层不受影响
     private static string HandleSecureStop(string json)
     {
+        string token = JsonField(json, "token");
+        List<uint> mine = new List<uint>();
         lock (_secureLock)
         {
-            string token = JsonField(json, "token");
-            if (_secureArmed && !string.Equals(token, _secureToken, StringComparison.Ordinal))
-                return "{\"ok\":false,\"error\":\"bad_token\"}";
-            _secureArmed = false;
-            _secureSessions.Clear();
-            _secureGoneAt.Clear();
+            if (token != null)
+                foreach (KeyValuePair<uint, string> pair in _secureSessions)
+                    if (pair.Value == token) mine.Add(pair.Key);
+            foreach (uint session in mine)
+            {
+                _secureSessions.Remove(session);
+                _secureGoneAt.Remove(session);
+            }
+            if (token != null) _secureDirs.Remove(token);
         }
-        StopSecureHelpers();
-        Log("secure disarmed");
+        foreach (uint session in mine) StopSecureHelper(session);
+        Log("secure disarmed sessions=" + mine.Count);
         return "{\"ok\":true,\"active\":false}";
     }
 
@@ -1126,15 +1137,22 @@ internal static class Launch
         uint[] sessions;
         lock (_secureLock)
         {
-            if (!_secureArmed) return;
+            if (_secureSessions.Count == 0) return;
             sessions = new uint[_secureSessions.Count];
-            _secureSessions.CopyTo(sessions);
+            _secureSessions.Keys.CopyTo(sessions, 0);
         }
         foreach (uint session in sessions) SecureTickSession(session);
     }
 
     private static void SecureTickSession(uint session)
     {
+        string owner, ownerDir;
+        lock (_secureLock)
+        {
+            // 装载它的实例已经退出时不再拉起新 helper
+            if (!_secureSessions.TryGetValue(session, out owner)) return;
+            ownerDir = SecureDirOf(owner);
+        }
         bool consent = FindConsentProcess(session) != 0;
         bool live;
         lock (_secureLock)
@@ -1146,7 +1164,7 @@ internal static class Launch
         if (consent)
         {
             lock (_secureLock) _secureGoneAt.Remove(session);
-            if (!live) LaunchSecureHelper(session);
+            if (!live) LaunchSecureHelper(session, ownerDir, owner);
             return;
         }
         if (!live) return;
@@ -1186,7 +1204,7 @@ internal static class Launch
         return 0;
     }
 
-    private static void LaunchSecureHelper(uint session)
+    private static void LaunchSecureHelper(uint session, string dir, string tokenValue)
     {
         int winlogonPid = 0;
         try
@@ -1248,8 +1266,6 @@ internal static class Launch
             finally { Marshal.FreeHGlobal(uiAccess); }
 
             if (!CreateEnvironmentBlock(out env, primary, false)) env = IntPtr.Zero;
-            string dir, tokenValue;
-            lock (_secureLock) { dir = _secureDir; tokenValue = _secureToken; }
             string helper = Path.Combine(BinDir, "pcwork-helper.exe");
             string args = "--secure-desktop " + QuoteArg(dir) + " --secure-token " + QuoteArg(tokenValue);
             string cmdline = "\"" + helper + "\" " + args;
@@ -1290,24 +1306,32 @@ internal static class Launch
         {
             if (!_securePids.TryGetValue(session, out pid)) return;
             _securePids.Remove(session);
-            dir = _secureDir;
+            string owner;
+            dir = _secureSessions.TryGetValue(session, out owner) ? SecureDirOf(owner) : "";
         }
         FailPendingSecureInputs(dir, session);
         KillProcess(pid);
     }
 
+    // 只在启动器退出时用：所有实例的 helper 一起收掉
     private static void StopSecureHelpers()
     {
         List<KeyValuePair<uint, int>> all;
-        string dir;
+        Dictionary<uint, string> dirs = new Dictionary<uint, string>();
         lock (_secureLock)
         {
             all = new List<KeyValuePair<uint, int>>(_securePids);
-            dir = _secureDir;
+            foreach (uint session in _securePids.Keys)
+            {
+                string owner;
+                if (_secureSessions.TryGetValue(session, out owner)) dirs[session] = SecureDirOf(owner);
+            }
             _securePids.Clear();
         }
         foreach (KeyValuePair<uint, int> pair in all)
         {
+            string dir;
+            dirs.TryGetValue(pair.Key, out dir);
             FailPendingSecureInputs(dir, pair.Key);
             KillProcess(pair.Value);
         }

@@ -35,6 +35,10 @@ function fakeStream({ codec = 'h264' } = {}) {
     close(code, reason) {
       for (const listener of stream.listeners) listener.close(code, reason)
     },
+    keyframeRequests: 0,
+    requestKeyframe() {
+      stream.keyframeRequests += 1
+    },
   }
   return stream
 }
@@ -90,12 +94,13 @@ test('帧源：尺寸来自 getSize 而不是流的 config，缩放只改接手�
   assert.match(Buffer.from(texts[0].data).toString('utf8'), /avc1\.640028/)
 })
 
-test('帧源：流断了按传输失败收尾，重发同样的尺寸不重复发 meta', () => {
+test('帧源：流断了按传输失败收尾，重发同样的尺寸不重复发 meta，刷新顺带要一帧关键帧', () => {
   const { stream, source } = makeSource()
   const seen = collectFrames(source)
   stream.emitFrame(0x01, KEY_AU)
   source.refresh()
   assert.equal(seen.metas.length, 1)
+  assert.equal(stream.keyframeRequests, 1)
   stream.close(1001, '预览流已停止')
   assert.equal(seen.ended(), 'transport')
 })

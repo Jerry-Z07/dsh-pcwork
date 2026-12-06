@@ -55,6 +55,30 @@ test('状态要求启动器活动且状态文件新鲜', async (t) => {
   assert.equal(stale.width, undefined)
 })
 
+test('安全桌面刚活动过时 force 跳过缓存重读启动器', async (t) => {
+  let helpers = [3]
+  const { bridge, stateDir, calls } = await makeBridge(t, async () => ({
+    ok: true,
+    armed: true,
+    active: true,
+    helpers: helpers.map((session) => ({ session, pid: 100 + session })),
+  }))
+  bridge.noteSession(3)
+  await writeSessionStatus(stateDir, 3, { updated: Date.now() })
+  assert.equal(bridge.recentlyActive(), false, '还没看到过活动状态')
+  assert.equal((await bridge.state()).active, true)
+  assert.equal(bridge.recentlyActive(), true)
+
+  // 启动器在 helper 重启的空档回一次空列表：缓存期内普通查询沿用旧答案，force 才重读
+  helpers = []
+  assert.equal((await bridge.state({ force: true })).active, false)
+  const queried = calls.filter((call) => call.payload.op === 'secure-status').length
+  await bridge.state()
+  assert.equal(calls.filter((call) => call.payload.op === 'secure-status').length, queried, '缓存期内不重复查询')
+  helpers = [3]
+  assert.equal((await bridge.state({ force: true })).active, true)
+})
+
 test('装载时把调用方报告的会话一并交给启动器', async (t) => {
   const { bridge, calls } = await makeBridge(t, async () => armed())
   bridge.noteSession(19)
@@ -215,6 +239,18 @@ test('安全桌面页在抓帧失败时显示重试而不是等待', () => {
   const html = securePage({ apiRoute: '/pcwork/api' })
   assert.match(html, /画面抓取失败/)
   assert.match(html, /state && state\.failed/)
+})
+
+test('安全桌面页把抓帧失败状态一并发给父页', () => {
+  const html = securePage({ apiRoute: '/pcwork/api' })
+  assert.match(html, /failed: state\.failed === true/)
+})
+
+test('安全桌面页把指针移动节流后送给 helper', () => {
+  const html = securePage({ apiRoute: '/pcwork/api' })
+  assert.match(html, /addEventListener\('pointermove'/)
+  assert.match(html, /send\(\{ cmd: 'move', x: at\.x, y: at\.y \}\)/)
+  assert.match(html, /now - lastMoveAt < 50/)
 })
 
 test('状态查询卡住时按不在安全桌面放行', async (t) => {

@@ -130,6 +130,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
   const box = { loaded: null }
   const timers = createTimers()
   const frames = createFrames()
+  const clock = { now: 1_000_000 }
   const sockets = []
   const peers = []
   const videos = []
@@ -289,6 +290,8 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
     clearTimeout: timers.clearTimeout,
     requestAnimationFrame: frames.requestAnimationFrame,
     cancelAnimationFrame: frames.cancelAnimationFrame,
+    // 停帧看门狗按 Date.now() 判超时，假时钟让它可推进
+    Date: { now: () => clock.now },
     WebSocket: FakeWebSocket,
     ...(withPeerConnection ? { RTCPeerConnection: FakeRTCPeerConnection } : {}),
     ...(withVideoDecoder ? { VideoDecoder: FakeVideoDecoder } : {}),
@@ -320,6 +323,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
     api: client.__testing,
     timers,
     frames,
+    clock,
     sockets,
     peers,
     videos,
@@ -387,7 +391,7 @@ test('ontrack 后把视频帧画到画布并上报 live', async () => {
   assert.equal(video.srcObject, stream)
   assert.equal(video.played, true)
   assert.equal(states.at(-1), 'live')
-  assert.equal(env.timers.entries.length, 0, '收到轨道后要取消超时定时器')
+  assert.deepEqual(env.timers.entries.map((entry) => entry.ms), [1000], '收到轨道后取消连接超时，只留停帧看门狗')
   env.peers[0].ontrack({ streams: [stream], track: { kind: 'audio' } })
   assert.equal(env.frames.size(), 1, '重复的 ontrack 不叠加绘制循环')
 
@@ -467,6 +471,30 @@ test('8 秒内没有 ontrack 触发 onFallback 并清理连接', () => {
 
   assert.equal(fellBack, 1)
   assert.equal(env.sockets[0].closed, true)
+  assert.equal(env.videos[0].removed, true)
+  stop()
+})
+
+test('连上后画面停住 5 秒回退，未到阈值不回退', async () => {
+  const env = loadClient()
+  const reasons = []
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: (reason) => { reasons.push(reason) },
+  })
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+  env.peers[0].ontrack({ streams: [{ id: 'remote' }], track: { kind: 'video' } })
+
+  env.clock.now += 2000
+  env.timers.runAll()
+  assert.deepEqual(reasons, [], '2 秒没到阈值，继续等')
+  assert.equal(env.peers[0].closed, false)
+
+  env.clock.now += 4000
+  env.timers.runAll()
+  assert.deepEqual(reasons, ['stall'])
+  assert.equal(env.peers[0].closed, true)
   assert.equal(env.videos[0].removed, true)
   stop()
 })
@@ -569,6 +597,33 @@ test('没有 WebRTC 通道时把原因报成 unavailable', () => {
     handlers: { onPath: (path, reason) => paths.push([path, reason]) },
   })
   assert.deepEqual(paths, [['webcodecs', 'unavailable']])
+  stop()
+})
+
+test('hub 说等不到关键帧时，回退原因报 no-keyframe 而不是超时', () => {
+  const env = loadClient({ withVideoDecoder: true })
+  const paths = []
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: {
+      onPath: (path, reason) => { if (path !== null) paths.push([path, reason]) },
+    },
+  })
+  // 信令连上了，但 hub 等不到关键帧就拒绝：不发 offer，直接发 error
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'error', code: 'webrtc_no_keyframe' })
+  assert.equal(env.sockets[0].closed, true)
+
+  // 还有一次重试机会，第二次同样被拒才回退
+  env.timers.runAll()
+  assert.equal(env.sockets.length, 2)
+  env.sockets[1].open()
+  env.sockets[1].emit({ type: 'error', code: 'webrtc_no_keyframe' })
+  // 面板据此把提示写成「等不到关键帧」，不是笼统的连接超时
+  assert.deepEqual(paths, [['webcodecs', 'no-keyframe']])
+  assert.equal(env.sockets[2].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
   stop()
 })
 
