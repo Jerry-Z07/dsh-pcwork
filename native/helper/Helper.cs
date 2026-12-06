@@ -51,6 +51,27 @@ internal static class HelperStub
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr buffer, uint length, out uint needed);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr GetDC(IntPtr hWnd);
 
@@ -175,7 +196,7 @@ internal static class HelperStub
     // 安全桌面线程持有的 Winlogon 桌面句柄，进程退出前一直有效
     private static IntPtr _secureDesktop = IntPtr.Zero;
     // exec 的熔断参数：单条命令的硬超时与「回给宿主的文本」上限（缓冲区另算，见 OutputSink）
-    private const string BuildStamp = "2026-11-23T23:20+pointer";
+    private const string BuildStamp = "2026-12-06T14:14+high-input";
     private static readonly Dictionary<long, string> _passMeta = new Dictionary<long, string>();
 
     private static int _execTimeoutMs = 120000;
@@ -438,6 +459,11 @@ internal static class HelperStub
         if (id == null) id = "0";
         try
         {
+            // 前台或目标窗口是提权窗口时 Medium 的注入会被 UIPI 丢掉：如实回 needs_high，
+            // 由调用方换 High 中继重投，不能回成功让调用方以为已经点到
+            if (InputCommand(cmd) && NeedsHighInput(cmd, line))
+                return Reply(id, false, "\"error\":\"needs_high\"");
+
             if (cmd == "ping")
                 return Reply(id, true, "\"session\":" + CurrentSession() + ",\"pid\":" + GetCurrentProcessId());
 
@@ -717,6 +743,104 @@ internal static class HelperStub
         return "\"" + station + "\\\\" + desk + "\"";
     }
 
+    // ---------- 完整性级别 ----------
+    private const uint SECURITY_MANDATORY_HIGH_RID = 0x3000;
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const uint TOKEN_QUERY = 0x0008;
+    private const int TokenIntegrityLevel = 25;
+
+    private static bool _selfBelowHigh;
+    private static bool _selfLevelKnown;
+    private static bool _highInputNoted;
+
+    /// <summary>
+    /// 进程令牌的完整性级别 RID（Medium 0x2000、High 0x3000），取不到回 0。
+    /// </summary>
+    private static uint IntegrityRid(uint pid)
+    {
+        if (pid == 0) return 0;
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return 0;
+        IntPtr token = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return 0;
+            uint needed;
+            GetTokenInformation(token, TokenIntegrityLevel, IntPtr.Zero, 0, out needed);
+            if (needed == 0) return 0;
+            IntPtr buffer = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                if (!GetTokenInformation(token, TokenIntegrityLevel, buffer, needed, out needed)) return 0;
+                IntPtr sid = Marshal.ReadIntPtr(buffer);
+                byte count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                if (count == 0) return 0;
+                return (uint)Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally
+        {
+            if (token != IntPtr.Zero) CloseHandle(token);
+            CloseHandle(process);
+        }
+    }
+
+    private static bool SelfBelowHigh()
+    {
+        if (!_selfLevelKnown)
+        {
+            _selfBelowHigh = IntegrityRid(GetCurrentProcessId()) < SECURITY_MANDATORY_HIGH_RID;
+            _selfLevelKnown = true;
+        }
+        return _selfBelowHigh;
+    }
+
+    private static bool WindowHigh(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return false;
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        return IntegrityRid(pid) >= SECURITY_MANDATORY_HIGH_RID;
+    }
+
+    private static bool PointHigh(string sx, string sy)
+    {
+        if (sx == null || sy == null) return false;
+        int x, y;
+        if (!int.TryParse(sx, out x) || !int.TryParse(sy, out y)) return false;
+        return WindowHigh(WindowFromPoint(new POINT { X = x, Y = y }));
+    }
+
+    /// <summary>
+    /// 这次输入只能由 High 通道执行时返回 true：低于 High 的进程往 High 窗口注入会被 UIPI
+    /// 静默丢弃，SendInput 回成功但桌面没有反应。前台是提权窗口时键鼠整体发不进去，
+    /// 按键与滚轮落在提权窗口上时同样发不进去；纯移动光标不受目标窗口影响。
+    /// </summary>
+    private static bool NeedsHighInput(string cmd, string line)
+    {
+        if (!SelfBelowHigh()) return false;
+        bool high = WindowHigh(GetForegroundWindow());
+        if (!high && cmd != "move" && cmd != "moveRelative")
+            high = PointHigh(Field(line, "x1") ?? Field(line, "x"), Field(line, "y1") ?? Field(line, "y"))
+                || PointHigh(Field(line, "x2"), Field(line, "y2"));
+        if (high && !_highInputNoted)
+        {
+            _highInputNoted = true;
+            Log("input needs high channel: foreground or target window is elevated");
+        }
+        if (!high) _highInputNoted = false;
+        return high;
+    }
+
+    private static bool InputCommand(string cmd)
+    {
+        if (cmd == "move" || cmd == "moveRelative" || cmd == "type") return true;
+        if (cmd == "key" || cmd == "keydown" || cmd == "keyup" || cmd == "chord") return true;
+        if (cmd == "click" || cmd == "mousedown" || cmd == "mouseup") return true;
+        return cmd == "wheel" || cmd == "drag" || cmd == "hold";
+    }
+
     private static string InfoJson()
     {
         uint sid = CurrentSession();
@@ -738,6 +862,7 @@ internal static class HelperStub
             + ",\"foreground\":\"" + title.ToString().Replace("\\", "\\\\").Replace("\"", "'") + "\""
             + ",\"foregroundPid\":" + fgPid
             + ",\"foregroundSession\":" + fgSession
+            + ",\"foregroundIl\":" + (fgPid == 0 ? 0 : IntegrityRid(fgPid))
             + ",\"workdir\":\"" + Environment.CurrentDirectory.Replace("\\", "\\\\") + "\""
             + ",\"build\":\"" + BuildStamp + "\""
             + ",\"badge\":" + SessionBadge.InfoJson()
@@ -836,7 +961,7 @@ internal static class HelperStub
         uint sessionId;
         if (!ProcessIdToSessionId(GetCurrentProcessId(), out sessionId)) sessionId = 0;
         Directory.CreateDirectory(dir);
-        WriteResult(Path.Combine(dir, "ready.json"), "{\"ok\":true,\"pid\":" + GetCurrentProcessId() + ",\"token\":" + Str(token) + "}");
+        WriteResult(Path.Combine(dir, "ready.json"), "{\"ok\":true,\"pid\":" + GetCurrentProcessId() + ",\"session\":" + sessionId + ",\"token\":" + Str(token) + "}");
         Log("input relay start dir=" + dir + " pid=" + GetCurrentProcessId() + " session=" + sessionId);
         while (!File.Exists(Path.Combine(dir, "stop")))
         {

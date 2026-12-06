@@ -100,6 +100,16 @@
    `idleCloseSeconds` 与 `idleRenewMaxSeconds` 可在设置页改，改动对当前会话立即重排倒计时。
    `browserPath`、`browserDriver`、`passwordMode`、`passwordEnvVar` 影响下一次打开浏览器或桌面；`keepSessionWhenClosed` 与 `takeOverForeignChildSession` 影响下一次 open / close。
 
+14. **提权窗口挡住 Medium 注入时走 High 中继。**
+    低于 High 的进程往 High 窗口注入会被 UIPI 静默丢弃：`SendInput` 回成功，光标不动、按键无效。
+    判据是前台窗口，以及点击/滚轮落点下的窗口；纯移动光标只看前台。
+    helper 在注入前发现这一点就回 `needs_high`，插件换 `--input-relay` 重投，回包 `channel` 是 `high`。
+    `HelperClient` 会把 `ok:false` 的应答转成异常，`needs_high` 必须带在 `error.code` 上再由 `input()` 捕获；
+    只看正常回包会漏掉提权窗口，输入仍然静默失效。
+    中继目录按会话分（`<stateDir>/input-relay/<会话号>`），请求文件先写 `.tmp` 再改名；
+    上一个进程留下的中继还活着就接过来，不能再起一个，否则两个中继抢同一批请求文件、抢输的回 `bad_token`。
+    关会话时先写 `stop` 再杀进程。
+
 ## 症状 → 判读
 
 | 观察 | 含义 |
@@ -108,6 +118,7 @@
 | `session_is_host_desktop` / `host_session_unknown` | 投递目标是用户桌面会话，或启动器太旧报不出宿主会话；换新启动器后重试，不要绕过闸门 |
 | `session_mismatch: pid=… real=… want=…` | 启动器把进程建到了别的会话，进程已被杀；查同一条日志里的 `set_session` 失败原因 |
 | `console_session_refused` | `--exec-once` / `--input-relay` 被起在了 console 会话；这两条通道只用于子会话 |
+| 输入回 `ok` 但桌面没反应，前台是提权窗口 | Medium 的注入被 UIPI 丢弃；helper 回 `needs_high`，插件改走 High 中继 |
 | `OnConnecting` 后约 16 秒 `OnDisconnected reason=516` | 传输阶段失败，同上 |
 | `Connect hr=0` 之后 60 秒连 `OnConnecting` 都没有 | 机器 churn，换一次干净启动再判 |
 | `spawn_failed: 267` | 服务按会话号挑到的令牌不可用；改传 pid |

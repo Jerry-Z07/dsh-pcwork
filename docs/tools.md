@@ -83,7 +83,9 @@ PCWork 向 agent 注册 13 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ### 高权限窗口输入
 
-`pcwork_input { elevated: true }` 改走会话内的 High helper，用于任务管理器这类高完整性窗口。首次调用会在子会话里起一个常驻中继，之后输入经文件队列投递。中继在每条命令前核对桌面：只要当前桌面上出现别的会话的窗口，就回 `elevated_input_wrong_session`，不发出任何键鼠；子会话没有前台窗口时回 `elevated_input_no_foreground`。
+前台窗口属于 High 进程时，普通 helper 的 `SendInput` 会被 UIPI 丢掉：调用回成功，桌面没有反应。插件会自动改走会话内的 High 中继，回包里的 `channel` 是 `high`。目标点落在提权窗口上的点击与滚轮同样改走这里；纯移动光标不受目标窗口影响，只有前台是提权窗口时才换通道。
+
+`pcwork_input { elevated: true }` 强制走这条通道，用于任务管理器这类高完整性窗口。首次调用会在子会话里起一个常驻中继，之后输入经文件队列投递。中继在每条命令前核对桌面：只要当前桌面上出现别的会话的窗口，就回 `elevated_input_wrong_session`，不发出任何键鼠；子会话没有前台窗口时回 `elevated_input_no_foreground`。
 
 ### UAC 安全桌面
 
