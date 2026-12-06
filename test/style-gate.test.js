@@ -176,3 +176,139 @@ test('README 的构建命令与 package.json 一致', async () => {
   assert.equal(typeof pkg.scripts?.['check:style'], 'string', 'package.json 缺少 check:style')
   assert.ok(readme.includes('npm run build:native'), 'README 缺少构建命令')
 })
+
+// 面板文案标记：ui("...") 里的参数原样上界面，闸门按它取文案。
+// 设置页的 zh 字典按 t 键取，同样是用户文案，一并检查。
+const panelCopyMarker = 'ui('
+// 槽位描述与标签给开发看，不上界面
+const devLabelPrefix = 'pcwork: '
+const devLabels = new Set(['PCWork 预览画面'])
+// 方位指路：说不出是哪个字段，只能让读者自己找
+const directionWords = ['上方', '下方', '左侧', '右侧', '此处', '这里', '上面', '下面']
+// 短串多是控件标签，同一个动词出现在多个按钮上不算重复
+const sentenceLength = 10
+
+/**
+ * 扫 client.js 的字符串字面量，跳过注释与模板字面量。
+ * @param {string} source 源文件
+ * @returns {{ marked: Array<{ text: string, line: number }>, unmarked: Array<{ text: string, line: number }> }}
+ */
+function scanClientCopy(source) {
+  const marked = []
+  const unmarked = []
+  let i = 0
+  let line = 1
+  let depth = 0
+  let dictionaryDepth = -1
+  let expectDictionary = false
+
+  const readQuoted = (quote) => {
+    let j = i + 1
+    while (j < source.length) {
+      if (source[j] === '\\') { j += 2; continue }
+      if (source[j] === quote) break
+      j++
+    }
+    return { text: source.slice(i + 1, j), end: j + 1 }
+  }
+
+  while (i < source.length) {
+    const c = source[i]
+    if (c === '\n') { line++; i++; continue }
+    if (c === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') i++
+      continue
+    }
+    if (c === '/' && source[i + 1] === '*') {
+      i += 2
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') line++
+        i++
+      }
+      i += 2
+      continue
+    }
+    if (c === '{') {
+      depth++
+      if (expectDictionary) { dictionaryDepth = depth; expectDictionary = false }
+      i++
+      continue
+    }
+    if (c === '}') {
+      if (depth === dictionaryDepth) dictionaryDepth = -1
+      depth--
+      i++
+      continue
+    }
+    if (source.startsWith('const SETTINGS_DICTIONARY', i)) {
+      expectDictionary = true
+      i += 'const SETTINGS_DICTIONARY'.length
+      continue
+    }
+    if (c === '`') {
+      const start = i + 1
+      i++
+      let nested = 0
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue }
+        if (source[i] === '\n') { line++; i++; continue }
+        if (source[i] === '$' && source[i + 1] === '{') { nested++; i += 2; continue }
+        if (source[i] === '}' && nested > 0) { nested--; i++; continue }
+        if (source[i] === '`' && nested === 0) break
+        i++
+      }
+      const text = source.slice(start, i)
+      const before = source.slice(0, start - 1).replace(/\s+$/, '')
+      if (/[\u4e00-\u9fa5]/.test(text)) {
+        if (before.endsWith(panelCopyMarker)) marked.push({ text, line })
+        else unmarked.push({ text, line })
+      }
+      i++
+      continue
+    }
+    if (c === '"' || c === "'") {
+      const { text, end } = readQuoted(c)
+      const startLine = line
+      for (let k = i; k < end; k++) if (source[k] === '\n') line++
+      const isCopy = /[\u4e00-\u9fa5]/.test(text)
+        && !devLabels.has(text)
+        && !text.startsWith(devLabelPrefix)
+      if (isCopy) {
+        const before = source.slice(0, i).replace(/\s+$/, '')
+        if (dictionaryDepth >= 0 || before.endsWith(panelCopyMarker)) marked.push({ text, line: startLine })
+        else unmarked.push({ text, line: startLine })
+      }
+      i = end
+      continue
+    }
+    i++
+  }
+  return { marked, unmarked }
+}
+
+test('面板文案都包在 ui() 里', async () => {
+  const { unmarked } = scanClientCopy(await read('lib/client.js'))
+  const listing = unmarked.map(({ text, line }) => `${line}: ${text}`)
+  assert.deepEqual(listing, [], '这些中文字没包 ui()，用户看的字和开发看的字分不开')
+})
+
+test('同一句界面文案只写一次', async () => {
+  const { marked } = scanClientCopy(await read('lib/client.js'))
+  const seen = new Map()
+  for (const { text, line } of marked) {
+    if (text.length < sentenceLength) continue
+    seen.set(text, [...(seen.get(text) ?? []), line])
+  }
+  const repeated = [...seen]
+    .filter(([, lines]) => lines.length > 1)
+    .map(([text, lines]) => `${lines.join('/')}: ${text}`)
+  assert.deepEqual(repeated, [], '同一句写了两遍，抽成常量，让代码和文案说同一件事')
+})
+
+test('界面文案不写方位指路', async () => {
+  const { marked } = scanClientCopy(await read('lib/client.js'))
+  const hits = marked
+    .filter(({ text }) => directionWords.some((word) => text.includes(word)))
+    .map(({ text, line }) => `${line}: ${text}`)
+  assert.deepEqual(hits, [], '文案要说出是哪个字段，不用上方、下方、这里指路')
+})
