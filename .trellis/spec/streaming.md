@@ -4,26 +4,28 @@
 
 ## 硬规则
 
-1. **上游帧格式固定为 `[1B flags][4B BE len][访问单元]`。** `flags` 的 bit 0 表示关键帧；H.264/HEVC 是 Annex-B，AV1 是裸 OBU。参数集随关键帧带内下发，不单独走带外 description。
+1. **上游帧格式固定为 `[1B flags][4B BE len][8B BE 采集毫秒][访问单元]`。** `flags` 的 bit 0 表示关键帧；采集时刻是这一帧被采集到的 Unix 毫秒，由流进程在采集点记录并随帧传到浏览器，接收端据此算端到端延迟。H.264/HEVC 是 Annex-B，AV1 是裸 OBU。参数集随关键帧带内下发，不单独走带外 description。宿主转发给浏览器的 WebSocket 消息头是 `[1B flags][8B BE 采集毫秒]`，长度由消息边界给出。
 
 2. **编码器候选先经 `--probe` 过滤。** `pcwork-stream --probe` 输出带 `probe:1` 的单行 JSON；只认这一行，日志行忽略。NVENC、Intel oneVPL 与 AMD AMF 按 `backends[].codecs` 过滤，QSV/AMF 还需要对应厂商的适配器；没有探测结果时保持 `lib/options.js` 的候选顺序。
 
-3. **捕获设备按主显示器选择。** 先找驱动主显示器的 `IDXGIOutput` 对应适配器并在其上建 D3D11 device；编码器厂商与该适配器不一致时再退到厂商适配器。`--probe` 同时报告 `outputs` 与 `primaryAdapter`，`stream-probe` 不解析这两个字段，它们用于诊断，不参与候选过滤。
+3. **码流必须声明没有重排帧，客户端才能用硬件解码。** H.264 的 SPS 要带 `bitstream_restriction_flag = 1` 与 `max_num_reorder_frames = 0`（HEVC 同理），NVENC 由 `h264VUIParameters.bitstreamRestrictionFlag` 打开，ffmpeg 路径靠 `-bf 0` 自然带上。缺这个声明时解码器按 level 推出 `MaxDpbFrames`，1080p 是 4，硬件解码攒五到六帧才出图，实测多出 188ms；软解按 `has_b_frames` 判断，不受影响。所以「硬解比软解慢」先查参数集，不要先改 `hardwareAcceleration`。
 
-4. **WebRTC 只发单向视频，H.264 / HEVC / AV1 都有 RTP 通道。** H.264 与 HEVC 用长度前缀加 `Length` packetizer，AV1 整包交给 `TemporalUnit` packetizer；载荷类型固定 96/97/98。`WebRtcHub` 为每个观看端建一条 track，上限 3；H.264 等 SPS 取 profile-level-id，HEVC/AV1 等第一帧关键帧，最长 8 秒，超时向页面回 `webrtc_no_keyframe`；等待之前先向编码器要一帧 IDR，桌面空闲时编码器可能很久不出关键帧，干等只会等到超时。轨道打开后再要一帧，补上缓存关键帧之后缺参考帧的增量帧；轨道打开前请求的 IDR 会因 `#open` 为 false 被丢掉，只有打开后的请求能续播。这个命令对 NVENC 与 oneVPL 生效，其它编码器靠 2 秒 GOP 自愈。同一个页面只开一条观看端：面板在播时画中画镜像面板画布，不另连一条。
+4. **捕获设备按主显示器选择。** 先找驱动主显示器的 `IDXGIOutput` 对应适配器并在其上建 D3D11 device；编码器厂商与该适配器不一致时再退到厂商适配器。`--probe` 同时报告 `outputs` 与 `primaryAdapter`，`stream-probe` 不解析这两个字段，它们用于诊断，不参与候选过滤。
 
-5. **同一张接手票只保留最新连接。** 同一票的新控制连接接替旧连接，旧连接以 4001 关闭并提示查看页已在另一个窗口打开。控制 WS 每 10 秒发一次 ping，30 秒收不到任何入站帧就按超时关闭，防止半开连接占住观看者位。
+5. **WebRTC 只发单向视频，H.264 / HEVC / AV1 都有 RTP 通道。** H.264 与 HEVC 用长度前缀加 `Length` packetizer，AV1 整包交给 `TemporalUnit` packetizer；载荷类型固定 96/97/98。`WebRtcHub` 为每个观看端建一条 track，上限 3；H.264 等 SPS 取 profile-level-id，HEVC/AV1 等第一帧关键帧，最长 8 秒，超时向页面回 `webrtc_no_keyframe`；等待之前先向编码器要一帧 IDR，桌面空闲时编码器可能很久不出关键帧，干等只会等到超时。轨道打开后再要一帧，补上缓存关键帧之后缺参考帧的增量帧；轨道打开前请求的 IDR 会因 `#open` 为 false 被丢掉，只有打开后的请求能续播。这个命令对 NVENC 与 oneVPL 生效，其它编码器靠 2 秒 GOP 自愈。同一个页面只开一条观看端：面板在播时画中画镜像面板画布，不另连一条。
 
-6. **WebRTC 失败必须回退到 WebSocket + WebCodecs。** 信令不可用、8 秒内没有 `ontrack` 或 PeerConnection 不可用时，接手页继续用 `viewer.ws` 的帧，面板先重试一次再回退；回退原因是页面状态的一部分，不能静默。「WebRTC 通道还没建好」（`/state` 里 `webRtc.available` 为 false）不算回退，这时不写提示。
+6. **同一张接手票只保留最新连接。** 同一票的新控制连接接替旧连接，旧连接以 4001 关闭并提示查看页已在另一个窗口打开。控制 WS 每 10 秒发一次 ping，30 秒收不到任何入站帧就按超时关闭，防止半开连接占住观看者位。
 
-7. **GPU 直连按 NVENC → oneVPL → AMF → MFT → ffmpeg 的顺序降级。** NVENC 与 oneVPL 用 D3D11 纹理输入；oneVPL 的编码表面由运行时分配，每帧在 GPU 内拷一次，不需要 ffmpeg，也不回读 CPU。任一步失败都必须落到 ffmpeg，不能因为后端探测失败而让预览流起不来。
+7. **WebRTC 失败必须回退到 WebSocket + WebCodecs。** 信令不可用、8 秒内没有 `ontrack` 或 PeerConnection 不可用时，接手页继续用 `viewer.ws` 的帧，面板先重试一次再回退；回退原因是页面状态的一部分，不能静默。「WebRTC 通道还没建好」（`/state` 里 `webRtc.available` 为 false）不算回退，这时不写提示。
 
-8. **信令与控制面只绑 loopback。** `webrtc.ws` 复用 `#secureTicketOk` 校验；预览与安全桌面路由不接受外部地址。日志和回包里不出现 token、密码或窗口内容。
+8. **GPU 直连按 NVENC → oneVPL → AMF → MFT → ffmpeg 的顺序降级。** NVENC 与 oneVPL 用 D3D11 纹理输入；oneVPL 的编码表面由运行时分配，每帧在 GPU 内拷一次，不需要 ffmpeg，也不回读 CPU。任一步失败都必须落到 ffmpeg，不能因为后端探测失败而让预览流起不来。
 
-9. **客户端一律用宿主注入的绝对 ws 地址。** 宿主的 `isSameAuthorityOrigin` 只认 http/https，`dsh-app://app` 这类自定义 Origin 过不了闸门；桌面外壳只对主窗口里目标是宿主 origin 的 `ws://127.0.0.1/*` 改写 `Origin` 并补 cookie。所以地址由 `__DSH_TRANSPORT__.streamBaseUrl` 拼成绝对地址，不用 `location.origin`。
+9. **信令与控制面只绑 loopback。** `webrtc.ws` 复用 `#secureTicketOk` 校验；预览与安全桌面路由不接受外部地址。日志和回包里不出现 token、密码或窗口内容。
 
-10. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。
+10. **客户端一律用宿主注入的绝对 ws 地址。** 宿主的 `isSameAuthorityOrigin` 只认 http/https，`dsh-app://app` 这类自定义 Origin 过不了闸门；桌面外壳只对主窗口里目标是宿主 origin 的 `ws://127.0.0.1/*` 改写 `Origin` 并补 cookie。所以地址由 `__DSH_TRANSPORT__.streamBaseUrl` 拼成绝对地址，不用 `location.origin`。
 
-11. **没有观看端 30 秒就收掉编码进程，等有人连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；只看前者会在 WebRTC 播放时把流收掉。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
+11. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。
 
-12. **传输偏好只改选路，不改协议。** `streamTransport=webcodecs` 时面板与接手页直接连 `viewer.ws` 解码，不试 WebRTC；`auto` 仍是先试 WebRTC，失败或没有通道再回退。偏好只作用于新连接，已经连上的那条要重开预览才换。回退提示只在 WebRTC 超时时出现：没有通道时 `/state` 一刷新就会重连，按设置选的不算回退。
+12. **没有观看端 30 秒就收掉编码进程，等有人连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；只看前者会在 WebRTC 播放时把流收掉。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
+
+13. **传输偏好只改选路，不改协议。** `streamTransport=webcodecs` 时面板与接手页直接连 `viewer.ws` 解码，不试 WebRTC；`auto` 仍是先试 WebRTC，失败或没有通道再回退。偏好只作用于新连接，已经连上的那条要重开预览才换。回退提示只在 WebRTC 超时时出现：没有通道时 `/state` 一刷新就会重连，按设置选的不算回退。

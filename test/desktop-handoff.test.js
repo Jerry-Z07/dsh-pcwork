@@ -14,7 +14,7 @@ import { packageRoot } from '../test-support/harness.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
-/** 预览流的订阅端桩：一个 config 文本加若干条 [1B flags][访问单元] */
+/** 预览流的订阅端桩：一个 config 文本加若干条 [1B flags][8B 采集时刻][访问单元] */
 function fakeStream({ codec = 'h264' } = {}) {
   const stream = {
     codec,
@@ -28,8 +28,11 @@ function fakeStream({ codec = 'h264' } = {}) {
     emit(text) {
       for (const listener of stream.listeners) listener.sendText(text)
     },
-    emitFrame(flags, accessUnit) {
-      const message = Buffer.concat([Buffer.from([flags]), accessUnit])
+    emitFrame(flags, accessUnit, capturedAt = 1765000000000) {
+      const header = Buffer.alloc(9)
+      header[0] = flags
+      header.writeBigUInt64BE(BigInt(capturedAt), 1)
+      const message = Buffer.concat([header, accessUnit])
       for (const listener of stream.listeners) listener.sendBinary(message)
     },
     close(code, reason) {

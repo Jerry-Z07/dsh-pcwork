@@ -53,15 +53,19 @@ public:
         config.rcParams.enableLookahead = 0;
         config.rcParams.lookaheadDepth = 0;
         // 每个关键帧都重发参数集，新观看端不必等下一次 IDR 之外的东西。
+        // 同时声明码流不含重排：不带这个标志时，解码器按 level 推出 max_num_reorder_frames，
+        // 1080p 上是 4，硬件解码会攒满 4 到 6 帧才出图，实测多出 190ms。
         if (codec_ == Codec::H264)
         {
             config.encodeCodecConfig.h264Config.idrPeriod = (uint32_t)(fps * 2);
             config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+            config.encodeCodecConfig.h264Config.h264VUIParameters.bitstreamRestrictionFlag = 1;
         }
         else if (codec_ == Codec::Hevc)
         {
             config.encodeCodecConfig.hevcConfig.idrPeriod = (uint32_t)(fps * 2);
             config.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
+            config.encodeCodecConfig.hevcConfig.hevcVUIParameters.bitstreamRestrictionFlag = 1;
         }
         else
         {

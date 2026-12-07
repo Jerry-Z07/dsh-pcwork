@@ -49,3 +49,15 @@ test('预览页的内联脚本能解析', () => {
   // 模板字符串里写正则会丢掉 \/ 的转义，脚本到浏览器里才报语法错，这里提前挡
   assert.doesNotThrow(() => new Function(match[1]))
 })
+
+test('预览页按 9 字节帧头取载荷，采集时刻来自帧头', () => {
+  const html = previewPage({
+    desktopWidth: 1024,
+    desktopHeight: 768,
+    streamFps: 30,
+    previewRoute: '/pcwork/preview',
+  })
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
+  assert.match(script, /data: bytes\.subarray\(9\)/)
+  assert.doesNotMatch(script, /bytes\.subarray\(1\)/)
+})

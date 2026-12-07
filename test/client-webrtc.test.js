@@ -67,6 +67,10 @@ function createCanvas() {
     height: 180,
     style: {},
     draws,
+    // 默认没有布局盒子：画布按视频分辨率开，和没有 CSS 尺寸的场景一致
+    getBoundingClientRect() {
+      return { width: 0, height: 0 }
+    },
     getContext() {
       return {
         clearRect() {},
@@ -426,6 +430,30 @@ test('有视频帧回调时只在出新帧时绘制', async () => {
 
   stop()
   assert.equal(video.frameCallbacks.size, 0, 'stop() 取消挂起的帧回调')
+})
+
+test('画布有显示尺寸时按显示尺寸开，不按视频分辨率重采样', async () => {
+  const env = loadClient({ withVideoFrameCallback: true })
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => assert.fail('不应回退'),
+  })
+  env.sockets[0].open()
+  env.sockets[0].emit({ type: 'offer', sdp: 'offer-sdp' })
+  await flush()
+
+  const video = env.videos[0]
+  env.peers[0].ontrack({ streams: [{ id: 'remote' }], track: { kind: 'video' } })
+  video.readyState = 2
+  video.videoWidth = 2560
+  video.videoHeight = 1440
+  env.canvas.getBoundingClientRect = () => ({ width: 640, height: 360 })
+
+  assert.equal(video.runFrameCallback(), true)
+  assert.equal(env.canvas.width, 640, '按显示盒子开画布')
+  assert.equal(env.canvas.height, 360)
+  assert.equal(env.canvas.draws[0][3], 640, 'drawImage 的目标尺寸与画布一致')
+  assert.equal(env.canvas.draws[0][4], 360)
+  stop()
 })
 
 test('镜像画布只在源画布出新帧时重画', () => {

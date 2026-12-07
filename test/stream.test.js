@@ -221,10 +221,13 @@ const AU_KEY = Buffer.concat([
 ])
 const AU_DELTA = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0x20])
 
-function framed(flags, payload) {
-  const header = Buffer.alloc(5)
+const CAPTURED_AT = 1765000000000
+
+function framed(flags, payload, capturedAt = CAPTURED_AT) {
+  const header = Buffer.alloc(13)
   header[0] = flags
   header.writeUInt32BE(payload.length, 1)
+  header.writeBigUInt64BE(BigInt(capturedAt), 5)
   return Buffer.concat([header, payload])
 }
 
@@ -249,7 +252,7 @@ async function openFakeStream(extra = {}) {
   return {
     stream,
     commands,
-    write: (flags, payload) => peer.write(framed(flags, payload)),
+    write: (flags, payload, capturedAt) => peer.write(framed(flags, payload, capturedAt)),
     async close() {
       await stream.close()
       peer?.destroy()
@@ -257,6 +260,62 @@ async function openFakeStream(extra = {}) {
     },
   }
 }
+
+test('发给浏览器的帧带采集时刻，载荷从第 9 字节开始', async () => {
+  const seen = []
+  const fake = await openFakeStream({ onAccessUnit: (flags, accessUnit, capturedAt) => seen.push([flags, capturedAt]) })
+  const messages = []
+  const off = fake.stream.subscribe({
+    sendText: () => {},
+    sendBinary: (buffer) => messages.push(buffer),
+  })
+  try {
+    await tick(40)
+    assert.equal(messages.length, 1)
+    const [replayed] = messages
+    // 补发的关键帧沿用缓存那一帧的采集时刻
+    assert.equal(Number(replayed.readBigUInt64BE(1)), CAPTURED_AT)
+    assert.equal(replayed.subarray(9).toString('binary'), AU_KEY.toString('binary'))
+
+    fake.write(0x00, AU_DELTA, CAPTURED_AT + 33)
+    await tick(40)
+    const live = messages[1]
+    assert.equal(Number(live.readBigUInt64BE(1)), CAPTURED_AT + 33)
+    assert.equal(live.subarray(9).toString('binary'), AU_DELTA.toString('binary'))
+    // WebRTC 发送端拿到的也是同一份采集时刻
+    assert.deepEqual(seen.at(-1), [0x00, CAPTURED_AT + 33])
+    off()
+  } finally {
+    await fake.close()
+  }
+})
+
+test('观看端积压时立刻索要 IDR，不等编码器按 GOP 自己出', async () => {
+  const fake = await openFakeStream()
+  const listener = { bufferedBytes: 0, sendBinary: () => {} }
+  const off = fake.stream.subscribe(listener)
+  try {
+    await tick(40)
+    // 订阅时的补发不触发请求
+    assert.deepEqual(fake.commands, [])
+
+    // 这一帧开始积压：只保关键帧，同时立刻向编码器要一个 IDR
+    listener.bufferedBytes = 2 << 20
+    fake.write(0x00, AU_DELTA)
+    await tick(40)
+    assert.deepEqual(fake.commands, [1], '积压的第一帧就发出关键帧请求')
+
+    // 关键帧到达后仍然积压，不再重复索要，避免关键帧风暴
+    fake.write(0x01, AU_KEY)
+    await tick(40)
+    fake.write(0x00, AU_DELTA)
+    await tick(40)
+    assert.deepEqual(fake.commands, [1])
+    off()
+  } finally {
+    await fake.close()
+  }
+})
 
 test('PreviewStream 的订阅者先收 config 与最近关键帧，之后按增量收帧', async () => {
   const fake = await openFakeStream()
