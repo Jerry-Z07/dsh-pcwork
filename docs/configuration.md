@@ -78,7 +78,7 @@
 | `streamCodec` | `h264` | 出流编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
 | `streamTransport` | `auto` | 预览传输：`auto` 先试 WebRTC，连不上或没有通道时用 WebCodecs；`webcodecs` 直接连 `viewer.ws` 解码，不试 WebRTC。设置页可改，新连接按新值选路 |
 | `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。设置页可选择预设或直接填写宽高。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
-| `streamFps` / `streamBitrate` | `30` / `16000000` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
+| `streamFps` / `streamBitrate` | `30` / `0` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率填 `0` 按出流尺寸与帧率推算，每像素每帧 0.25 bit，1080p30 约 15.6 Mbps、1440p60 约 55 Mbps，限制在 4 Mbps 到 60 Mbps 之间。填具体值就固定用该值。码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
 | `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数，NVENC GPU 路径不使用 |
 | `streamProbeMs` | `5000` | 启动流之前跑一次 `pcwork-stream --probe` 的超时；探测失败就按原顺序逐个尝试编码器 |
 | `streamWaitMs` | `4000` | 每个编码器等首帧的最长时间，超时就换下一个、进程一并收掉 |

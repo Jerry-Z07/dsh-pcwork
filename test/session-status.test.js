@@ -92,3 +92,12 @@ test('另一个宿主开着时 mine 为 false，令牌不外泄，标题也取�
   assert.equal(status.slot.hostSessionTitle, undefined)
   assert.equal(status.slot.token, undefined)
 })
+
+test('桌面没开时也回生效码率：按配置的桌面尺寸推算，填了具体值就用具体值', async (t) => {
+  const { sessions } = await makeSessions(t)
+  const status = await sessions.status({ touch: false })
+  // 1280×800 是配置写 0×0（跟随控制台）时的占位尺寸，30fps 下按每像素每帧 0.25 bit 算出 7.68Mbps
+  assert.equal(status.stream.settings.bitrate, 7_680_000)
+  await sessions.setStream({ bitrate: 20_000_000 })
+  assert.equal((await sessions.status({ touch: false })).stream.settings.bitrate, 20_000_000)
+})
