@@ -210,14 +210,26 @@ static std::atomic<int> g_droppedClients{ 0 };
 static std::atomic<long long> g_outSeq{ 0 };
 static std::atomic<long long> g_sendUs{ 0 }, g_sendCount{ 0 };
 
-static void Broadcast(const BYTE *payload, int size, bool key)
+// 采集时刻随帧下发。QPC 与系统时钟同速，进程启动时算一次偏移，之后每帧只需一次加法。
+static double g_qpcToEpochMs = 0;
+
+// 采集时刻换成墙钟毫秒。没有采集时间戳的路径退回写入时刻。
+static double CaptureEpochMs(double qpcMs)
 {
-    BYTE header[5];
+    return (qpcMs > 0 ? qpcMs : NowMs()) + g_qpcToEpochMs;
+}
+
+static void Broadcast(const BYTE *payload, int size, bool key, double captureEpochMs)
+{
+    BYTE header[13];
     header[0] = key ? 1 : 0;
     header[1] = (BYTE)((size >> 24) & 0xFF);
     header[2] = (BYTE)((size >> 16) & 0xFF);
     header[3] = (BYTE)((size >> 8) & 0xFF);
     header[4] = (BYTE)(size & 0xFF);
+    const unsigned long long captured = captureEpochMs > 0 ? (unsigned long long)(captureEpochMs + 0.5) : 0ULL;
+    for (int byte = 0; byte < 8; byte++)
+        header[5 + byte] = (BYTE)((captured >> (56 - byte * 8)) & 0xFF);
 
     double started = NowMs();
     std::lock_guard<std::mutex> guard(g_clientsLock);
@@ -226,12 +238,12 @@ static void Broadcast(const BYTE *payload, int size, bool key)
         SOCKET s = g_clients[i];
         // 头和载荷一次 WSASend 发出，避免两段小包各自触发一次 TCP 推送。
         WSABUF buffers[2] = {
-            { 5, (char *)header },
+            { 13, (char *)header },
             { (ULONG)size, (char *)payload },
         };
         DWORD sent = 0;
         int rc = WSASend(s, buffers, 2, &sent, 0, nullptr, nullptr);
-        if (rc != 0 || sent != (DWORD)(5 + size)) { closesocket(s); g_clients.erase(g_clients.begin() + i); g_droppedClients++; continue; }
+        if (rc != 0 || sent != (DWORD)(13 + size)) { closesocket(s); g_clients.erase(g_clients.begin() + i); g_droppedClients++; continue; }
         i++;
     }
     g_sendUs += (long long)((NowMs() - started) * 1000);
@@ -249,7 +261,7 @@ static std::atomic<long long> g_gpuEncUs{ 0 }, g_gpuConvertUs{ 0 }, g_gpuInputUs
 static std::atomic<long long> g_gpuCopyUs{ 0 }, g_gpuQueueUs{ 0 };
 static std::atomic<long long> g_gpuFrames{ 0 }, g_gpuDrops{ 0 };
 
-static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint);
+static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint, double captureEpochMs);
 
 // GPU 编码编排：负责 D3D11 VideoProcessor 颜色转换、槽位排队和编码线程，编码本身交给后端实现。
 class GpuEncoder
@@ -431,6 +443,7 @@ public:
         g_gpuCopyUs += (long long)((copyEnd - copyStart) * 1000);
         g_gpuQueueUs += (long long)((copyEnd - captureQpcMs) * 1000);
         slots_[slot].submittedAt = copyEnd;
+        slots_[slot].captureEpochMs = captureQpcMs + g_qpcToEpochMs;
         pending_ = slot;
         queueCv_.notify_one();
     }
@@ -465,6 +478,8 @@ private:
         winrt::com_ptr<IMFSample> sample;
         void *nvencResource = nullptr;
         double submittedAt = 0;
+        // 这一帧被采集到的墙钟毫秒；随访问单元一起发给观看端。
+        double captureEpochMs = 0;
         bool inFlight = false;
     };
 
@@ -653,7 +668,7 @@ private:
         if (!packet.empty())
         {
             SetStage(4);
-            BroadcastAccessUnit(packet.data(), packet.size(), encMs, codec_, mft ? -1 : (keyframe ? 1 : 0));
+            BroadcastAccessUnit(packet.data(), packet.size(), encMs, codec_, mft ? -1 : (keyframe ? 1 : 0), slots_[slot].captureEpochMs);
             SetStage(0);
         }
         return true;
@@ -678,7 +693,7 @@ private:
 
 // Annex-B 输出按现有协议切出访问单元；AV1 是 OBU 流，NVENC 每次 lock 就是一帧，整包发。
 // keyHint 为 -1 时靠 NAL 类型判断关键帧，0/1 表示编码器已经给出答案。
-static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint)
+static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Codec codec, int keyHint, double captureEpochMs)
 {
     std::vector<BYTE> buffer(data, data + size);
     size_t usable = size;
@@ -699,7 +714,7 @@ static void BroadcastAccessUnit(const BYTE *data, size_t size, double encMs, Cod
     long long seq = g_outSeq++;
     if (seq < 5 || (seq % 30) == 0)
         Log("out seq=%lld enc_ms=%.1f key=%d size=%zu codec=%s gpu=1", seq, encMs, (int)key, usable, CodecTag(codec));
-    Broadcast(buffer.data(), (int)usable, key);
+    Broadcast(buffer.data(), (int)usable, key, captureEpochMs);
 }
 
 // ---------------------------------------------------------------- 能力探测
@@ -1185,6 +1200,14 @@ int main(int argc, char **argv)
 
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
+    // QPC 与墙钟同速，只在启动时对一次表。FILETIME 是 1601 年起的 100ns。
+    {
+        FILETIME ft = {};
+        GetSystemTimePreciseAsFileTime(&ft);
+        const unsigned long long ticks = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+        g_qpcToEpochMs = (double)ticks / 10000.0 - 11644473600000.0 - NowMs();
+    }
+
     const HRESULT mfStart = MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(mfStart)) Log("mfstartup failed 0x%08lX", (unsigned long)mfStart);
 
@@ -1366,6 +1389,8 @@ int main(int argc, char **argv)
     std::atomic<long long> captureFrames{ 0 };
     std::atomic<long long> lastCaptureQpc{ 0 };
     static double writeTimes[512];
+    // 与 writeTimes 同下标：写进去的那一帧是在什么时刻采集的。
+    static double writeCaptures[512];
     std::atomic<long long> writeSeq{ 0 };
     std::mutex writeLock;
     wgc::Direct3D11CaptureFramePool pool{ nullptr };
@@ -1393,8 +1418,9 @@ int main(int argc, char **argv)
         {
             auto frame = pool.TryGetNextFrame();
             if (!frame) return;
-            // 回调被调度晚时帧池可能排着旧帧；只把最新一帧交给编码线程。
-            while (auto next = pool.TryGetNextFrame()) frame = next;
+            // 一次回调只取一帧。排空帧池会把回调迟到期间到达的帧全部丢掉，实测抓帧率从 45 掉到 33；
+            // 编码线程本来就只用最新一帧，过期帧由 Submit 的覆盖策略丢弃，不用在这里排空。
+
             auto contentSize = frame.ContentSize();
             if (contentSize.Width != captureWidth.load() || contentSize.Height != captureHeight.load())
             {
@@ -1436,13 +1462,14 @@ int main(int argc, char **argv)
             long long captureQpc = frame.SystemRelativeTime().count();
             if (captureQpc <= 0) captureQpc = (long long)(QpcNowMs() * 10000.0);
             lastCaptureQpc = captureQpc;
-            // 桌面按刷新率送变化帧，编码器只按 fps 取：多出来的直接丢掉，
-            // 否则 60 帧/秒的内容会被 ffmpeg 当成 30fps 时间轴，出流带宽翻倍。
-            static double lastAccepted = 0;
+            // 限帧按相位累加推进下一个可接受时刻：用「距上一帧多久」判断会让抖动累积成整帧丢失，
+            // 实测 60 帧目标下只出 36 帧。WGC 的帧间隔本身在 20 到 40 毫秒之间摆动，只有不累加误差的
+            // 门控才能既守住目标帧率又不白丢帧。
+            static double nextDue = 0;
             double acceptedAt = NowMs();
             double interval = 1000.0 / (fps > 0 ? fps : 30);
-            if (acceptedAt - lastAccepted < interval * 0.9) return;
-            lastAccepted = acceptedAt;
+            if (acceptedAt < nextDue) return;
+            nextDue = nextDue + interval > acceptedAt - interval ? nextDue + interval : acceptedAt - interval;
             auto surface = frame.Surface();
             auto access = surface.as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
             com_ptr<ID3D11Texture2D> texture;
@@ -1474,6 +1501,7 @@ int main(int argc, char **argv)
                 context->Unmap(staging.get(), 0);
             }
             writeTimes[writeSeq.load() % 512] = NowMs();
+            writeCaptures[writeSeq.load() % 512] = CaptureEpochMs(lastCaptureQpc.load() / 10000.0);
             writeSeq++;
             captureFrames++;
             lastFrameAt = NowMs();
@@ -1519,6 +1547,7 @@ int main(int argc, char **argv)
                 }
                 lastCaptureQpc = (long long)(started * 10000.0);
                 writeTimes[writeSeq.load() % 512] = started;
+                writeCaptures[writeSeq.load() % 512] = CaptureEpochMs(started);
                 writeSeq++;
                 captureFrames++;
                 lastFrameAt = NowMs();
@@ -1553,9 +1582,10 @@ int main(int argc, char **argv)
             for (auto &span : spans) if (IsKeyNal(codec, span.type)) { key = true; break; }
             long long seq = g_outSeq++;
             double writtenAt = writeTimes[seq % 512];
+            double captureEpoch = writeCaptures[seq % 512];
             double encMs = writtenAt > 0 ? NowMs() - writtenAt : -1;
             if (seq < 5 || (seq % 30) == 0) Log("out seq=%lld enc_ms=%.1f key=%d size=%zu", seq, encMs, (int)key, (size_t)usable);
-            Broadcast(buffer.data(), (int)usable, key);
+            Broadcast(buffer.data(), (int)usable, key, captureEpoch);
             buffer.erase(buffer.begin(), buffer.begin() + usable);
             return true;
         };
@@ -1580,9 +1610,10 @@ int main(int argc, char **argv)
                 bool key = HasSequenceHeaderObu(payload, size);
                 long long seq = g_outSeq++;
                 double writtenAt = writeTimes[seq % 512];
+                double captureEpoch = writeCaptures[seq % 512];
                 double encMs = writtenAt > 0 ? NowMs() - writtenAt : -1;
                 if (seq < 5 || (seq % 30) == 0) Log("out seq=%lld enc_ms=%.1f key=%d size=%u", seq, encMs, (int)key, size);
-                Broadcast(payload, (int)size, key);
+                Broadcast(payload, (int)size, key, captureEpoch);
                 buffer.erase(buffer.begin(), buffer.begin() + 12 + size);
             }
             return true;
