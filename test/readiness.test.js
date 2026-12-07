@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkBinaries, checkCredential, checkLauncher, REQUIRED_BINARIES } from '../lib/readiness.js'
+import { checkBinaries, checkCredential, checkLauncher, parseFrameRateQuery, REQUIRED_BINARIES } from '../lib/readiness.js'
 import { describeReadiness, SETUP_STATE } from '../lib/setup.js'
 
 test('缺原生程序时先给 build，不继续谈凭据和启动器', () => {
@@ -237,4 +237,16 @@ test('启动器缺 spawn 时给升级提示，而不是笼统的服务不可用'
   })
   assert.equal(setup.state, SETUP_STATE.launcher_missing)
   assert.match(setup.message, /版本过旧/)
+})
+
+test('reg query 的 DWORD 输出按十六进制与十进制都能读', () => {
+  const hex = 'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\r\n    DWMFRAMEINTERVAL    REG_DWORD    0xf\r\n'
+  assert.equal(parseFrameRateQuery(hex), 15)
+  const decimal = '    DWMFRAMEINTERVAL    REG_DWORD    30\r\n'
+  assert.equal(parseFrameRateQuery(decimal), 30)
+})
+
+test('注册表里没有这个值时解析不出数字，安装器据此补默认值', () => {
+  assert.equal(parseFrameRateQuery('错误: 系统找不到指定的注册表项或值。'), undefined)
+  assert.equal(parseFrameRateQuery(''), undefined)
 })

@@ -23,6 +23,17 @@ pcwork-launch.exe --status
 
 `--status` 会给出下一步：没装过用 `--install`；装了但已停止用 `--repair`；在跑但管道不通，先重试再 `--repair`；能力列表缺 `spawn`，用 `--install` 更新。服务意外退出时，Windows 会按 5 秒、10 秒、30 秒的间隔重启。安装与修复会把崩溃转储登记到 `%ProgramData%\PCWork\dumps`，只有未处理异常才生成转储。
 
+### 会话帧率上限
+
+面板的安装与更新会先弹确认框，其中「把远程会话帧率上限提高到 60 fps」默认勾选。勾选后安装器在 `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations` 下写 `DWMFRAMEINTERVAL = 15`（十进制毫秒），远程会话的合成上限从 30 fps 提到 60 fps。注册表里已有这个值时勾选框锁住，安装器也不覆盖；卸载时只删除安装器自己写的那一次。写入后要重启电脑才生效。
+
+手工执行时加 `--frame-rate-boost`：
+
+```text
+pcwork-launch.exe --install --frame-rate-boost
+```
+
+
 ### 名额被占用
 
 Windows 同时只允许一个子会话。远程控制软件、另一个用户或残留会话占着名额时，打开会失败：

@@ -68,8 +68,8 @@ internal static partial class Launch
     private static int Main(string[] args)
     {
         if (Array.IndexOf(args, "--service") >= 0) return RunService();
-        if (Array.IndexOf(args, "--install") >= 0) return Install();
-        if (Array.IndexOf(args, "--repair") >= 0) return Install();
+        if (Array.IndexOf(args, "--install") >= 0) return Install(Array.IndexOf(args, "--frame-rate-boost") >= 0);
+        if (Array.IndexOf(args, "--repair") >= 0) return Install(Array.IndexOf(args, "--frame-rate-boost") >= 0);
         if (Array.IndexOf(args, "--uninstall") >= 0) return Uninstall();
         if (Array.IndexOf(args, "--status") >= 0) return Status();
         if (Array.IndexOf(args, "--activate") >= 0) return ActivateMode(args);

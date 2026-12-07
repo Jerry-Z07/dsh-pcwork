@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REQUIRED_BINARIES } from '../lib/readiness.js'
+import { launcherInstallArgs } from '../lib/launcher.js'
 import {
   credentialScriptPath,
   installerFiles,
@@ -91,4 +92,10 @@ test('安装器的临时目录同时带 launcher 与 helper', () => {
   const files = installerFiles(join(dir, 'pcwork-launch.exe'))
   assert.equal(files.launcher, join(dir, 'pcwork-launch.exe'))
   assert.equal(files.helper, join(dir, 'pcwork-helper.exe'))
+})
+
+test('帧率上限只在勾选后才进安装参数', () => {
+  assert.equal(launcherInstallArgs(true), '--install --frame-rate-boost')
+  assert.equal(launcherInstallArgs(false), '--install')
+  assert.equal(launcherInstallArgs(undefined), '--install')
 })

@@ -43,3 +43,12 @@ test('安全桌面循环每轮重新绑定当前输入桌面', () => {
   assert.match(source, /while \(!File\.Exists\(Path\.Combine\(sessionDir, "stop"\)\)\)[\s\S]{0,400}?AttachSecureDesktopInput\(sessionDir\)/)
   assert.match(source, /\\"desktop\\":/)
 })
+
+test('安装参数的帧率开关一路传到安装器，卸载时还原', () => {
+  const main = readFileSync(join(native, 'launch', 'Launch.cs'), 'utf8')
+  assert.match(main, /"--install"\) >= 0\) return Install\(Array\.IndexOf\(args, "--frame-rate-boost"\) >= 0\)/)
+  const install = readFileSync(join(native, 'launch', 'Launch.Install.cs'), 'utf8')
+  assert.match(install, /log\.SoftStep\("configure_frame_rate", \(\) => ConfigureFrameRate\(frameRateBoost, backup\)\)/)
+  assert.match(install, /if \(key\.GetValue\(FrameRateValue\) != null\) return;/)
+  assert.match(install, /bool frameRateRestored = RestoreFrameRate\(\);/)
+})

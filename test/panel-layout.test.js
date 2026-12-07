@@ -8,10 +8,11 @@ import { createClientLoader } from '../test-support/client-loader.js'
 /**
  * 渲染一次 PcworkPanel，返回规范化后的元素树。
  * useState 按调用顺序吃 provided 里的初值（顺序：state、pollError、actionError、busy、
- * streamError、streamNonce、streamNote、snapshot），effect 不执行，因此不会发请求。
+ * streamError、streamNonce、streamNote、streamPath、streamFallback、snapshot、installDialog），
+ * effect 不执行，因此不会发请求。
  */
-function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, sessionId, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' }, windowUrl = 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' } = {}) {
-  const queue = [state, null, null, busy, null, 0, null, null]
+function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, sessionId, installDialog = null, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' }, windowUrl = 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' } = {}) {
+  const queue = [state, null, null, busy, null, 0, null, null, null, null, installDialog]
   const react = {
     createElement: (type, props, ...children) => ({
       type,
@@ -371,4 +372,32 @@ test('启动器缺失时仍写「安装并开启」', () => {
   const labels = findAll(tree, (node) => node.type === 'button').map(textOf)
   assert.ok(labels.includes('安装并开启'))
   assert.equal(labels.includes('更新启动器'), false)
+})
+
+test('安装确认框列出服务与可勾选的帧率上限，默认勾上', () => {
+  const tree = renderPanel({
+    state: SETUP_STATE,
+    installDialog: { update: false, frameRate: { present: false }, boost: true },
+  })
+  const dialog = findAll(tree, byClass('pcw-modal-card'))[0]
+  assert.ok(dialog, '确认框要在')
+  assert.equal(dialog.props.role, 'dialog')
+  assert.match(textOf(dialog), /安装独立桌面服务/)
+  assert.match(textOf(dialog), /把远程会话帧率上限提高到 60 fps/)
+  const box = findAll(dialog, (node) => node.type === 'input')[0]
+  assert.equal(box.props.checked, true)
+  assert.equal(box.props.disabled, false)
+})
+
+test('注册表里已有帧率设置时锁住勾选框，并写明不再修改', () => {
+  const tree = renderPanel({
+    state: SETUP_STATE,
+    installDialog: { update: true, frameRate: { present: true, intervalMs: 15 }, boost: true },
+  })
+  const dialog = findAll(tree, byClass('pcw-modal-card'))[0]
+  assert.match(textOf(dialog), /更新独立桌面服务/)
+  const box = findAll(dialog, (node) => node.type === 'input')[0]
+  assert.equal(box.props.checked, true)
+  assert.equal(box.props.disabled, true)
+  assert.match(textOf(dialog), /已有该设置（15 ms），不再修改/)
 })

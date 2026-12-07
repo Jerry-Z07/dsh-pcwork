@@ -13,8 +13,18 @@ using System.Threading;
 
 internal static partial class Launch
 {
+    // 远程会话帧率上限：值缺失时 Windows 按 30fps 合成，15ms 即 60fps（KB 2885213）。
+    private const string WinStationsKey = @"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations";
+    private const string FrameRateValue = "DWMFRAMEINTERVAL";
+    private const int FrameRateTargetMs = 15;
+    // 只有安装器自己新建了这个值才写标记，卸载据此还原；用户原有的设置不碰。
+    private static string FrameRateMarker
+    {
+        get { return Path.Combine(DataDir, "frame-rate-created.txt"); }
+    }
+
     // ---------- 安装 ----------
-    private static int Install()
+    private static int Install(bool frameRateBoost)
     {
         Journal log = new Journal();
         InstallBackup backup = new InstallBackup();
@@ -137,6 +147,8 @@ internal static partial class Launch
 
             // 子会话开关是独立桌面的前置，但装服务本身不依赖它；开不了也不能把已装好的服务回滚掉。
             log.SoftStep("configure_child_sessions", ConfigureChildSessions);
+            // 帧率上限同样只影响画面节奏：写不进去不影响装好的服务。
+            log.SoftStep("configure_frame_rate", () => ConfigureFrameRate(frameRateBoost, backup));
             // 崩溃转储同理：只影响事后取证，缺了不影响服务本身。
             log.SoftStep("configure_local_dumps", ConfigureLocalDumps);
 
@@ -176,6 +188,7 @@ internal static partial class Launch
     {
         public bool BinExisted;
         public bool ConfigExisted;
+        public bool FrameRateCreated;
         public string Dir;
         public bool Ready;
     }
@@ -416,6 +429,23 @@ internal static partial class Launch
             }
         }
 
+        if (backup.FrameRateCreated)
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(WinStationsKey, true))
+                {
+                    if (key != null) key.DeleteValue(FrameRateValue, false);
+                }
+                if (File.Exists(FrameRateMarker)) File.Delete(FrameRateMarker);
+            }
+            catch (Exception ex)
+            {
+                result.Ok = false;
+                Log("rollback: remove frame rate value failed: " + ex.Message);
+            }
+        }
+
         if (!result.Ok) result.Message = "partial";
         else if (backup.Ready && backup.BinExisted) result.Message = "restored";
         else if (!backup.BinExisted && binDirCreated) result.Message = "cleaned";
@@ -452,6 +482,51 @@ internal static partial class Launch
         if (!enabled || !known || !on)
             throw new Exception("子会话开关未生效（WTSEnable=" + enabled + "，enabled=" +
                 (known ? on.ToString() : "unknown") + "）：可能需要在重启后再试");
+    }
+
+    // 帧率上限：用户勾选时才写，已有值保持原样。
+    private static void ConfigureFrameRate(bool want, InstallBackup backup)
+    {
+        if (!want) return;
+        using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(WinStationsKey, true))
+        {
+            if (key == null) throw new Exception("找不到 WinStations 注册表键");
+            // 已有设置由用户或组策略决定，安装器不覆盖。
+            if (key.GetValue(FrameRateValue) != null) return;
+            key.SetValue(FrameRateValue, FrameRateTargetMs, Microsoft.Win32.RegistryValueKind.DWord);
+            try
+            {
+                File.WriteAllText(FrameRateMarker, FrameRateTargetMs.ToString());
+            }
+            catch
+            {
+                // 没有标记就还原不了，宁可不改。
+                key.DeleteValue(FrameRateValue, false);
+                throw;
+            }
+            backup.FrameRateCreated = true;
+        }
+    }
+
+    // 卸载时只还原安装器自己新建的值；值被改成别的说明有人改过，保留。
+    private static bool RestoreFrameRate()
+    {
+        try
+        {
+            if (!File.Exists(FrameRateMarker)) return true;
+            using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(WinStationsKey, true))
+            {
+                if (key != null)
+                {
+                    object current = key.GetValue(FrameRateValue);
+                    if (current != null && Convert.ToInt32(current) == FrameRateTargetMs)
+                        key.DeleteValue(FrameRateValue, false);
+                }
+            }
+            File.Delete(FrameRateMarker);
+            return true;
+        }
+        catch { return false; }
     }
 
     // 崩溃转储：服务被原生层打断时（事件 7034 / 1067）只剩一行日志，根因要看调用栈。
@@ -553,6 +628,10 @@ internal static partial class Launch
         bool dumpsCleared = RemoveLocalDumps();
         report.Add((dumpsCleared ? "OK   " : "WARN ") + "local dumps registry removed");
         if (!dumpsCleared) ok = false;
+
+        bool frameRateRestored = RestoreFrameRate();
+        report.Add((frameRateRestored ? "OK   " : "WARN ") + "frame rate registry restored");
+        if (!frameRateRestored) ok = false;
 
         TryQuiet(() => { if (Directory.Exists(DataDir)) Directory.Delete(DataDir, true); });
         bool dirGone = !Directory.Exists(DataDir);
