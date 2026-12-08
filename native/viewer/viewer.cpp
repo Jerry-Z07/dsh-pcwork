@@ -766,6 +766,8 @@ struct Viewer
 
     void Step()
     {
+        PollClipboard();
+        PollInput();
         if (conn == INVALID_SOCKET)
         {
             if (NowMs() - lastConnectAt < 300.0) { Sleep(10); return; }
