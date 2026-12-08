@@ -444,14 +444,17 @@ struct Viewer
     }
 
     // 画面是整块桌面等比缩放到客户区，坐标按客户区比例换算回桌面像素。
+    // 换算用桌面尺寸而不是帧尺寸：帧按宏块对齐，可能比桌面多出几行。
     void SendMove(int x, int y)
     {
         FlushText();
         RECT client = {};
         GetClientRect(hwnd, &client);
-        if (client.right <= 0 || client.bottom <= 0 || width <= 0 || height <= 0) return;
-        const int dx = (int)((long long)x * width / client.right);
-        const int dy = (int)((long long)y * height / client.bottom);
+        const int desktopWidth = sourceWidth > 0 ? sourceWidth : (int)width;
+        const int desktopHeight = sourceHeight > 0 ? sourceHeight : (int)height;
+        if (client.right <= 0 || client.bottom <= 0 || desktopWidth <= 0 || desktopHeight <= 0) return;
+        const int dx = (int)((long long)x * desktopWidth / client.right);
+        const int dy = (int)((long long)y * desktopHeight / client.bottom);
         SendLine("m %d %d", dx, dy);
     }
 
