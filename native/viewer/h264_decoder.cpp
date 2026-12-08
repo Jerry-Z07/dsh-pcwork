@@ -25,11 +25,6 @@ namespace
     {
         type->SetUINT64(key, value);
     }
-
-    void SetSize(IMFMediaType *type, UINT32 width, UINT32 height)
-    {
-        SetUint64(type, MF_MT_FRAME_SIZE, ((UINT64)width << 32) | height);
-    }
 }
 
 H264Decoder::~H264Decoder()
@@ -54,8 +49,7 @@ bool H264Decoder::Start(int width, int height)
     }
 
     Microsoft::WRL::ComPtr<IMFMediaType> inType;
-    Microsoft::WRL::ComPtr<IMFMediaType> outType;
-    if (FAILED(MFCreateMediaType(&inType)) || FAILED(MFCreateMediaType(&outType)))
+    if (FAILED(MFCreateMediaType(&inType)))
         return false;
 
     inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -64,13 +58,6 @@ bool H264Decoder::Start(int width, int height)
     SetUint64(inType.Get(), MF_MT_FRAME_RATE, ((UINT64)30 << 32) | 1);
     SetUint64(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, ((UINT64)1 << 32) | 1);
     inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-
-    outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-    SetSize(outType.Get(), (UINT32)width, (UINT32)height);
-    SetUint64(outType.Get(), MF_MT_FRAME_RATE, ((UINT64)30 << 32) | 1);
-    SetUint64(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, ((UINT64)1 << 32) | 1);
-    outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
 
     IMFActivate **activates = nullptr;
     UINT32 count = 0;
@@ -110,7 +97,8 @@ bool H264Decoder::Start(int width, int height)
         codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &value);
     }
 
-    outputSet_ = SUCCEEDED(mft_->SetOutputType(0, outType.Get(), 0));
+    // 输出类型留给第一个访问单元之后协商：提前写死与 SPS 不一致时，解码器会一直不出帧。
+    outputSet_ = false;
     return true;
 }
 
@@ -246,9 +234,10 @@ void H264Decoder::ConvertNv12ToBgra(const BYTE *nv12, DWORD length, std::vector<
     }
 }
 
-bool H264Decoder::DrainOutput(std::vector<BYTE> *bgra, bool *gotFrame)
+bool H264Decoder::DrainOutput(std::vector<BYTE> *bgra, bool *gotFrame, bool *typeChanged)
 {
     *gotFrame = false;
+    *typeChanged = false;
     for (;;)
     {
         MFT_OUTPUT_STREAM_INFO info{};
@@ -275,11 +264,13 @@ bool H264Decoder::DrainOutput(std::vector<BYTE> *bgra, bool *gotFrame)
 
         if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
             return true;
-        if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
+        if (hr == MF_E_TRANSFORM_STREAM_CHANGE || hr == MF_E_TRANSFORM_TYPE_NOT_SET)
         {
+            // 第一帧可能还没有 SPS，取不到类型就等下一帧；协商成功后由调用方重送当前访问单元。
             if (!EnsureOutputType())
-                return false;
-            continue;
+                return true;
+            *typeChanged = true;
+            return true;
         }
         if (FAILED(hr))
             return false;
@@ -328,20 +319,28 @@ bool H264Decoder::Decode(const BYTE *data, size_t size, std::vector<BYTE> *bgra)
     HRESULT hr = mft_->ProcessInput(0, sample.Get(), 0);
     if (hr == MF_E_NOTACCEPTING)
     {
-        // 解码器还在等输出被取走，先抽一轮再重送。
-        bool got = false;
-        DrainOutput(bgra, &got);
-        hr = mft_->ProcessInput(0, sample.Get(), 0);
-        if (FAILED(hr))
+        // 解码器还在等输出被取走，先抽一轮再送；这一轮若协商出输出类型，下面的输入就是协商后的第一次。
+        bool got = false, changed = false;
+        if (!DrainOutput(bgra, &got, &changed))
             return false;
+        hr = mft_->ProcessInput(0, sample.Get(), 0);
     }
-    else if (FAILED(hr))
-    {
+    if (FAILED(hr))
         return false;
-    }
 
     bool gotFrame = false;
-    if (!DrainOutput(bgra, &gotFrame))
-        return false;
+    // 协商输出类型会把刚送进去的访问单元丢掉；MFT 可能先给默认类型、读到 SPS 后再换一次，
+    // 所以按新类型重送，最多几轮，避免死循环。
+    for (int attempt = 0; attempt < 4; attempt++)
+    {
+        bool frame = false, typeChanged = false;
+        if (!DrainOutput(bgra, &frame, &typeChanged))
+            return false;
+        gotFrame = gotFrame || frame;
+        if (!typeChanged)
+            break;
+        if (FAILED(mft_->ProcessInput(0, sample.Get(), 0)))
+            break;
+    }
     return gotFrame;
 }

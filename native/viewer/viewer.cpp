@@ -551,8 +551,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message)
     {
-    case WM_ERASEBKGND:
-        return 1;
     case WM_RBUTTONUP:
     {
         ReleaseCapture();
@@ -699,6 +697,8 @@ int main(int argc, char **argv)
     cls.lpfnWndProc = WndProc;
     cls.hInstance = GetModuleHandleW(nullptr);
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    // 首帧到达前客户区是黑的，不是系统默认的白底。
+    cls.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     cls.lpszClassName = L"PCWorkViewer";
     if (!RegisterClassExW(&cls))
     {

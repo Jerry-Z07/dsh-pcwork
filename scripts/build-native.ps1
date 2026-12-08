@@ -159,7 +159,7 @@ Invoke-Native "cl.exe" ($clArgs + @(
   "/Fo:$OutDir\",
   "/Fe:$OutDir\pcwork-viewer.exe",
   "/link", "/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"
-) + @("d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "mfplat.lib", "mfuuid.lib", "strmiids.lib"))
+) + @("d3d11.lib", "dxgi.lib", "user32.lib", "gdi32.lib", "ole32.lib", "mfplat.lib", "mfuuid.lib", "strmiids.lib"))
 
 Invoke-Native "cl.exe" ($clArgs + @(
   "native\encode\stream_server.cpp", "native\encode\encoder_nvenc.cpp",

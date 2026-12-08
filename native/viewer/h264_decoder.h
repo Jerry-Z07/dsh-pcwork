@@ -15,7 +15,7 @@ class H264Decoder
 public:
     ~H264Decoder();
 
-    // 必须先知道画面尺寸：输入类型要按尺寸设置，解码器不会自己从 SPS 里补。
+    // 输入类型不写尺寸；输出类型在第一个访问单元之后按码流 SPS 协商，开始时给的尺寸只作为初始值。
     bool Start(int width, int height);
     void Stop();
 
@@ -28,7 +28,7 @@ public:
 
 private:
     bool EnsureOutputType();
-    bool DrainOutput(std::vector<BYTE> *bgra, bool *gotFrame);
+    bool DrainOutput(std::vector<BYTE> *bgra, bool *gotFrame, bool *typeChanged);
     void ConvertNv12ToBgra(const BYTE *nv12, DWORD length, std::vector<BYTE> *bgra);
 
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
