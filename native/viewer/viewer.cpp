@@ -91,13 +91,14 @@ void Log(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
-std::string ToUtf8(const wchar_t *text)
+// argv 是 UTF-8，标题要按码页转换，不能把字节逐个扩成宽字符。
+std::wstring ToWide(const std::string &text)
 {
-    if (text == nullptr) return {};
-    int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-    if (size <= 1) return {};
-    std::string out((size_t)size - 1, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
+    if (text.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring out((size_t)size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), out.data(), size);
     return out;
 }
 
@@ -704,7 +705,7 @@ int main(int argc, char **argv)
         Log("register class failed err=%lu", GetLastError());
         return 3;
     }
-    const std::wstring wideTitle(title.begin(), title.end());
+    const std::wstring wideTitle = ToWide(title);
     g_viewer.baseTitle = wideTitle;
     RECT initial = { 0, 0, 1280, 720 };
     AdjustWindowRectEx(&initial, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_APPWINDOW);
