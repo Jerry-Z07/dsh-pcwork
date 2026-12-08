@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 #include <memory>
@@ -34,6 +35,40 @@
 namespace
 {
 FILE *g_log = nullptr;
+
+// 攒字符的定时器 id，与窗口消息循环里处理的那条对应。
+constexpr UINT_PTR kTextTimerId = 1;
+
+// 这些键在远端是动作而不是字符，按虚拟键转发；其余可见字符走 WM_CHAR 的文本通道。
+bool IsActionKey(UINT vk)
+{
+    switch (vk)
+    {
+    case VK_RETURN:
+    case VK_TAB:
+    case VK_BACK:
+    case VK_LEFT:
+    case VK_RIGHT:
+    case VK_UP:
+    case VK_DOWN:
+    case VK_HOME:
+    case VK_END:
+    case VK_PRIOR:
+    case VK_NEXT:
+    case VK_INSERT:
+    case VK_DELETE:
+        return true;
+    default:
+        return vk >= VK_F1 && vk <= VK_F24;
+    }
+}
+
+// 按住 Ctrl、Alt 或 Win 时按键是组合键，与字符无关，同样按虚拟键转发。
+bool HasCommandModifier()
+{
+    return (GetKeyState(VK_CONTROL) & 0x8000) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0 ||
+           (GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0;
+}
 
 void Log(const char *fmt, ...)
 {
@@ -183,7 +218,11 @@ struct Viewer
 {
     HWND hwnd = nullptr;
     int port = 0;
+    int bridgePort = 0;
+    std::string token;
     SOCKET conn = INVALID_SOCKET;
+    SOCKET input = INVALID_SOCKET;
+    double lastInputConnectAt = 0;
     winrt::com_ptr<IDXGIFactory2> factory;
     winrt::com_ptr<ID3D11Device> device;
     winrt::com_ptr<ID3D11DeviceContext> context;
@@ -213,6 +252,9 @@ struct Viewer
     Overlay overlay;
     bool topmost = true;
     long long frames = 0;
+    std::wstring pendingText;
+    std::set<UINT> forwardedKeys;
+    UINT_PTR textTimer = 0;
     long long framesAtStats = 0;
     long long dropped = 0;
     double lastStatsAt = 0;
@@ -318,6 +360,119 @@ struct Viewer
         width = height = 0;
     }
 
+    void ConnectInput()
+    {
+        if (bridgePort <= 0 || input != INVALID_SOCKET) return;
+        if (NowMs() - lastInputConnectAt < 500.0) return;
+        lastInputConnectAt = NowMs();
+        SOCKET candidate = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (candidate == INVALID_SOCKET) return;
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons((u_short)bridgePort);
+        if (connect(candidate, (sockaddr *)&addr, sizeof(addr)) != 0)
+        {
+            closesocket(candidate);
+            return;
+        }
+        int one = 1;
+        setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+        // 桥的第一行是票据，握手失败就断开，下次重试。
+        std::string line = token + "\n";
+        if (send(candidate, line.c_str(), (int)line.size(), 0) != (int)line.size())
+        {
+            closesocket(candidate);
+            return;
+        }
+        input = candidate;
+        Log("bridge connected 127.0.0.1:%d", bridgePort);
+    }
+
+    /** 桥按行读文本命令，一行一条；发送失败就断开，下一帧重连。 */
+    void SendRaw(const std::string &line)
+    {
+        ConnectInput();
+        if (input == INVALID_SOCKET) return;
+        if (send(input, line.c_str(), (int)line.size(), 0) != (int)line.size())
+        {
+            closesocket(input);
+            input = INVALID_SOCKET;
+        }
+    }
+
+    void SendLine(const char *format, ...)
+    {
+        char line[64] = {};
+        va_list args;
+        va_start(args, format);
+        const int size = vsnprintf(line, sizeof(line), format, args);
+        va_end(args);
+        if (size <= 0 || size >= (int)sizeof(line)) return;
+        SendRaw(std::string(line, (size_t)size) + "\n");
+    }
+
+    /** 输入法送来的字符按 UTF-16 码元攒起来，一次发一行；代理对因此不会被拆开。 */
+    void AppendChar(wchar_t ch)
+    {
+        pendingText.push_back(ch);
+        if (pendingText.size() >= 512)
+        {
+            FlushText();
+            return;
+        }
+        if (textTimer == 0) textTimer = SetTimer(hwnd, kTextTimerId, 30, nullptr);
+    }
+
+    void FlushText()
+    {
+        if (pendingText.empty()) return;
+        std::string line = "t";
+        char hex[8] = {};
+        for (wchar_t ch : pendingText)
+        {
+            snprintf(hex, sizeof(hex), " %04x", (unsigned)(unsigned short)ch);
+            line += hex;
+        }
+        pendingText.clear();
+        if (textTimer != 0)
+        {
+            KillTimer(hwnd, kTextTimerId);
+            textTimer = 0;
+        }
+        SendRaw(line + "\n");
+    }
+
+    // 画面是整块桌面等比缩放到客户区，坐标按客户区比例换算回桌面像素。
+    void SendMove(int x, int y)
+    {
+        FlushText();
+        RECT client = {};
+        GetClientRect(hwnd, &client);
+        if (client.right <= 0 || client.bottom <= 0 || width <= 0 || height <= 0) return;
+        const int dx = (int)((long long)x * width / client.right);
+        const int dy = (int)((long long)y * height / client.bottom);
+        SendLine("m %d %d", dx, dy);
+    }
+
+    void SendButton(bool down, int button)
+    {
+        FlushText();
+        SendLine("%s %d", down ? "d" : "u", button);
+    }
+
+    void SendWheel(int delta)
+    {
+        FlushText();
+        SendLine("w %d", delta);
+    }
+
+    void SendKey(bool down, UINT vk)
+    {
+        FlushText();
+        SendLine("%s %u", down ? "k" : "K", vk);
+    }
+
     bool Connect()
     {
         lastConnectAt = NowMs();
@@ -336,9 +491,13 @@ struct Viewer
         setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
         int receiveBuffer = 1 << 20;
         setsockopt(candidate, SOL_SOCKET, SO_RCVBUF, (const char *)&receiveBuffer, sizeof(receiveBuffer));
-        DWORD receiveTimeout = 1000;
+        // 桌面静止时流不发帧，超时只用来发现流已经卡死，不能按帧间隔设。
+        DWORD receiveTimeout = 5000;
         setsockopt(candidate, SOL_SOCKET, SO_RCVTIMEO, (const char *)&receiveTimeout, sizeof(receiveTimeout));
         conn = candidate;
+        // 流只在关键帧带参数集，连上就要求一次，否则要等到下一个关键帧才能解码。
+        char request = 1;
+        send(conn, &request, 1, 0);
         Log("connected 127.0.0.1:%d", port);
         return true;
     }
@@ -362,21 +521,34 @@ struct Viewer
         if (useH264)
         {
             BYTE header[13];
-            if (!RecvExact(conn, header, sizeof(header))) return false;
+            if (!RecvExact(conn, header, sizeof(header)))
+            {
+                Log("recv header failed err=%d", WSAGetLastError());
+                return false;
+            }
             const DWORD size = ((DWORD)header[1] << 24) | ((DWORD)header[2] << 16) | ((DWORD)header[3] << 8) | header[4];
             unsigned long long captured = 0;
             for (int i = 0; i < 8; i++) captured = (captured << 8) | header[5 + i];
             if (size == 0 || size > (32u << 20)) return false;
             captureMs = (double)captured;
             payload.resize(size);
-            if (!RecvExact(conn, payload.data(), size)) return false;
+            if (!RecvExact(conn, payload.data(), size))
+            {
+                Log("recv payload failed err=%d size=%u", WSAGetLastError(), size);
+                return false;
+            }
             receiveMs = EpochMsNow();
             // 解码器可能暂不吐帧（等关键帧或缓冲），这不影响连接。
             const double decodeStart = EpochMsNow();
             const bool got = decoder.Decode(payload.data(), size, &frame);
             decodeMs = EpochMsNow() - decodeStart;
             if (!got) return true;
-            return EnsureSize((UINT)decoder.width(), (UINT)decoder.height());
+            if (!EnsureSize((UINT)decoder.width(), (UINT)decoder.height()))
+            {
+                Log("ensure size failed %dx%d", (int)decoder.width(), (int)decoder.height());
+                return false;
+            }
+            return true;
         }
 
         BYTE header[16];
@@ -498,12 +670,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     }
     case WM_RBUTTONUP:
     {
-        POINT point = {};
-        GetCursorPos(&point);
+        POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        // 只有顶部拖动条上的右键是本地菜单，其余右键转发到远端桌面。
+        if (point.y >= 28)
+        {
+            g_viewer.SendMove(point.x, point.y);
+            g_viewer.SendButton(false, 1);
+            return 0;
+        }
+        POINT screen = point;
+        ClientToScreen(hwnd, &screen);
+        g_viewer.SendButton(false, 1);
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, 1, L"关闭");
         AppendMenuW(menu, MF_STRING | (g_viewer.topmost ? MF_CHECKED : 0), 2, L"置顶");
-        const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, hwnd, nullptr);
+        const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, screen.x, screen.y, 0, hwnd, nullptr);
         DestroyMenu(menu);
         if (command == 1) DestroyWindow(hwnd);
         else if (command == 2)
@@ -514,9 +695,86 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     }
-    case WM_KEYDOWN:
-        if (wparam == VK_ESCAPE) DestroyWindow(hwnd);
+    case WM_MOUSEMOVE:
+    {
+        const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        if (point.y >= 28) g_viewer.SendMove(point.x, point.y);
         return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    {
+        const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        if (point.y < 28) break;
+        const int button = message == WM_LBUTTONDOWN ? 0 : (message == WM_RBUTTONDOWN ? 1 : 2);
+        g_viewer.SendMove(point.x, point.y);
+        g_viewer.SendButton(true, button);
+        SetCapture(hwnd);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+    case WM_MBUTTONUP:
+    {
+        const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        ReleaseCapture();
+        g_viewer.SendButton(false, message == WM_LBUTTONUP ? 0 : 2);
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+    {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+        g_viewer.SendWheel(delta);
+        return 0;
+    }
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+    {
+        // ESC 关闭观看端。VK_PACKET 是输入法送字符时的占位键，字符本身走 WM_CHAR。
+        const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        const UINT vk = (UINT)wparam;
+        if (down && vk == VK_ESCAPE)
+        {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        if (vk == VK_PACKET) return 0;
+        if (down)
+        {
+            if (HasCommandModifier() || IsActionKey(vk))
+            {
+                g_viewer.forwardedKeys.insert(vk);
+                g_viewer.SendKey(true, vk);
+            }
+            return 0;
+        }
+        // 只松开真的按下去过的键，避免远端留下按住的键。
+        if (g_viewer.forwardedKeys.erase(vk) > 0) g_viewer.SendKey(false, vk);
+        return 0;
+    }
+    case WM_CHAR:
+    {
+        const wchar_t ch = (wchar_t)wparam;
+        if (ch >= 0x20 && ch != 0x7F) g_viewer.AppendChar(ch);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wparam == kTextTimerId)
+        {
+            g_viewer.FlushText();
+            return 0;
+        }
+        break;
+    case WM_KILLFOCUS:
+    {
+        // 失去焦点时把攒着的字符发掉、按下的键松开，避免远端卡住。
+        g_viewer.FlushText();
+        for (UINT vk : g_viewer.forwardedKeys) g_viewer.SendKey(false, vk);
+        g_viewer.forwardedKeys.clear();
+        return 0;
+    }
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -531,10 +789,13 @@ int main(int argc, char **argv)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::string title = "PCWork 观看端", logPath, codec = "bgra";
     int port = 0;
-    int width = 0, height = 0;
+    int width = 0, height = 0, bridgePort = 0;
+    std::string token;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--bridge") && i + 1 < argc) bridgePort = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--token") && i + 1 < argc) token = argv[++i];
         else if (!strcmp(argv[i], "--title") && i + 1 < argc) title = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) logPath = argv[++i];
         else if (!strcmp(argv[i], "--codec") && i + 1 < argc) codec = argv[++i];
@@ -554,6 +815,8 @@ int main(int argc, char **argv)
         return 2;
     }
     g_viewer.port = port;
+    g_viewer.bridgePort = bridgePort;
+    g_viewer.token = token;
     g_viewer.useH264 = codec == "h264";
     if (g_viewer.useH264)
     {
@@ -599,6 +862,8 @@ int main(int argc, char **argv)
     DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
     g_viewer.hwnd = hwnd;
     ShowWindow(hwnd, SW_SHOW);
+    // 先连输入桥：第一次点击不用等建连，连不上会在下一次输入时重试。
+    g_viewer.ConnectInput();
 
     MSG msg = {};
     for (;;)

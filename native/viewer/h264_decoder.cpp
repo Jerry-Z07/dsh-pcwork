@@ -59,7 +59,7 @@ bool H264Decoder::Start(int width, int height)
 
     inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-    SetSize(inType.Get(), (UINT32)width, (UINT32)height);
+    // 输入类型不写画面尺寸：尺寸由码流 SPS 决定，写死会在流尺寸变化后与码流不一致
     SetUint64(inType.Get(), MF_MT_FRAME_RATE, ((UINT64)30 << 32) | 1);
     SetUint64(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, ((UINT64)1 << 32) | 1);
     inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);

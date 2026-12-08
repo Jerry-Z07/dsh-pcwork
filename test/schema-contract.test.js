@@ -35,6 +35,7 @@ const samples = {
   },
   pcwork_snapshot: { path: 'C:\\tmp\\shot.png', width: 1280, height: 800, sessionId: 1, channel: 'sidecar', ms: 1 },
   pcwork_input: { ok: true, x: 100, y: 200, channel: 'low' },
+  pcwork_viewer: { ok: true, open: true, pid: 100, rawPort: 17800, bridge: { connected: true, rejected: 0, port: 50000 } },
   pcwork_wait: {
     ok: true, lane: 'main', replaySafe: false, degraded: false, observation: 'main-1-1-0',
     state: 'resumed', hwnd: 1, path: 'C:\\tmp\\shot.png', width: 800, height: 600,

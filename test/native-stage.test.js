@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureStaged, stageNative } from '../lib/native-stage.js'
 
-const STAGED = ['pcwork-sidecar.exe', 'pcwork-session-ctl.exe', 'pcwork-helper.exe', 'pcwork-stream.exe', 'pcwork-desktop.exe']
+const STAGED = ['pcwork-sidecar.exe', 'pcwork-session-ctl.exe', 'pcwork-helper.exe', 'pcwork-stream.exe', 'pcwork-viewer.exe', 'pcwork-desktop.exe']
 
 async function makeFixture() {
   const root = await mkdtemp(join(tmpdir(), 'pcwork-stage-'))
@@ -28,6 +28,7 @@ function optionsFor(nativeDir) {
     sessionCtlPath: join(nativeDir, 'pcwork-session-ctl.exe'),
     helperPath: join(nativeDir, 'pcwork-helper.exe'),
     streamPath: join(nativeDir, 'pcwork-stream.exe'),
+    viewerPath: join(nativeDir, 'pcwork-viewer.exe'),
   }
 }
 
