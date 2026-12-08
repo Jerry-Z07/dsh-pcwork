@@ -3,6 +3,7 @@
 
 #include <strmif.h>
 #include <codecapi.h>
+#include <emmintrin.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -168,12 +169,67 @@ void H264Decoder::ConvertNv12ToBgra(const BYTE *nv12, DWORD length, std::vector<
     const BYTE *uvPlane = nv12 + ySize;
     BYTE *dst = bgra->data();
 
+    // 系数与标量路径相同，都是 BT.709 有限范围。Y 乘 298 会超过 16 位，
+    // 所以用 pmaddwd 把成对乘积累加成 32 位；packus 的饱和与 std::clamp 等价。
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i sixteen = _mm_set1_epi16(16);
+    const __m128i chromaBias = _mm_set1_epi16(128);
+    const __m128i rounding = _mm_set1_epi32(128);
+    const __m128i coeffRY = _mm_setr_epi16(298, 459, 298, 459, 298, 459, 298, 459);
+    const __m128i coeffBY = _mm_setr_epi16(298, 541, 298, 541, 298, 541, 298, 541);
+    const __m128i coeffGY = _mm_setr_epi16(298, -55, 298, -55, 298, -55, 298, -55);
+    const __m128i coeffV = _mm_setr_epi16(-136, 0, -136, 0, -136, 0, -136, 0);
+    const __m128i alpha = _mm_set1_epi8((char)0xFF);
+
     for (int y = 0; y < h; y++)
     {
         const BYTE *yRow = yPlane + (size_t)y * w;
         const BYTE *uvRow = uvPlane + (size_t)(y / 2) * (w / 2) * 2;
         BYTE *out = dst + (size_t)y * w * 4;
-        for (int x = 0; x < w; x++)
+        int x = 0;
+        for (; x + 8 <= w; x += 8)
+        {
+            const __m128i y16 =
+                _mm_subs_epu16(_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(yRow + x)), zero), sixteen);
+            const __m128i uv16 =
+                _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(uvRow + x)), zero), chromaBias);
+
+            // 把 4 组 UV 重复成逐像素的 UV，像素 0 到 3 与 4 到 7 各取一半。
+            const __m128i uvLo = _mm_unpacklo_epi16(uv16, uv16);
+            const __m128i uvHi = _mm_unpackhi_epi16(uv16, uv16);
+            const __m128i u16 = _mm_unpacklo_epi64(_mm_shuffle_epi32(uvLo, _MM_SHUFFLE(3, 1, 2, 0)),
+                                                   _mm_shuffle_epi32(uvHi, _MM_SHUFFLE(3, 1, 2, 0)));
+            const __m128i v16 = _mm_unpacklo_epi64(_mm_shuffle_epi32(uvLo, _MM_SHUFFLE(2, 0, 3, 1)),
+                                                   _mm_shuffle_epi32(uvHi, _MM_SHUFFLE(2, 0, 3, 1)));
+
+            const __m128i cLo = _mm_unpacklo_epi16(y16, v16);
+            const __m128i cHi = _mm_unpackhi_epi16(y16, v16);
+            const __m128i cuLo = _mm_unpacklo_epi16(y16, u16);
+            const __m128i cuHi = _mm_unpackhi_epi16(y16, u16);
+            const __m128i vLo = _mm_unpacklo_epi16(v16, zero);
+            const __m128i vHi = _mm_unpackhi_epi16(v16, zero);
+
+            const __m128i rLo = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(cLo, coeffRY), rounding), 8);
+            const __m128i rHi = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(cHi, coeffRY), rounding), 8);
+            const __m128i bLo = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(cuLo, coeffBY), rounding), 8);
+            const __m128i bHi = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(cuHi, coeffBY), rounding), 8);
+            const __m128i gLo = _mm_srai_epi32(
+                _mm_add_epi32(_mm_add_epi32(_mm_madd_epi16(cuLo, coeffGY), _mm_madd_epi16(vLo, coeffV)), rounding), 8);
+            const __m128i gHi = _mm_srai_epi32(
+                _mm_add_epi32(_mm_add_epi32(_mm_madd_epi16(cuHi, coeffGY), _mm_madd_epi16(vHi, coeffV)), rounding), 8);
+
+            const __m128i r16 = _mm_packs_epi32(rLo, rHi);
+            const __m128i g16 = _mm_packs_epi32(gLo, gHi);
+            const __m128i b16 = _mm_packs_epi32(bLo, bHi);
+            // packus 先饱和到 0 到 255；B、G 拼好后与 R、A 交错成 8 个 BGRA 像素。
+            const __m128i bgBytes = _mm_packus_epi16(b16, g16);
+            const __m128i rBytes = _mm_packus_epi16(r16, r16);
+            const __m128i bg = _mm_unpacklo_epi8(bgBytes, _mm_srli_si128(bgBytes, 8));
+            const __m128i ra = _mm_unpacklo_epi8(rBytes, alpha);
+            _mm_storeu_si128((__m128i *)(out + (size_t)x * 4), _mm_unpacklo_epi16(bg, ra));
+            _mm_storeu_si128((__m128i *)(out + ((size_t)x + 4) * 4), _mm_unpackhi_epi16(bg, ra));
+        }
+        for (; x < w; x++)
         {
             const int c = yRow[x] - 16;
             const int u = uvRow[(x / 2) * 2] - 128;
