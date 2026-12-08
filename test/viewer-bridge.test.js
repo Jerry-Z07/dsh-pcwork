@@ -1,8 +1,11 @@
-// 观看端输入桥：票据校验、单连接、坐标与按键映射。不启动会话，input 用记录器代替。
+// 观看端输入桥：票据校验、单连接、坐标与按键映射、剪贴板同步。
+// 不启动会话，input 与 clipboard 都用记录器代替。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { connect } from 'node:net'
 import { createViewerBridge } from '../lib/viewer-bridge.js'
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** 连上桥并等到连接建立，返回套接字 */
 function dial(port) {
@@ -17,18 +20,75 @@ async function send(socket, lines, calls, expected) {
   socket.write(lines.map((line) => `${line}\n`).join(''))
   const deadline = Date.now() + 2000
   while (calls.length < expected && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await delay(10)
   }
   assert.equal(calls.length, expected, `期望 ${expected} 条投递，实际 ${calls.length}`)
 }
 
-async function setup() {
+function fakeClipboard() {
+  const state = { seq: 1, hasText: true, length: 0, text: '', writes: [] }
+  return {
+    state,
+    async read() {
+      return { seq: state.seq, hasText: state.hasText, length: state.length, text: state.text }
+    },
+    async write(text) {
+      state.writes.push(text)
+      state.text = text
+      state.length = text.length
+      state.hasText = true
+      state.seq += 1
+      return { seq: state.seq }
+    },
+  }
+}
+
+/** 读桥推回来的行；超时拒绝，并从等待队列里摘掉自己 */
+function lineReader(socket) {
+  let buffer = ''
+  const lines = []
+  const waiters = []
+  socket.setEncoding('utf8')
+  socket.on('data', (chunk) => {
+    buffer += chunk
+    for (;;) {
+      const at = buffer.indexOf('\n')
+      if (at < 0) break
+      const line = buffer.slice(0, at)
+      buffer = buffer.slice(at + 1)
+      const waiter = waiters.shift()
+      if (waiter !== undefined) waiter(line)
+      else lines.push(line)
+    }
+  })
+  return {
+    next(timeoutMs = 500) {
+      if (lines.length > 0) return Promise.resolve(lines.shift())
+      return new Promise((resolve, reject) => {
+        let timer
+        const waiter = (line) => {
+          clearTimeout(timer)
+          resolve(line)
+        }
+        timer = setTimeout(() => {
+          const at = waiters.indexOf(waiter)
+          if (at >= 0) waiters.splice(at, 1)
+          reject(new Error('等待桥消息超时'))
+        }, timeoutMs)
+        waiters.push(waiter)
+      })
+    },
+  }
+}
+
+async function setup(extra = {}) {
   const calls = []
   const bridge = createViewerBridge({
     input: async (action, params) => {
       calls.push({ action, ...params })
       return { ok: true }
     },
+    ...extra,
   })
   const { port, token } = await bridge.open()
   return { bridge, calls, port, token }
@@ -40,7 +100,7 @@ test('票据正确后按行投递移动、按键、滚轮与松开', async (t) =
   const socket = await dial(port)
   t.after(() => socket.destroy())
   socket.write(`${token}\n`)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await delay(50)
   assert.equal(bridge.state().connected, true)
 
   await send(socket, ['m 640 360', 'd 0', 'u 0', 'w 120', 'k 65', 'K 65'], calls, 6)
@@ -59,18 +119,19 @@ test('文本按 UTF-16 码元还原后整行投递', async (t) => {
   const socket = await dial(port)
   t.after(() => socket.destroy())
   socket.write(`${token}\n`)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await delay(50)
 
   await send(socket, ['t 0061 4e2d'], calls, 1)
   assert.deepEqual(calls[0], { action: 'type', text: 'a中' })
 })
 
-test('票据不对直接断开，不投递任何输入', async (t) => {  const { bridge, calls, port } = await setup()
+test('票据不对直接断开，不投递任何输入', async (t) => {
+  const { bridge, calls, port } = await setup()
   t.after(() => bridge.close())
   const socket = await dial(port)
   t.after(() => socket.destroy())
   socket.write('deadbeef\nm 10 10\n')
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await delay(100)
   assert.equal(bridge.state().connected, false)
   assert.equal(bridge.state().rejected, 1)
   assert.equal(calls.length, 0)
@@ -82,7 +143,7 @@ test('第二条连接被拒绝，已有连接继续用', async (t) => {
   const first = await dial(port)
   t.after(() => first.destroy())
   first.write(`${token}\n`)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await delay(50)
 
   const second = await dial(port)
   const closed = new Promise((resolve) => second.once('close', resolve))
@@ -97,7 +158,7 @@ test('未知命令与非法参数被忽略', async (t) => {
   const socket = await dial(port)
   t.after(() => socket.destroy())
   socket.write(`${token}\n`)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await delay(50)
   await send(socket, ['x 1', 'm 1', 'd 9', 'w abc'], calls, 0)
   assert.equal(bridge.state().lastError, undefined)
 })
@@ -106,11 +167,63 @@ test('close 断开连接并清掉端口与票据', async (t) => {
   const { bridge, port, token } = await setup()
   const socket = await dial(port)
   socket.write(`${token}\n`)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await delay(50)
   assert.equal(bridge.state().connected, true)
   bridge.close()
   assert.equal(bridge.state().connected, false)
   assert.equal(bridge.state().port, undefined)
   socket.destroy()
   t.after(() => bridge.close())
+})
+
+test('剪贴板先记基线，序号变化后才推给观看端', async (t) => {
+  const clipboard = fakeClipboard()
+  clipboard.state.seq = 7
+  clipboard.state.text = '旧'
+  clipboard.state.length = 1
+  const { bridge, port, token } = await setup({ clipboard, clipboardPollMs: 10 })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  await delay(60)
+  await assert.rejects(reader.next(60), /超时/)
+  clipboard.state.seq = 8
+  clipboard.state.text = '新'
+  clipboard.state.length = 1
+  assert.equal(await reader.next(), 'c 65b0')
+})
+
+test('观看端发来的剪贴板按 UTF-16 码元写入独立桌面', async (t) => {
+  const clipboard = fakeClipboard()
+  const { bridge, port, token } = await setup({ clipboard, clipboardPollMs: 10 })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\nc 0061 4e2d\n`)
+  for (let i = 0; i < 20 && clipboard.state.writes.length === 0; i++) await delay(10)
+  assert.deepEqual(clipboard.state.writes, ['a中'])
+  assert.equal(clipboard.state.text, 'a中')
+})
+
+test('非文本与超长剪贴板不推送', async (t) => {
+  const clipboard = fakeClipboard()
+  const { bridge, port, token } = await setup({ clipboard, clipboardPollMs: 10 })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  await delay(40)
+  clipboard.state.seq = 11
+  clipboard.state.hasText = false
+  clipboard.state.text = ''
+  clipboard.state.length = 0
+  await assert.rejects(reader.next(80), /超时/)
+  clipboard.state.seq = 12
+  clipboard.state.hasText = true
+  clipboard.state.length = 4097
+  clipboard.state.text = ''
+  await assert.rejects(reader.next(80), /超时/)
 })

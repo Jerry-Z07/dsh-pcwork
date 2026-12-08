@@ -36,6 +36,40 @@ FILE *g_log = nullptr;
 // 攒字符的定时器 id，与窗口消息循环里处理的那条对应。
 constexpr UINT_PTR kTextTimerId = 1;
 
+// 剪贴板只同步纯文本，码元转十六进制后单行约 25KB。
+constexpr size_t kMaxClipboardUnits = 4096;
+constexpr double kClipboardPollMs = 500.0;
+
+int HexNibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// 修饰键没有 WM_CHAR，按下与松开都要按虚拟键转发，组合键才能带全 Shift、Ctrl、Alt、Win。
+bool IsModifierKey(UINT vk)
+{
+    switch (vk)
+    {
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_LWIN:
+    case VK_RWIN:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // 这些键在远端是动作而不是字符，按虚拟键转发；其余可见字符走 WM_CHAR 的文本通道。
 bool IsActionKey(UINT vk)
 {
@@ -161,6 +195,10 @@ struct Viewer
     std::wstring pendingText;
     std::set<UINT> forwardedKeys;
     UINT_PTR textTimer = 0;
+    std::string inputBuffer;
+    DWORD clipboardSeq = 0;
+    bool clipboardReady = false;
+    double lastClipboardAt = 0;
     long long framesAtStats = 0;
     long long dropped = 0;
     double lastStatsAt = 0;
@@ -298,6 +336,9 @@ struct Viewer
             return;
         }
         input = candidate;
+        // 新连接从当前剪贴板重新记基线，断开期间的改动不回放。
+        clipboardReady = false;
+        inputBuffer.clear();
         Log("bridge connected 127.0.0.1:%d", bridgePort);
     }
 
@@ -322,6 +363,202 @@ struct Viewer
         va_end(args);
         if (size <= 0 || size >= (int)sizeof(line)) return;
         SendRaw(std::string(line, (size_t)size) + "\n");
+    }
+
+    /** 文本按 UTF-16 码元发一行，和桥的按行协议对应。 */
+    void SendClipboard(const std::wstring &text)
+    {
+        std::string line = "c";
+        char hex[8] = {};
+        for (wchar_t ch : text)
+        {
+            snprintf(hex, sizeof(hex), " %04x", (unsigned)(unsigned short)ch);
+            line += hex;
+        }
+        SendRaw(line + "\n");
+    }
+
+    enum class ClipboardRead { Ok, TooLarge, Busy };
+
+    ClipboardRead ReadClipboard(std::wstring &text)
+    {
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            if (!OpenClipboard(nullptr))
+            {
+                Sleep(10);
+                continue;
+            }
+            HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+            if (handle == nullptr)
+            {
+                text.clear();
+                CloseClipboard();
+                return ClipboardRead::Ok;
+            }
+            // 超长文本不读进内存，调用方会跳过这一次变化。
+            if (GlobalSize(handle) > (kMaxClipboardUnits + 1) * sizeof(wchar_t))
+            {
+                CloseClipboard();
+                return ClipboardRead::TooLarge;
+            }
+            const wchar_t *pointer = (const wchar_t *)GlobalLock(handle);
+            if (pointer == nullptr)
+            {
+                CloseClipboard();
+                return ClipboardRead::Busy;
+            }
+            text.assign(pointer);
+            GlobalUnlock(handle);
+            CloseClipboard();
+            return ClipboardRead::Ok;
+        }
+        return ClipboardRead::Busy;
+    }
+
+    bool WriteClipboard(const std::wstring &text)
+    {
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            if (!OpenClipboard(nullptr))
+            {
+                Sleep(10);
+                continue;
+            }
+            bool ok = EmptyClipboard() != FALSE;
+            HGLOBAL memory = nullptr;
+            if (ok && !text.empty())
+            {
+                const SIZE_T bytes = (text.size() + 1) * sizeof(wchar_t);
+                memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if (memory == nullptr)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    void *pointer = GlobalLock(memory);
+                    if (pointer == nullptr)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        memcpy(pointer, text.c_str(), bytes);
+                        GlobalUnlock(memory);
+                        ok = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+                    }
+                    // 成功后所有权归系统，不能再释放。
+                    if (!ok) GlobalFree(memory);
+                }
+            }
+            CloseClipboard();
+            return ok;
+        }
+        return false;
+    }
+
+    /** 应用桥推来的文本；自己刚写进去的序号记为基线，下一轮不再发回去。 */
+    void ApplyRemoteClipboard(const std::wstring &text)
+    {
+        if (text.size() > kMaxClipboardUnits) return;
+        if (!WriteClipboard(text)) return;
+        clipboardSeq = GetClipboardSequenceNumber();
+        clipboardReady = true;
+    }
+
+    /** 桥回来的行目前只有剪贴板：c 后面跟 UTF-16 码元的十六进制，只有 c 表示清空。 */
+    void HandleBridgeLine(const std::string &line)
+    {
+        if (line.empty() || line[0] != 'c' || (line.size() > 1 && line[1] != ' ')) return;
+        std::wstring text;
+        size_t i = 1;
+        while (i < line.size())
+        {
+            while (i < line.size() && line[i] == ' ') i++;
+            if (i >= line.size()) break;
+            unsigned value = 0;
+            int digits = 0;
+            while (i < line.size() && line[i] != ' ' && digits < 4)
+            {
+                const int nibble = HexNibble(line[i]);
+                if (nibble < 0) return;
+                value = (value << 4) | (unsigned)nibble;
+                i++;
+                digits++;
+            }
+            if (digits == 0) return;
+            text.push_back((wchar_t)value);
+            if (text.size() > kMaxClipboardUnits) return;
+        }
+        ApplyRemoteClipboard(text);
+    }
+
+    /** 非阻塞取桥消息；桥只在独立桌面剪贴板变化时推一行。 */
+    void PollInput()
+    {
+        if (input == INVALID_SOCKET) return;
+        char chunk[1024];
+        for (;;)
+        {
+            u_long available = 0;
+            if (ioctlsocket(input, FIONREAD, &available) != 0 || available == 0) break;
+            const int want = (int)(available < sizeof(chunk) ? available : sizeof(chunk));
+            const int received = recv(input, chunk, want, 0);
+            if (received <= 0)
+            {
+                closesocket(input);
+                input = INVALID_SOCKET;
+                inputBuffer.clear();
+                return;
+            }
+            inputBuffer.append(chunk, (size_t)received);
+            if (inputBuffer.size() > kMaxClipboardUnits * 6 + 1024)
+            {
+                closesocket(input);
+                input = INVALID_SOCKET;
+                inputBuffer.clear();
+                return;
+            }
+        }
+        for (;;)
+        {
+            const size_t at = inputBuffer.find('\n');
+            if (at == std::string::npos) break;
+            const std::string line = inputBuffer.substr(0, at);
+            inputBuffer.erase(0, at + 1);
+            HandleBridgeLine(line);
+        }
+    }
+
+    /** 宿主剪贴板变化时发给桥；只同步文本，图片等格式直接跳过。 */
+    void PollClipboard()
+    {
+        const double now = NowMs();
+        if (lastClipboardAt > 0 && now - lastClipboardAt < kClipboardPollMs) return;
+        lastClipboardAt = now;
+        const DWORD seq = GetClipboardSequenceNumber();
+        if (!clipboardReady)
+        {
+            clipboardSeq = seq;
+            clipboardReady = true;
+            return;
+        }
+        if (seq == clipboardSeq) return;
+        if (input == INVALID_SOCKET) ConnectInput();
+        if (input == INVALID_SOCKET) return;
+        // 非文本内容也要消费掉这次序号变化，避免每轮重复检查。
+        if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
+        {
+            clipboardSeq = seq;
+            return;
+        }
+        std::wstring text;
+        const ClipboardRead read = ReadClipboard(text);
+        if (read == ClipboardRead::Busy) return;
+        clipboardSeq = seq;
+        if (read == ClipboardRead::TooLarge || text.size() > kMaxClipboardUnits) return;
+        SendClipboard(text);
     }
 
     /** 输入法送来的字符按 UTF-16 码元攒起来，一次发一行；代理对因此不会被拆开。 */
@@ -597,6 +834,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         const UINT vk = (UINT)wparam;
         if (vk == VK_PACKET) return 0;
+        // 修饰键没有字符，按下与松开都转发，Shift+方向键、Ctrl+Shift 组合才能带全。
+        if (IsModifierKey(vk))
+        {
+            if (down)
+            {
+                g_viewer.forwardedKeys.insert(vk);
+                g_viewer.SendKey(true, vk);
+            }
+            else if (g_viewer.forwardedKeys.erase(vk) > 0)
+            {
+                g_viewer.SendKey(false, vk);
+            }
+            return 0;
+        }
         if (down)
         {
             if (HasCommandModifier() || IsActionKey(vk))

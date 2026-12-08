@@ -108,7 +108,7 @@ Invoke-Native $csc @(
 Invoke-Native $csc @(
   "/nologo", "/target:winexe", "/out:$helper",
   "native\helper\Helper.cs", "native\helper\Helper.Exec.cs", "native\helper\Helper.Input.cs",
-  "native\helper\Helper.SecureDesktop.cs", "native\helper\Helper.Ui.cs", "native\helper\Badge.cs", "native\common\Json.cs",
+  "native\helper\Helper.SecureDesktop.cs", "native\helper\Helper.Ui.cs", "native\helper\Helper.Clipboard.cs", "native\helper\Badge.cs", "native\common\Json.cs",
   "native\common\OverlayNative.cs", "native\common\OverlayWindow.cs",
   "/r:System.Drawing.dll",
   "/r:$uiaClient", "/r:$uiaTypes", "/r:$windowsBase"

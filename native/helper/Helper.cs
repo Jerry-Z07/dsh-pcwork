@@ -424,6 +424,18 @@ internal static partial class HelperStub
             if (cmd == "info")
                 return Reply(id, true, InfoJson());
 
+            if (cmd == "clipboard")
+            {
+                string body;
+                return Reply(id, TryClipboardRead(out body), body);
+            }
+
+            if (cmd == "clipboard-set")
+            {
+                string body;
+                return Reply(id, TryClipboardWrite(Json.Str(line, "text") ?? "", out body), body);
+            }
+
             if (cmd == "hud")
             {
                 // 宿主每 3 秒推一次：牌面自己按秒走表，这里只校一次钟；
