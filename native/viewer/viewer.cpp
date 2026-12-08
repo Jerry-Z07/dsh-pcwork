@@ -745,7 +745,7 @@ struct Viewer
             const double fps = (double)(frames - framesAtStats) / elapsed;
             framesAtStats = frames;
             lastStatsAt = now;
-            double p50 = 0, p95 = 0, netP50 = 0;
+            double p50 = 0, p95 = 0, netP50 = 0, netP95 = 0;
             if (latencyCount > 0)
             {
                 std::vector<double> sorted(latencies, latencies + latencyCount);
@@ -755,11 +755,14 @@ struct Viewer
                 std::vector<double> net(networkLatencies, networkLatencies + latencyCount);
                 std::sort(net.begin(), net.end());
                 netP50 = net[(size_t)((net.size() - 1) * 0.5)];
+                netP95 = net[(size_t)((net.size() - 1) * 0.95)];
             }
-            Log("viewer stats fps=%.1f frames=%lld dropped=%lld p50=%.1f p95=%.1f net_p50=%.1f decode=%.1f convert=%.1f present=%.1f", fps,
-                frames, dropped, p50, p95, netP50, decodeMs, decoder.lastConvertMs(), presentMs);
+            Log("viewer stats fps=%.1f frames=%lld dropped=%lld p50=%.1f p95=%.1f net_p50=%.1f net_p95=%.1f decode=%.1f convert=%.1f present=%.1f",
+                fps, frames, dropped, p50, p95, netP50, netP95, decodeMs, decoder.lastConvertMs(), presentMs);
+            // 帧头时间戳来自 WGC 的 SystemRelativeTime，比画面真正画完晚，按它算的端到端年龄
+            // 比用户看到的小一截；标题只报采集到收齐的传输段。
             wchar_t text[160];
-            swprintf(text, 160, L"%ls  延迟 %.0f ms  第 95 分位 %.0f ms", baseTitle.c_str(), p50, p95);
+            swprintf(text, 160, L"%ls  传输 %.0f ms  第 95 分位 %.0f ms", baseTitle.c_str(), netP50, netP95);
             SetWindowTextW(hwnd, text);
         }
     }
