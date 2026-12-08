@@ -45,6 +45,18 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
       }
     },
     previewKey: 'k'.repeat(32),
+    get previewMode() {
+      return overrides.previewMode ?? 'web'
+    },
+    viewerStatus: async () => ({ ok: true, open: false }),
+    openViewer: async (openOptions) => {
+      calls.push({ viewer: 'open', options: openOptions })
+      return { ok: true, open: true }
+    },
+    closeViewer: async () => {
+      calls.push({ viewer: 'close' })
+      return { ok: true, closed: true }
+    },
     setup: async () => ({ state: 'ready', available: true, next: ['open'], message: '可以开' }),
     install: async () => ({ changed: false, setup: { state: 'ready' } }),
     credential: async () => ({ ok: true, setup: { state: 'ready' } }),
@@ -293,6 +305,34 @@ test('POST /window 返回接管窗口地址并复用已有窗口', async () => {
   }
 })
 
+test('/viewer：面板开窗带用户发起标记，GET 报观看方式', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], 'win32', [], undefined, [], { previewMode: 'client' })
+  try {
+    const status = await fetch(`${base}/pcwork/api/viewer`)
+    assert.equal(status.status, 200)
+    assert.deepEqual(await status.json(), { ok: true, open: false, mode: 'client' })
+    const opened = await fetch(`${base}/pcwork/api/viewer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'open' }),
+    })
+    assert.equal(opened.status, 200)
+    const closed = await fetch(`${base}/pcwork/api/viewer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'close' }),
+    })
+    assert.equal(closed.status, 200)
+    assert.deepEqual(calls, [
+      { viewer: 'open', options: { userInitiated: true } },
+      { viewer: 'close' },
+    ])
+  } finally {
+    await close()
+  }
+})
+
 test('GET /watch 返回可看目标，不触碰空闲计时', async () => {
   const calls = []
   const statusCalls = []
@@ -378,6 +418,7 @@ test('非 Windows 宿主：/state 报平台不可用，动作端点回 platform_
       open: false,
       apiRoute: '/pcwork/api',
       previewRoute: '/pcwork/preview',
+      previewMode: 'web',
       streamUrl: '/pcwork/preview/stream.ws',
       webRtcUrl: '/pcwork/preview/webrtc.ws',
       webRtc: { available: false, viewers: 0, maxViewers: 3 },

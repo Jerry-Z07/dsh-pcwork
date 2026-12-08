@@ -410,6 +410,7 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
     desktopWidth: field(),
     desktopHeight: field(),
     previewAspect: { text: 'auto', overridden: false, invalid: false },
+    previewMode: { text: 'web', overridden: false, invalid: false },
     pipMode: { text: 'auto', overridden: false, invalid: false },
     idleCloseSeconds: { text: '300', overridden: false, invalid: false },
     idleRenewMaxSeconds: { text: '3600', overridden: false, invalid: false },
@@ -451,6 +452,7 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
     'pcwork-settings-output',
     'pcwork-settings-desktop',
     'pcwork-settings-preview-aspect',
+    'pcwork-settings-preview-mode',
     'pcwork-settings-pip',
     'pcwork-settings-idle-close',
     'pcwork-settings-idle-renew',
@@ -501,21 +503,30 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
   control(children[5]).props.onChange('16:9')
   assert.deepEqual(edits, [['previewAspect', '16:9']])
 
-  assert.equal(control(children[6]).props.value, 'auto')
-  control(children[6]).props.onChange('manual')
+  // 观看方式：默认网页，选了客户端就按客户端提交
+  assert.equal(control(children[6]).props.value, 'web')
+  control(children[6]).props.onChange('client')
   assert.deepEqual(edits, [
     ['previewAspect', '16:9'],
+    ['previewMode', 'client'],
+  ])
+
+  assert.equal(control(children[7]).props.value, 'auto')
+  control(children[7]).props.onChange('manual')
+  assert.deepEqual(edits, [
+    ['previewAspect', '16:9'],
+    ['previewMode', 'client'],
     ['pipMode', 'manual'],
   ])
 
   edits.length = 0
-  const idleClose = children[7].type(children[7].props).props.children[1]
+  const idleClose = children[8].type(children[8].props).props.children[1]
   assert.equal(idleClose.props.value, '300')
   idleClose.props.onChange({ target: { value: '600' } })
   assert.deepEqual(edits, [['idleCloseSeconds', '600']])
 
   edits.length = 0
-  const idleRenew = children[8].type(children[8].props).props.children[1]
+  const idleRenew = children[9].type(children[9].props).props.children[1]
   assert.equal(idleRenew.props.value, '3600')
   idleRenew.props.onChange({ target: { value: '1800' } })
   assert.deepEqual(edits, [['idleRenewMaxSeconds', '1800']])

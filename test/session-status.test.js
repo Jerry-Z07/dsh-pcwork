@@ -61,6 +61,20 @@ test('桌面没开时画中画没有可看目标，mode 跟着设置走', async 
   assert.deepEqual(watch.targets, [])
 })
 
+test('观看方式设成客户端后，agent 开窗被拒，画中画不再自动出现', async (t) => {
+  const { sessions } = await makeSessions(t)
+  // 网页方式下这道门禁不生效，回的是桌面没开
+  assert.equal((await sessions.openViewer()).reason, 'session_closed')
+  sessions.setPreviewMode('client')
+  const opened = await sessions.openViewer()
+  assert.equal(opened.ok, false)
+  assert.equal(opened.reason, 'user_required')
+  assert.equal((await sessions.watchState()).mode, 'manual')
+  sessions.setPreviewMode('nonsense')
+  assert.equal(sessions.previewMode, 'web')
+  assert.equal((await sessions.watchState()).mode, 'auto')
+})
+
 test('同一个宿主的另一个对话开着时，slot 说得对是哪个对话', async (t) => {
   const { sessions, options } = await makeSessions(t, ['conv-a'])
   // 同进程的第二个租约对象拿到的是同一个 hostId，正是「一个宿主、两个对话」的形状

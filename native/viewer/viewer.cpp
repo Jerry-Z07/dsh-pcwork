@@ -11,7 +11,6 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
-#include <dwmapi.h>
 #include <windowsx.h>
 #include <cstdio>
 #include <cstdarg>
@@ -28,8 +27,6 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "user32.lib")
-#pragma comment(lib, "gdi32.lib")
-#pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "ws2_32.lib")
 
 namespace
@@ -44,6 +41,7 @@ bool IsActionKey(UINT vk)
 {
     switch (vk)
     {
+    case VK_ESCAPE:
     case VK_RETURN:
     case VK_TAB:
     case VK_BACK:
@@ -124,96 +122,6 @@ double EpochMsNow()
     return (double)ticks / 10000.0 - 11644473600000.0;
 }
 
-// 画面左上角的延迟标签：GDI 只渲染这块小位图，再按行拷进帧缓冲。
-struct Overlay
-{
-    HDC dc = nullptr;
-    HBITMAP bitmap = nullptr;
-    HBITMAP previous = nullptr;
-    void *bits = nullptr;
-    HFONT font = nullptr;
-    int width = 0;
-    int height = 0;
-    std::wstring rendered;
-
-    ~Overlay() { Release(); }
-
-    void Release()
-    {
-        if (dc != nullptr && previous != nullptr) SelectObject(dc, previous);
-        if (bitmap != nullptr) DeleteObject(bitmap);
-        if (dc != nullptr) DeleteDC(dc);
-        if (font != nullptr) DeleteObject(font);
-        dc = nullptr;
-        bitmap = nullptr;
-        previous = nullptr;
-        bits = nullptr;
-        font = nullptr;
-        width = 0;
-        height = 0;
-        rendered.clear();
-    }
-
-    bool Ensure(int boxWidth, int boxHeight)
-    {
-        if (dc != nullptr && width == boxWidth && height == boxHeight) return true;
-        Release();
-        BITMAPINFO info = {};
-        info.bmiHeader.biSize = sizeof(info.bmiHeader);
-        info.bmiHeader.biWidth = boxWidth;
-        info.bmiHeader.biHeight = -boxHeight;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        dc = CreateCompatibleDC(nullptr);
-        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (dc == nullptr || bitmap == nullptr || bits == nullptr)
-        {
-            Release();
-            return false;
-        }
-        previous = static_cast<HBITMAP>(SelectObject(dc, bitmap));
-        font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        width = boxWidth;
-        height = boxHeight;
-        return true;
-    }
-
-    void Render(const std::wstring &text)
-    {
-        if (text == rendered) return;
-        const int boxWidth = 190;
-        const int boxHeight = 28;
-        if (!Ensure(boxWidth, boxHeight)) return;
-        RECT box = { 0, 0, boxWidth, boxHeight };
-        HBRUSH brush = CreateSolidBrush(RGB(0, 0, 0));
-        FillRect(dc, &box, brush);
-        DeleteObject(brush);
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(255, 255, 255));
-        TextOutW(dc, 10, 5, text.c_str(), (int)text.size());
-        SelectObject(dc, oldFont);
-        rendered = text;
-    }
-
-    // 帧缓冲是自上而下的 BGRA，与 DIB 行序一致，直接按行拷贝。
-    void Blit(std::vector<BYTE> &frame, int frameWidth, int frameHeight, int x, int y)
-    {
-        if (dc == nullptr || bits == nullptr) return;
-        const int copyWidth = std::min(width, frameWidth - x);
-        const int copyHeight = std::min(height, frameHeight - y);
-        if (copyWidth <= 0 || copyHeight <= 0) return;
-        const BYTE *source = static_cast<const BYTE *>(bits);
-        for (int row = 0; row < copyHeight; row++)
-        {
-            memcpy(frame.data() + (size_t)(y + row) * frameWidth * 4 + (size_t)x * 4,
-                   source + (size_t)row * width * 4, (size_t)copyWidth * 4);
-        }
-    }
-};
-
 struct Viewer
 {
     HWND hwnd = nullptr;
@@ -248,9 +156,6 @@ struct Viewer
     int latencyCount = 0;
     int latencyCursor = 0;
     std::wstring baseTitle;
-    std::wstring overlayText;
-    Overlay overlay;
-    bool topmost = true;
     long long frames = 0;
     std::wstring pendingText;
     std::set<UINT> forwardedKeys;
@@ -273,7 +178,7 @@ struct Viewer
         return (double)counter.QuadPart / ticksPerMs;
     }
 
-    // 窗口按画面比例缩到工作区的九成以内；缩放交给 DXGI_SCALING_STRETCH，不再重建交换链。
+    // 画面按工作区的九成缩放，窗口矩形再算上标题栏与边框并居中；缩放交给 DXGI_SCALING_STRETCH，不重建交换链。
     void FitWindow()
     {
         RECT work = {};
@@ -283,8 +188,14 @@ struct Viewer
         double scale = 1.0;
         if (width > maxWidth) scale = maxWidth / width;
         if (height * scale > maxHeight) scale = maxHeight / height;
-        SetWindowPos(hwnd, nullptr, 0, 0, (int)(width * scale), (int)(height * scale),
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT rect = { 0, 0, (LONG)(width * scale), (LONG)(height * scale) };
+        AdjustWindowRectEx(&rect, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
+                           (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+        const int windowWidth = rect.right - rect.left;
+        const int windowHeight = rect.bottom - rect.top;
+        SetWindowPos(hwnd, nullptr, work.left + ((work.right - work.left) - windowWidth) / 2,
+                     work.top + ((work.bottom - work.top) - windowHeight) / 2, windowWidth, windowHeight,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     bool CreateDevice()
@@ -574,8 +485,6 @@ struct Viewer
         // FLIP 模型每次 Present 都换缓冲，必须重新取 buffer 0。
         backBuffer = nullptr;
         if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put())))) return;
-        overlay.Render(overlayText);
-        overlay.Blit(frame, (int)width, (int)height, 12, 12);
         context->UpdateSubresource(backBuffer.get(), 0, nullptr, frame.data(), width * 4, 0);
         swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         presentMs = EpochMsNow() - presentStart;
@@ -614,8 +523,6 @@ struct Viewer
             wchar_t text[160];
             swprintf(text, 160, L"%ls  延迟 %.0f ms  第 95 分位 %.0f ms", baseTitle.c_str(), p50, p95);
             SetWindowTextW(hwnd, text);
-            swprintf(text, 160, L"延迟 %.0f ms", p50);
-            overlayText = text;
         }
     }
 
@@ -645,63 +552,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     {
     case WM_ERASEBKGND:
         return 1;
-    case WM_NCCALCSIZE:
-        // 去掉非客户区，保留 WS_THICKFRAME 的缩放命中测试。
-        if (wparam) return 0;
-        break;
-    case WM_NCHITTEST:
-    {
-        POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-        ScreenToClient(hwnd, &point);
-        RECT client = {};
-        GetClientRect(hwnd, &client);
-        const int edge = 6;
-        const bool left = point.x < edge;
-        const bool right = point.x >= client.right - edge;
-        const bool top = point.y < edge;
-        const bool bottom = point.y >= client.bottom - edge;
-        if (top && left) return HTTOPLEFT;
-        if (top && right) return HTTOPRIGHT;
-        if (bottom && left) return HTBOTTOMLEFT;
-        if (bottom && right) return HTBOTTOMRIGHT;
-        if (left) return HTLEFT;
-        if (right) return HTRIGHT;
-        if (top) return HTTOP;
-        if (bottom) return HTBOTTOM;
-        // 顶部 28 像素是拖动区，其余区域留给后续输入回传。
-        return point.y < 28 ? HTCAPTION : HTCLIENT;
-    }
     case WM_RBUTTONUP:
     {
-        POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-        // 只有顶部拖动条上的右键是本地菜单，其余右键转发到远端桌面。
-        if (point.y >= 28)
-        {
-            g_viewer.SendMove(point.x, point.y);
-            g_viewer.SendButton(false, 1);
-            return 0;
-        }
-        POINT screen = point;
-        ClientToScreen(hwnd, &screen);
+        ReleaseCapture();
         g_viewer.SendButton(false, 1);
-        HMENU menu = CreatePopupMenu();
-        AppendMenuW(menu, MF_STRING, 1, L"关闭");
-        AppendMenuW(menu, MF_STRING | (g_viewer.topmost ? MF_CHECKED : 0), 2, L"置顶");
-        const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, screen.x, screen.y, 0, hwnd, nullptr);
-        DestroyMenu(menu);
-        if (command == 1) DestroyWindow(hwnd);
-        else if (command == 2)
-        {
-            g_viewer.topmost = !g_viewer.topmost;
-            SetWindowPos(hwnd, g_viewer.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
         return 0;
     }
     case WM_MOUSEMOVE:
     {
         const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-        if (point.y >= 28) g_viewer.SendMove(point.x, point.y);
+        g_viewer.SendMove(point.x, point.y);
         return 0;
     }
     case WM_LBUTTONDOWN:
@@ -709,7 +569,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     case WM_RBUTTONDOWN:
     {
         const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-        if (point.y < 28) break;
         const int button = message == WM_LBUTTONDOWN ? 0 : (message == WM_RBUTTONDOWN ? 1 : 2);
         g_viewer.SendMove(point.x, point.y);
         g_viewer.SendButton(true, button);
@@ -735,14 +594,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     case WM_KEYUP:
     case WM_SYSKEYUP:
     {
-        // ESC 关闭观看端。VK_PACKET 是输入法送字符时的占位键，字符本身走 WM_CHAR。
+        // VK_PACKET 是输入法送字符时的占位键，字符本身走 WM_CHAR。
         const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         const UINT vk = (UINT)wparam;
-        if (down && vk == VK_ESCAPE)
-        {
-            DestroyWindow(hwnd);
-            return 0;
-        }
         if (vk == VK_PACKET) return 0;
         if (down)
         {
@@ -852,17 +706,16 @@ int main(int argc, char **argv)
     }
     const std::wstring wideTitle(title.begin(), title.end());
     g_viewer.baseTitle = wideTitle;
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_TOPMOST, cls.lpszClassName, wideTitle.c_str(),
-                                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720,
-                                nullptr, nullptr, cls.hInstance, nullptr);
+    RECT initial = { 0, 0, 1280, 720 };
+    AdjustWindowRectEx(&initial, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_APPWINDOW);
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, wideTitle.c_str(), WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, initial.right - initial.left,
+                                initial.bottom - initial.top, nullptr, nullptr, cls.hInstance, nullptr);
     if (hwnd == nullptr)
     {
         Log("create window failed err=%lu", GetLastError());
         return 4;
     }
-    // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND；Win10 上调用失败可忽略。
-    const DWORD corner = 2;
-    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
     g_viewer.hwnd = hwnd;
     ShowWindow(hwnd, SW_SHOW);
     // 先连输入桥：第一次点击不用等建连，连不上会在下一次输入时重试。

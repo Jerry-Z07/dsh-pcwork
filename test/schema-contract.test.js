@@ -496,7 +496,7 @@ test('pcwork_task 走过一条任务的始终，不需要先开会话', async ()
   await assert.rejects(tool.execute({ action: 'read', taskId: created.taskId }, undefined), (error) => error.code === 'task_not_found')
 })
 
-test('设置页改的十七个字段是 volatile 的，其余字段不随设置页变化', () => {
+test('设置页改的十八个字段是 volatile 的，其余字段不随设置页变化', () => {
   const volatile = Object.entries(Config.dict)
     .filter(([, schema]) => schema?.meta?.volatile === true)
     .map(([key]) => key)
@@ -513,6 +513,7 @@ test('设置页改的十七个字段是 volatile 的，其余字段不随设置�
     'passwordMode',
     'pipMode',
     'previewAspect',
+    'previewMode',
     'streamCodec',
     'streamFps',
     'streamHeight',
