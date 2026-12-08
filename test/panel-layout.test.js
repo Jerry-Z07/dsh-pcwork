@@ -29,6 +29,7 @@ function renderPanel({ state = null, busy = null, opens = [], requests = [], blo
       fetch: async (url) => {
         requests.push(url)
         if (url.endsWith('/window')) return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, url: windowUrl }) }
+        if (url.endsWith('/viewer')) return { ok: true, status: 200, json: async () => ({ ok: true, open: true }) }
         if (preview.error !== undefined) {
           return { ok: false, status: 503, json: async () => ({ error: { code: 'preview_unavailable', message: preview.error } }) }
         }
@@ -288,6 +289,24 @@ test('打开接手窗口先占位，再向 /window 要地址', async () => {
   assert.equal(opens[0].target, 'pcwork-handoff', '固定窗口名便于复用')
   assert.equal(opens[0].opener, null, '新窗口拿不到 opener')
   assert.equal(opens[0].location.href, 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t')
+})
+
+test('窗口模式：接手按钮直接起观看端，不再开浏览器窗口', async () => {
+  const opens = []
+  const requests = []
+  const tree = renderPanel({ state: { ...OPEN_STATE, previewMode: 'client' }, opens, requests })
+  const button = buttonNamed(tree, '打开接手窗口')
+  assert.ok(button, '打开接手窗口按钮要在')
+  await button.props.onClick()
+  assert.deepEqual(requests, ['/pcwork/api/viewer', '/pcwork/api/state'], '走 /viewer 起观看端并刷新状态')
+  assert.equal(opens.length, 0, '不再开浏览器接手页')
+})
+
+test('窗口模式下预览页与画中画入口一起隐藏', () => {
+  const labels = findAll(renderPanel({
+    state: { ...OPEN_STATE, previewMode: 'client' },
+  }), (node) => node.type === 'button').map(textOf)
+  assert.deepEqual(labels, ['打开独立桌面', '关闭独立桌面', '截取画面', '打开接手窗口'])
 })
 
 test('取不到预览页地址时把空白标签页收掉', async () => {

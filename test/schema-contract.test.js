@@ -540,6 +540,7 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
   // 校验后的 Config 把 volatile 字段包成引用：消费者要 .get()，不能直接当数字用
   assert.equal(typeof config.streamFps.get, 'function')
   assert.equal(config.streamFps.get(), 45)
+  assert.equal(config.previewMode.get(), 'client')
 
   const options = resolveOptions(config)
   assert.equal(options.streamFps, 45)

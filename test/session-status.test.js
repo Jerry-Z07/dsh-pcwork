@@ -55,15 +55,18 @@ test('没人在用时 slot 只报排队，mine 为 false', async (t) => {
 
 test('桌面没开时画中画没有可看目标，mode 跟着设置走', async (t) => {
   const { sessions } = await makeSessions(t)
+  sessions.setPreviewMode('web')
   const watch = await sessions.watchState()
   assert.equal(watch.ok, true)
   assert.equal(watch.mode, 'auto')
   assert.deepEqual(watch.targets, [])
 })
 
-test('观看方式设成客户端后，agent 开窗被拒，画中画不再自动出现', async (t) => {
+test('桌面模式设成网页模式后，agent 开窗被拒，画中画不再自动出现', async (t) => {
   const { sessions } = await makeSessions(t)
-  // 网页方式下这道门禁不生效，回的是桌面没开
+  assert.equal(sessions.previewMode, 'client')
+  // 网页模式下这道门禁不生效，回的是桌面没开
+  sessions.setPreviewMode('web')
   assert.equal((await sessions.openViewer()).reason, 'session_closed')
   sessions.setPreviewMode('client')
   const opened = await sessions.openViewer()
@@ -71,8 +74,8 @@ test('观看方式设成客户端后，agent 开窗被拒，画中画不再自�
   assert.equal(opened.reason, 'user_required')
   assert.equal((await sessions.watchState()).mode, 'manual')
   sessions.setPreviewMode('nonsense')
-  assert.equal(sessions.previewMode, 'web')
-  assert.equal((await sessions.watchState()).mode, 'auto')
+  assert.equal(sessions.previewMode, 'client')
+  assert.equal((await sessions.watchState()).mode, 'manual')
 })
 
 test('同一个宿主的另一个对话开着时，slot 说得对是哪个对话', async (t) => {

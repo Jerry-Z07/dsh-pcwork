@@ -305,7 +305,7 @@ test('POST /window 返回接管窗口地址并复用已有窗口', async () => {
   }
 })
 
-test('/viewer：面板开窗带用户发起标记，GET 报观看方式', async () => {
+test('/viewer：面板开窗带用户发起标记，GET 报桌面模式', async () => {
   const calls = []
   const { base, close } = await serve(calls, [], 'win32', [], undefined, [], { previewMode: 'client' })
   try {
@@ -418,7 +418,7 @@ test('非 Windows 宿主：/state 报平台不可用，动作端点回 platform_
       open: false,
       apiRoute: '/pcwork/api',
       previewRoute: '/pcwork/preview',
-      previewMode: 'web',
+      previewMode: 'client',
       streamUrl: '/pcwork/preview/stream.ws',
       webRtcUrl: '/pcwork/preview/webrtc.ws',
       webRtc: { available: false, viewers: 0, maxViewers: 3 },

@@ -43,6 +43,16 @@ lib/
 └─ 共用：options.js platform.js metrics.js external-open.js log-retention.js
 ```
 
+## 客户端 chunk 缓存
+
+DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev，chunk 响应按这个 rev 做一年期不可变缓存。只改 `client.*.js` 而入口没动时 rev 不变，浏览器会继续用旧 chunk，设置页或面板的新代码不会出现。改完 chunk 后更新入口的 mtime，再刷新页面：
+
+```powershell
+(Get-Item lib/client.js).LastWriteTime = Get-Date
+```
+
+发布包解压时所有文件一起写入，不需要这一步。
+
 ## 测试
 
 | 命令 | 覆盖范围 | 前置条件 |

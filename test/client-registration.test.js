@@ -445,17 +445,23 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
   assert.equal(tablist.props.children[1].props['aria-selected'], 'false')
 
   const children = [...formChildren[1].props.children]
-  assert.deepEqual(children.map((child) => child.props.id), [
+  assert.deepEqual(children.filter((child) => child.props.id).map((child) => child.props.id), [
+    'pcwork-settings-mode',
     'pcwork-settings-codec',
-    'pcwork-settings-transport',
     'pcwork-settings-fps',
     'pcwork-settings-output',
-    'pcwork-settings-desktop',
     'pcwork-settings-preview-aspect',
-    'pcwork-settings-preview-mode',
     'pcwork-settings-pip',
+    'pcwork-settings-transport',
+    'pcwork-settings-desktop',
     'pcwork-settings-idle-close',
     'pcwork-settings-idle-renew',
+  ])
+  assert.deepEqual(children.filter((child) => child.type === 'h3').map((child) => child.props.children), [
+    'groupPicture',
+    'groupView',
+    'groupDesktop',
+    'groupSessionBasic',
   ])
   const advanced = [...formChildren[2].props.children]
   assert.deepEqual(advanced.filter((child) => child.props.id).map((child) => child.props.id), [
@@ -468,23 +474,42 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
   ])
 
   // 选项组是组件，渲染器才会把它展开；这里直接调一次拿到它的 DOM 描述
-  const control = (element) => {
+  const byId = new Map(children.filter((child) => child.props.id).map((child) => [child.props.id, child]))
+  const control = (id) => {
+    const element = byId.get(id)
     const field = element.type(element.props)
     return field.props.children[1]
   }
-  // 传输偏好：默认自动，选了 WebCodecs 就按它提交
-  assert.equal(control(children[1]).props.value, 'auto')
-  control(children[1]).props.onChange('webcodecs')
+
+  // 桌面模式：默认网页模式，选了窗口模式就按 client 提交
+  assert.equal(control('pcwork-settings-mode').props.value, 'web')
+  control('pcwork-settings-mode').props.onChange('client')
+  assert.deepEqual(edits, [['previewMode', 'client']])
+
+  edits.length = 0
+  assert.equal(control('pcwork-settings-pip').props.value, 'auto')
+  control('pcwork-settings-pip').props.onChange('manual')
+  assert.deepEqual(edits, [['pipMode', 'manual']])
+
+  edits.length = 0
+  assert.equal(control('pcwork-settings-preview-aspect').props.value, 'auto')
+  control('pcwork-settings-preview-aspect').props.onChange('16:9')
+  assert.deepEqual(edits, [['previewAspect', '16:9']])
+
+  edits.length = 0
+  assert.equal(control('pcwork-settings-transport').props.value, 'auto')
+  control('pcwork-settings-transport').props.onChange('webcodecs')
   assert.deepEqual(edits, [['streamTransport', 'webcodecs']])
 
   edits.length = 0
-  assert.equal(control(children[4]).props.value, '0x0')
-  control(children[4]).props.onChange('1920x1080')
+  assert.equal(control('pcwork-settings-desktop').props.value, '0x0')
+  control('pcwork-settings-desktop').props.onChange('1920x1080')
   assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080']])
 
   // 输出尺寸也可以直接填宽高；只填一边时补齐另一边，避免被当成原始尺寸
   edits.length = 0
-  const outputField = children[3].type(children[3].props)
+  const outputChoice = byId.get('pcwork-settings-output')
+  const outputField = outputChoice.type(outputChoice.props)
   const outputSizes = outputField.props.children[3].type(outputField.props.children[3].props)
   const outputWidth = outputSizes.props.children[0].props.children[1]
   outputWidth.props.onChange({ target: { value: '2560' } })
@@ -492,41 +517,21 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
 
   // 预设之外的分辨率可以直接填宽高；只填一边时补齐另一边，避免被当成跟随主显示器
   edits.length = 0
-  const desktopField = children[4].type(children[4].props)
+  const desktopChoice = byId.get('pcwork-settings-desktop')
+  const desktopField = desktopChoice.type(desktopChoice.props)
   const sizes = desktopField.props.children[3].type(desktopField.props.children[3].props)
   const widthInput = sizes.props.children[0].props.children[1]
   widthInput.props.onChange({ target: { value: '1920' } })
   assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '800']])
 
-  assert.equal(control(children[5]).props.value, 'auto')
   edits.length = 0
-  control(children[5]).props.onChange('16:9')
-  assert.deepEqual(edits, [['previewAspect', '16:9']])
-
-  // 观看方式：默认网页，选了客户端就按客户端提交
-  assert.equal(control(children[6]).props.value, 'web')
-  control(children[6]).props.onChange('client')
-  assert.deepEqual(edits, [
-    ['previewAspect', '16:9'],
-    ['previewMode', 'client'],
-  ])
-
-  assert.equal(control(children[7]).props.value, 'auto')
-  control(children[7]).props.onChange('manual')
-  assert.deepEqual(edits, [
-    ['previewAspect', '16:9'],
-    ['previewMode', 'client'],
-    ['pipMode', 'manual'],
-  ])
-
-  edits.length = 0
-  const idleClose = children[8].type(children[8].props).props.children[1]
+  const idleClose = byId.get('pcwork-settings-idle-close').type(byId.get('pcwork-settings-idle-close').props).props.children[1]
   assert.equal(idleClose.props.value, '300')
   idleClose.props.onChange({ target: { value: '600' } })
   assert.deepEqual(edits, [['idleCloseSeconds', '600']])
 
   edits.length = 0
-  const idleRenew = children[9].type(children[9].props).props.children[1]
+  const idleRenew = byId.get('pcwork-settings-idle-renew').type(byId.get('pcwork-settings-idle-renew').props).props.children[1]
   assert.equal(idleRenew.props.value, '3600')
   idleRenew.props.onChange({ target: { value: '1800' } })
   assert.deepEqual(edits, [['idleRenewMaxSeconds', '1800']])
@@ -565,6 +570,52 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
   assert.equal(passwordEnvVar.props.value, 'PCWORK_TEST_PASSWORD')
   passwordEnvVar.props.onChange({ target: { value: 'OTHER_PASSWORD' } })
   assert.deepEqual(edits, [['passwordEnvVar', 'OTHER_PASSWORD']])
+
+  // 窗口模式下只对浏览器生效的画中画、预览传输与「观看」分组一起隐藏
+  fields.previewMode.text = 'client'
+  const windowBasic = page(props).props.children[2].props.children[1]
+  const windowChildren = [...windowBasic.props.children]
+  assert.deepEqual(windowChildren.filter((child) => child !== null && child.props.id).map((child) => child.props.id), [
+    'pcwork-settings-mode',
+    'pcwork-settings-codec',
+    'pcwork-settings-fps',
+    'pcwork-settings-output',
+    'pcwork-settings-preview-aspect',
+    'pcwork-settings-desktop',
+    'pcwork-settings-idle-close',
+    'pcwork-settings-idle-renew',
+  ])
+  assert.deepEqual(windowChildren.filter((child) => child !== null && child.type === 'h3').map((child) => child.props.children), [
+    'groupPicture',
+    'groupDesktop',
+    'groupSessionBasic',
+  ])
+})
+
+test('保存前用最新 revision，冲突后按新 revision 重试一次', async () => {
+  const loader = createClientLoader({
+    globals: { window: {} },
+    react: { createElement: () => null, useState: (init) => [init, () => {}], useEffect: () => {}, useRef: (init) => ({ current: init }) },
+    primitives: fakePrimitives(),
+  })
+  const { revisionSafeScope } = loader.chunks.settings
+  const calls = []
+  let revision = 3
+  const scope = {
+    getSnapshot: () => ({ revision }),
+    subscribe: () => () => {},
+    mutate: async (ops, expected) => {
+      calls.push(expected)
+      if (calls.length === 1) {
+        revision = 4
+        return false
+      }
+      return true
+    },
+  }
+  const accepted = await revisionSafeScope(scope).mutate([{ op: 'set', path: ['x'], value: 1 }], 2)
+  assert.equal(accepted, true)
+  assert.deepEqual(calls, [3, 4], '先用最新 revision，冲突后按新 revision 重试')
 })
 
 test('画中画比例从画布尺寸来，不假定 16:9', () => {
