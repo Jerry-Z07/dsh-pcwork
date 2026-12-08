@@ -329,6 +329,16 @@ private:
             setsockopt(client, SOL_SOCKET, SO_SNDBUF, (const char *)&sendBuffer, sizeof(sendBuffer));
             DWORD sendTimeout = 100;
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&sendTimeout, sizeof(sendTimeout));
+            // 观看端连上会发 1 字节请求；和主端口一样，把下一帧强制成 IDR，不用等自然 GOP。
+            std::thread([client] {
+                char command = 0;
+                for (;;)
+                {
+                    const int received = recv(client, &command, 1, 0);
+                    if (received <= 0) return;
+                    if (command == 1) g_keyframeRequested.store(true);
+                }
+            }).detach();
             std::lock_guard<std::mutex> guard(clientsLock_);
             clients_.push_back(client);
             Log("raw client connected, total=%zu", clients_.size());
