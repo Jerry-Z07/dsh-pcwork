@@ -145,7 +145,7 @@ $clArgs = @(
   "/I", "native\third_party\vpl\include",
   "/I", "native\third_party\amf\include"
 )
-$libs = @("windowsapp.lib", "d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "gdi32.lib", "mfplat.lib", "mfuuid.lib")
+$libs = @("windowsapp.lib", "d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "gdi32.lib", "mfplat.lib", "mfuuid.lib", "strmiids.lib")
 
 Invoke-Native "cl.exe" ($clArgs + @(
   "native\capture\wgc_probe.cpp",
@@ -153,6 +153,13 @@ Invoke-Native "cl.exe" ($clArgs + @(
   "/Fe:$OutDir\wgc_probe.exe",
   "/link"
 ) + $libs)
+
+Invoke-Native "cl.exe" ($clArgs + @(
+  "native\viewer\viewer.cpp", "native\viewer\h264_decoder.cpp",
+  "/Fo:$OutDir\",
+  "/Fe:$OutDir\pcwork-viewer.exe",
+  "/link", "/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"
+) + @("d3d11.lib", "dxgi.lib", "user32.lib", "ole32.lib", "mfplat.lib", "mfuuid.lib", "strmiids.lib"))
 
 Invoke-Native "cl.exe" ($clArgs + @(
   "native\encode\stream_server.cpp", "native\encode\encoder_nvenc.cpp",

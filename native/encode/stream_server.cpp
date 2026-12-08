@@ -219,8 +219,11 @@ static double CaptureEpochMs(double qpcMs)
     return (qpcMs > 0 ? qpcMs : NowMs()) + g_qpcToEpochMs;
 }
 
+static void PushRawPacket(const BYTE *payload, int size, bool key, double captureEpochMs);
+
 static void Broadcast(const BYTE *payload, int size, bool key, double captureEpochMs)
 {
+    PushRawPacket(payload, size, key, captureEpochMs);
     BYTE header[13];
     header[0] = key ? 1 : 0;
     header[1] = (BYTE)((size >> 24) & 0xFF);
@@ -251,6 +254,155 @@ static void Broadcast(const BYTE *payload, int size, bool key, double captureEpo
     g_frames++;
     g_bytes += size;
     if (key) g_keyFrames++;
+}
+
+// ---------------------------------------------------------------- 原生观看端原帧通道
+// 观看端在控制台会话，共享纹理跨会话不可用，编码后的访问单元改走独立的 loopback 端口。
+// 帧头 13 字节：[1 关键帧][4 长度 BE][8 采集时刻 BE]，载荷是 Annex-B 访问单元。
+// 编码线程只拷贝一份访问单元，发送交给单独线程，慢客户端丢帧而不拖住编码。
+static std::atomic<long long> g_rawFrames{ 0 }, g_rawDropped{ 0 };
+
+class RawFramePump
+{
+public:
+    void Start(int port)
+    {
+        if (port <= 0) return;
+        SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listener == INVALID_SOCKET) { Log("raw listener failed err=%d", WSAGetLastError()); return; }
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons((u_short)port);
+        if (bind(listener, (sockaddr *)&addr, sizeof(addr)) != 0)
+        {
+            Log("raw bind %d failed err=%d", port, WSAGetLastError());
+            closesocket(listener);
+            return;
+        }
+        listen(listener, 4);
+        Log("raw listening 127.0.0.1:%d", port);
+        std::thread([this, listener] { AcceptLoop(listener); }).detach();
+        std::thread([this] { SendLoop(); }).detach();
+    }
+
+    bool HasClients()
+    {
+        std::lock_guard<std::mutex> guard(clientsLock_);
+        return !clients_.empty();
+    }
+
+    void PushPacket(const BYTE *data, size_t size, bool key, double captureEpochMs)
+    {
+        if (size == 0) return;
+        {
+            std::lock_guard<std::mutex> guard(slotLock_);
+            if (!write_) write_ = std::make_shared<Packet>();
+            write_->data.assign(data, data + size);
+            write_->key = key;
+            write_->captureMs = captureEpochMs;
+            write_.swap(read_);
+            hasFrame_ = true;
+        }
+        frameCv_.notify_one();
+        g_rawFrames++;
+    }
+
+private:
+    struct Packet
+    {
+        std::vector<BYTE> data;
+        bool key = false;
+        double captureMs = 0;
+    };
+
+    void AcceptLoop(SOCKET listener)
+    {
+        for (;;)
+        {
+            SOCKET client = accept(listener, nullptr, nullptr);
+            if (client == INVALID_SOCKET) return;
+            int one = 1;
+            setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+            // 8MB 一帧，内核缓冲留太多会堆出几十毫秒排队；压到 1MB 只留不到一帧。
+            int sendBuffer = 1 << 20;
+            setsockopt(client, SOL_SOCKET, SO_SNDBUF, (const char *)&sendBuffer, sizeof(sendBuffer));
+            DWORD sendTimeout = 100;
+            setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&sendTimeout, sizeof(sendTimeout));
+            std::lock_guard<std::mutex> guard(clientsLock_);
+            clients_.push_back(client);
+            Log("raw client connected, total=%zu", clients_.size());
+        }
+    }
+
+    void SendLoop()
+    {
+        for (;;)
+        {
+            std::shared_ptr<Packet> packet;
+            {
+                std::unique_lock<std::mutex> lock(slotLock_);
+                frameCv_.wait(lock, [this] { return hasFrame_; });
+                packet = read_;
+                hasFrame_ = false;
+            }
+            if (!packet) continue;
+            BYTE header[13];
+            const DWORD size = (DWORD)packet->data.size();
+            const unsigned long long captured = packet->captureMs > 0 ? (unsigned long long)(packet->captureMs + 0.5) : 0ULL;
+            header[0] = packet->key ? 1 : 0;
+            header[1] = (BYTE)((size >> 24) & 0xFF);
+            header[2] = (BYTE)((size >> 16) & 0xFF);
+            header[3] = (BYTE)((size >> 8) & 0xFF);
+            header[4] = (BYTE)(size & 0xFF);
+            for (int byte = 0; byte < 8; byte++)
+                header[5 + byte] = (BYTE)((captured >> (56 - byte * 8)) & 0xFF);
+            std::lock_guard<std::mutex> guard(clientsLock_);
+            const double sendStart = CaptureEpochMs(NowMs());
+            for (size_t i = 0; i < clients_.size();)
+            {
+                SOCKET s = clients_[i];
+                WSABUF buffers[2] = { { 13, (char *)header }, { (ULONG)size, (char *)packet->data.data() } };
+                DWORD sent = 0;
+                int rc = WSASend(s, buffers, 2, &sent, 0, nullptr, nullptr);
+                if (rc != 0 || sent != (DWORD)(13 + size))
+                {
+                    closesocket(s);
+                    clients_.erase(clients_.begin() + i);
+                    g_rawDropped++;
+                    continue;
+                }
+                i++;
+            }
+            if (++rawSendCount_ % 30 == 0)
+            {
+                const double done = CaptureEpochMs(NowMs());
+                Log("raw send queued=%.1f transfer=%.1f", sendStart - packet->captureMs, done - sendStart);
+            }
+        }
+    }
+
+    void DropClients()
+    {
+        std::lock_guard<std::mutex> guard(clientsLock_);
+        for (SOCKET s : clients_) closesocket(s);
+        clients_.clear();
+    }
+
+    std::mutex clientsLock_;
+    std::vector<SOCKET> clients_;
+    std::mutex slotLock_;
+    std::condition_variable frameCv_;
+    std::shared_ptr<Packet> write_, read_;
+    bool hasFrame_ = false;
+    long long rawSendCount_ = 0;
+};
+
+static RawFramePump g_rawPump;
+
+static void PushRawPacket(const BYTE *payload, int size, bool key, double captureEpochMs)
+{
+    g_rawPump.PushPacket(payload, (size_t)size, key, captureEpochMs);
 }
 
 // ---------------------------------------------------------------- GPU 零拷贝 H.264
@@ -1169,7 +1321,7 @@ int main(int argc, char **argv)
     // 预览就成了「画面变小、比例不对、边上留白」。和侧车、helper 用同一档感知。
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::string ffmpeg, encoder = "h264_nvenc", logPath, ffExtra, captureMode = "auto", scaleArg;
-    int fps = 30, bitrate = 8000000, port = 17800, seconds = 0, quality = 0;
+    int fps = 30, bitrate = 8000000, port = 17800, seconds = 0, quality = 0, rawPort = 0;
     bool gpuEnabled = true;
     bool probe = false;
     for (int i = 1; i < argc; i++)
@@ -1185,6 +1337,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--capture") && i + 1 < argc) captureMode = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scaleArg = argv[++i];
         else if (!strcmp(argv[i], "--no-gpu")) gpuEnabled = false;
+        else if (!strcmp(argv[i], "--raw-port") && i + 1 < argc) rawPort = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--probe")) probe = true;
     }
     if (!logPath.empty()) g_log = fopen(logPath.c_str(), "wb");
@@ -1383,6 +1536,7 @@ int main(int argc, char **argv)
         }
     });
     acceptor.detach();
+    g_rawPump.Start(rawPort);
 
     std::atomic<int> captureWidth{ width }, captureHeight{ height };
     std::atomic<double> lastFrameAt{ NowMs() };
