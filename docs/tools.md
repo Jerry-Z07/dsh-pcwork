@@ -7,7 +7,7 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
 | `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
 | `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
-| `pcwork_wait` | 把主桌面交还给用户，等待「继续」或「收工」。 |
+| `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令与等界面不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_browser` | 打开、关闭、查看或交接浏览器。默认在独立桌面，`desktop: "main"` 在宿主会话里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
@@ -160,7 +160,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - `pcwork_input` 的坐标档支持 `lane: auto | automation | pen | message | foreground`。`pen` 会把后台窗口提到前台，默认拒绝，要显式给 `allowForeground: true`；`message` 只在目标已是前台时可用。文字输入默认走 `foreground`：`message` 把 `WM_CHAR` 直接投给顶层窗口，Chromium 与 Electron 收到后会按当前键盘布局重新翻译，非 ASCII 变成乱码，WinUI 控件则直接丢弃。
 - 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
-- `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作配额。用户点「继续」后重新抓画面换新的 `observationId`，旧 token 与坐标全部作废。
+- `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作配额。用户点「继续」后重新抓画面换新的 `observationId`，旧 token 与坐标全部作废。它只做交接：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有牌子在等用户、又没写 `reason` 的调用会被拒。
 - 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给 lead → lead 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ lead 把 token 发回子代理。卡上还有「本会话内始终允许」，范围按当时那张卡封顶，记录只在内存里。
 - `mint` 只给主 agent 用。用户拒绝是 `consent_denied`，宿主没有可询问的界面是 `consent_unavailable`，`target` 不是本会话的子孙是 `target_unknown`，动作不在令牌范围是 `action_not_grantable`。
 - 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
