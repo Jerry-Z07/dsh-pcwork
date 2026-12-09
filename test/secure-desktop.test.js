@@ -262,6 +262,9 @@ test('安全桌面页把指针移动节流后送给 helper', () => {
 test('状态查询卡住时按不在安全桌面放行', async (t) => {
   const { bridge } = await makeBridge(t, () => new Promise(() => {}))
   bridge.noteSession(1)
+  // stateWithin 的超时定时器是 unref 的，Node 22 下测试进程没有其他句柄，事件循环会先清空。
+  const hold = setTimeout(() => {}, 1000)
+  t.after(() => clearTimeout(hold))
   const started = Date.now()
   const state = await bridge.stateWithin(120)
   assert.equal(state.active, false)
