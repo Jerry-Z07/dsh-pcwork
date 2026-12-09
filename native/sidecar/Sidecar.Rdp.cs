@@ -251,11 +251,46 @@ internal static partial class PcworkSidecar
         GC.Collect(2, GCCollectionMode.Forced, true, true);
     }
 
+    /** 上一帧抓取失败的原因；宿主按它决定换通道还是报错 */
+    internal static string CaptureBlocked { get; private set; }
+
+    /**
+     * 输入桌面不是 Default 时（控制台锁屏、UAC 安全桌面），这个桌面上的窗口不再合成，
+     * PrintWindow 只会拿到冻结帧。锁屏时 Winlogon 桌面不允许普通进程打开，OpenInputDesktop 直接失败。
+     */
+    private static bool IsDesktopInactive()
+    {
+        IntPtr desktop = OpenInputDesktop(0, false, 0x0100 /*DESKTOP_READOBJECTS*/);
+        if (desktop == IntPtr.Zero) return true;
+        try
+        {
+            StringBuilder name = new StringBuilder(64);
+            int needed;
+            if (!GetUserObjectInformationW(desktop, 2 /*UOI_NAME*/, name, 128, out needed)) return true;
+            return !string.Equals(name.ToString(), "Default", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return true;
+        }
+        finally
+        {
+            CloseDesktop(desktop);
+        }
+    }
+
     /** 现抓一帧原始像素放进双缓冲；会话首帧检查与快照请求共用 */
     private static bool CaptureOnce()
     {
         lock (FrameGate)
         {
+            // 窗口最小化、隐藏或控制台锁屏时抓到的只会是冻结帧，交给宿主换通道
+            if (IsIconic(_hwnd) || !IsWindowVisible(_hwnd) || IsDesktopInactive())
+            {
+                CaptureBlocked = "desktop_hidden";
+                return false;
+            }
+            CaptureBlocked = null;
             byte[] raw;
             int width, height;
             if (!CaptureRaw(out raw, out width, out height)) return false;

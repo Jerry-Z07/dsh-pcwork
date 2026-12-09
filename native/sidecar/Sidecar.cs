@@ -170,6 +170,21 @@ internal static partial class PcworkSidecar
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformationW(IntPtr h, int index, StringBuilder info, int len, out int needed);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr h);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
@@ -598,7 +613,7 @@ internal static partial class PcworkSidecar
             string path = Json.Str(line, "path");
             if (string.IsNullOrEmpty(path)) { Reply(id, false, null, "missing path"); return; }
             int rawWidth, rawHeight;
-            if (!CaptureOnce()) { Reply(id, false, null, "capture failed"); return; }
+            if (!CaptureOnce()) { Reply(id, false, null, CaptureBlocked ?? "capture failed"); return; }
             byte[] png = EncodeSnapshotPng(out rawWidth, out rawHeight);
             if (png == null) { Reply(id, false, null, "no frame yet"); return; }
             try
@@ -787,7 +802,17 @@ internal static partial class PcworkSidecar
                 if (path == "/shot.png")
                 {
                     // 后台不再连续抓帧，快照现抓一帧：旧像素会让调用方看到过期画面
-                    if (!CaptureOnce()) { WriteHttp(ns, "503 Service Unavailable", "text/plain", new byte[0]); return; }
+                    if (!CaptureOnce())
+                    {
+                        // 控制台锁屏或窗口最小化：宿主收到这个原因改用子会话内的抓屏
+                        if (CaptureBlocked != null)
+                        {
+                            WriteHttp(ns, "409 Conflict", "text/plain", Encoding.UTF8.GetBytes(CaptureBlocked));
+                            return;
+                        }
+                        WriteHttp(ns, "503 Service Unavailable", "text/plain", new byte[0]);
+                        return;
+                    }
                     int rawWidth, rawHeight;
                     byte[] png = EncodeSnapshotPng(out rawWidth, out rawHeight);
                     if (png == null) { WriteHttp(ns, "503 Service Unavailable", "text/plain", new byte[0]); return; }

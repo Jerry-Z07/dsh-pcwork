@@ -206,6 +206,25 @@ test('预览令牌为空时快照与预览代理都明确失败且不请求侧�
   assert.equal(calls.length, 0)
 })
 
+test('侧车报桌面不可见时快照直接回 desktop_hidden，不再转 helper', async (t) => {
+  const options = await makeOptions()
+  offlineLauncher(options)
+  const sessions = new SessionManager(stubCtx(), options, {
+    sidecar: fakeSidecar({ port: 5125, sessionId: 9, previewToken: 'shot-token' }),
+  })
+  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('desktop_hidden', { status: 409 })
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  await assert.rejects(sessions.snapshot(), (error) => {
+    assert.equal(error.code, 'desktop_hidden')
+    assert.match(error.message, /不可见/)
+    return true
+  })
+})
+
 test('Sidecar.cs 的 /shot.png 与 /stats 都在令牌校验之后', async () => {
   const source = await readFile(new URL('../native/sidecar/Sidecar.cs', import.meta.url), 'utf8')
   const body = methodBody(source, 'private static void ServeClient(TcpClient client)')

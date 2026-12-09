@@ -53,6 +53,7 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 | --- | --- |
 | `stale` | 重新抓画面或重新取界面树 |
 | `blocked` | 看 `detail`，换通道或重试 |
+| `desktop_hidden` | 控制台锁屏或窗口不可见，画面抓不到：解锁或还原后再试 |
 | `needs_confirmation` | 让用户确认后按提示重试，附 `risk.category` |
 | `desktop_unsupported` | 该桌面不支持这个动作 |
 | `awaiting_user` | 用户正在画面里操作，等用户脱离或交还后再执行 |
