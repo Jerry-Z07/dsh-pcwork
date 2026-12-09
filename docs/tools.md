@@ -21,6 +21,12 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 每个工具的参数、回包、通道选择与主桌面规则见下文。
 
+## 开桌面之前
+
+插件向模型注册一条 `pcwork-desktop` 技能，说明这块桌面什么时候值得开、开之前要确认什么。本会话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试即可。技能没注册成功、或这个会话里没有 `skill` 工具时，这道检查自动关闭：拦下来也没有可加载的条目。
+
+系统提示里常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 的交接用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定开桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。
+
 ## 原生观看端
 
 `pcwork_viewer { action: "open" }` 在宿主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，要用户在面板点「打开接手窗口」。

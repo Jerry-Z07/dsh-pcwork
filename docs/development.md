@@ -32,7 +32,7 @@ PCWork/
 ```text
 lib/
 ├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.settings.js
-├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js ui-tree.js
+├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js skill.js ui-tree.js
 ├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js
 ├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js native-stage.js integrity.js lease.js
 ├─ 预览流：preview-page.js stream.js stream-probe.js webrtc.js ws.js decode-backpressure.js mirror.js

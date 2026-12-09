@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { registerSessionTools } from '../lib/tools-session.js'
+import { createSkillGate } from '../lib/skill.js'
 
 /** 登记工具的最小宿主桩：只收工具定义，不启动任何服务。 */
 function buildTool(sessions) {
@@ -22,6 +23,8 @@ function buildTool(sessions) {
       agentIdentityOf: () => ({ owner: 'host' }),
       ownerOf: () => 'host',
       guardMain: () => ({ blocked: undefined, ticket: undefined }),
+      // 未启用的闸门：这里测的是 wait 的准入，不是技能回执
+      skillGate: createSkillGate(),
       settle: (ticket, value) => value,
     },
   })

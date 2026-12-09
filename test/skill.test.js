@@ -1,0 +1,166 @@
+// 决策手册的注册与回执：目录条目、会话回执、开桌面时的拦截。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { contentOf, createSkillGate, registerDesktopSkill, SKILL_NAME } from '../lib/skill.js'
+
+function fakeContext() {
+  const listeners = new Map()
+  const registrations = []
+  const ctx = {
+    on(event, handler) {
+      listeners.set(event, handler)
+      return () => listeners.delete(event)
+    },
+    effect(factory) {
+      return factory()
+    },
+    inject(deps, callback) {
+      callback({ skills: { register(entry) { registrations.push(entry); return () => {} } } })
+    },
+  }
+  const fire = (event, ...args) => {
+    const handler = listeners.get(event)
+    return handler === undefined ? undefined : handler(...args)
+  }
+  return { ctx, registrations, fire }
+}
+
+const caller = (id) => ({ agent: { id } })
+/** 宿主里 skill 工具可见：闸门才有解，否则拦下来没人能加载 */
+const hostWithSkillTool = { tools: { get: (name) => (name === 'skill' ? { name: 'skill' } : undefined) } }
+
+test('没读过手册时开桌面被拒，其余动作照常放行', () => {
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  gate.enable()
+  assert.throws(() => gate.guard('pcwork_session', 'open', caller('s-1')), (error) => {
+    assert.equal(error.code, 'skill_required')
+    assert.match(error.message, new RegExp(SKILL_NAME))
+    return true
+  })
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'status', caller('s-1')))
+  assert.doesNotThrow(() => gate.guard('pcwork_browser', 'close', caller('s-1')))
+  assert.doesNotThrow(() => gate.guard('pcwork_exec', 'cmd', caller('s-1')))
+})
+
+test('读过手册之后同一会话放行，别的会话仍被拒', () => {
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  gate.enable()
+  gate.mark('s-1')
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', caller('s-1')))
+  assert.doesNotThrow(() => gate.guard('pcwork_browser', 'open', caller('s-1')))
+  assert.throws(() => gate.guard('pcwork_session', 'open', caller('s-2')), { code: 'skill_required' })
+})
+
+test('拿不到 Agent.id 时按会话头认人', () => {
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  gate.enable()
+  gate.mark('s-1')
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', { agent: { session: { header: { id: 's-1' } } } }))
+})
+
+test('技能没注册成功时闸门不拦', () => {
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  assert.equal(gate.enabled, false)
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', caller('s-1')))
+})
+
+test('会话里没有 skill 工具时不拦，避免拦成死锁', () => {
+  const gate = createSkillGate({ ctx: { tools: { get: () => undefined } } })
+  gate.enable()
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', caller('s-1')))
+})
+
+test('查工具表抛错时按没有处理', () => {
+  const gate = createSkillGate({ ctx: { tools: { get() { throw new Error('工具表没起来') } } } })
+  gate.enable()
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', caller('s-1')))
+})
+
+test('注册的条目带目录描述与正文，描述不超宿主截断上限', () => {
+  const { ctx, registrations } = fakeContext()
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  registerDesktopSkill({ ctx, gate })
+
+  assert.equal(registrations.length, 1)
+  const [entry] = registrations
+  assert.equal(entry.name, SKILL_NAME)
+  assert.equal(entry.source, 'runtime')
+  // 宿主默认只保留前 500 字，超出的部分模型看不到
+  assert.ok(entry.description.length <= 500, `描述 ${entry.description.length} 字，超过目录截断上限`)
+  assert.match(entry.description, /Windows 桌面/)
+  assert.match(entry.description, /不要开/)
+  assert.match(entry.content, /开之前要确认/)
+  assert.match(entry.content, /开之后怎么走/)
+  assert.equal(gate.enabled, true)
+})
+
+test('正文默认写全所有通道', () => {
+  const content = contentOf({})
+  for (const name of ['pcwork_browser', 'pcwork_ui', 'pcwork_ui_steps', 'pcwork_route', 'pcwork_task', 'pcwork_handoff', 'pcwork_grant', 'ackRisk']) {
+    assert.ok(content.includes(name), `正文缺 ${name}`)
+  }
+})
+
+test('关掉的工具不写进正文', () => {
+  const content = contentOf({
+    exposeBrowserTool: false,
+    exposeRouteTool: false,
+    exposeGrantTool: false,
+    exposeHandoffTool: false,
+    exposeTaskTool: false,
+    exposeSessionTool: false,
+  })
+  for (const name of ['pcwork_browser', 'pcwork_route', 'pcwork_grant', 'pcwork_handoff', 'pcwork_task', 'setup.state']) {
+    assert.ok(!content.includes(name), `正文仍提到已关闭的 ${name}`)
+  }
+  assert.match(content, /pcwork_ui_steps/)
+})
+
+test('关掉输入通道时 ackRisk 与截取画面建议一起消失', () => {
+  const content = contentOf({ exposeInputTool: false })
+  assert.ok(!content.includes('ackRisk'))
+  assert.ok(!content.includes('截取画面配坐标点击'))
+  assert.match(content, /pcwork_ui_steps/)
+})
+
+test('skill 工具调用把回执记到对应会话', () => {
+  const { ctx, fire } = fakeContext()
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  registerDesktopSkill({ ctx, gate })
+
+  fire('session/event', { id: 's-1' }, { type: 'tool/call', data: { name: 'skill', arguments: JSON.stringify({ name: SKILL_NAME }) } })
+  assert.equal(gate.has('s-1'), true)
+  assert.equal(gate.has('s-2'), false)
+
+  // 参数不是 JSON 或加载的是别的技能，都不算读过
+  fire('session/event', { id: 's-3' }, { type: 'tool/call', data: { name: 'skill', arguments: 'not json' } })
+  fire('session/event', { id: 's-4' }, { type: 'tool/call', data: { name: 'skill', arguments: JSON.stringify({ name: 'other-skill' }) } })
+  assert.equal(gate.has('s-3'), false)
+  assert.equal(gate.has('s-4'), false)
+})
+
+test('/pcwork-desktop 手势注入的正文同样算读过', async () => {
+  const { ctx, fire } = fakeContext()
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  registerDesktopSkill({ ctx, gate })
+
+  const decision = {
+    kind: 'enter',
+    messages: [{ source: { kind: 'skill-invocation', name: SKILL_NAME, form: 'instructions' } }],
+  }
+  const returned = await fire('agent/pre-step', { agent: { id: 's-1' } }, async () => decision)
+  assert.equal(returned, decision)
+  assert.equal(gate.has('s-1'), true)
+})
+
+test('别的技能被调用时不动回执', async () => {
+  const { ctx, fire } = fakeContext()
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  registerDesktopSkill({ ctx, gate })
+
+  await fire('agent/pre-step', { agent: { id: 's-1' } }, async () => ({
+    kind: 'enter',
+    messages: [{ source: { kind: 'skill-invocation', name: 'other-skill' } }],
+  }))
+  assert.equal(gate.has('s-1'), false)
+})
