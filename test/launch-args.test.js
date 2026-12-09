@@ -59,7 +59,6 @@ test('会话提示牌跟着 sessionHud 走：关掉就传 --badge 0，helper 不
   const base = {
     helperPath: 'C:\\bin\\pcwork-helper.exe',
     logDir: 'C:\\logs',
-    framesDir: 'C:\\frames',
     helperIdleSeconds: 1800,
     execTimeoutMs: 120000,
     execMaxBytes: 65536,

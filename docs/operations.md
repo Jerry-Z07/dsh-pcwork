@@ -54,7 +54,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 ### 应用与桌面
 
 - 打包应用（Win11 计算器、设置、记事本、画图、照片）在独立桌面里由启动器激活，激活后用 `pcwork_ui probe` 判断能否按元素操作。Windows 11 记事本（窗口类 `Notepad`）实测有 61 个节点的完整树；计算器（窗口类 `ApplicationFrameWindow`）在 Medium helper 下实测 95 个节点，都能走 UIA。只有 probe 报 `rich=false` 或节点极少的窗口才按矩形中心点，或先用 `pcwork_exec` 找命令行等价物。原生 Win32、WinForms、WPF、经典 Chromium 窗口不受影响。
-- 独立桌面里的普通程序权限较低，写不进普通目录；启动器投递的会话服务与桌面服务是 Medium。插件会给 `logDir`、`helperFramesDir`、`browserProfileDir` 打低完整性标签，其它目录不保证。
+- 独立桌面里的普通程序权限较低，写不进普通目录；启动器投递的会话服务与桌面服务是 Medium。插件会给 `logDir`、`browserProfileDir` 打低完整性标签，其它目录不保证。
 - 任务管理器、管理员程序这类高完整性窗口只能靠提权代理。每会话只能有一个，管道只开一个实例。代理是 UAC 起的独立进程，插件不杀它。
 
 ### 会话与生命周期

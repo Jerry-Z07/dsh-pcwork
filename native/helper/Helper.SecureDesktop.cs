@@ -178,13 +178,6 @@ internal static partial class HelperStub
             + ",\"winDesktop\":" + DesktopNames();
     }
 
-    private static string ArgSnapshotPath(string id)
-    {
-        string dir = _framesDir != null ? _framesDir : Path.Combine(Path.GetTempPath(), "pcwork-frames");
-        Directory.CreateDirectory(dir);
-        return Path.Combine(dir, "shot_" + id + "_" + DateTime.Now.ToString("HHmmssfff") + ".png");
-    }
-
     /// <summary>
     /// 当前系统光标的位图与热点：接手页按这个在本地绘制，位置即时、形状与桌面一致。
     /// 光标被隐藏（全屏播放之类）时只回 visible:false。
@@ -239,20 +232,6 @@ internal static partial class HelperStub
             hash *= 16777619u;
         }
         return hash;
-    }
-
-    private static void SaveScreen(string path)
-    {
-        Rectangle bounds = new Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
-        using (Bitmap bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb))
-        {
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
-            }
-            bmp.Save(path, ImageFormat.Png);
-        }
-        Log("snapshot saved: " + path);
     }
 
     // 高权限输入中继：只处理文件队列里的输入命令。进程由启动器以完整令牌投递到子会话，

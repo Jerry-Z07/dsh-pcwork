@@ -192,7 +192,6 @@ internal static partial class HelperStub
     private static string _beaconPath;
     /// <summary>单实例闸门：进程活着就一直占着，别让 GC 把它收走</summary>
     private static Mutex _singleInstance;
-    private static string _framesDir;
     // 安全桌面线程持有的 Winlogon 桌面句柄，进程退出前一直有效
     private static IntPtr _secureDesktop = IntPtr.Zero;
     // exec 的熔断参数：单条命令的硬超时与「回给宿主的文本」上限（缓冲区另算，见 OutputSink）
@@ -228,7 +227,6 @@ internal static partial class HelperStub
     private static int Main(string[] args)
     {
         string pipeName = Arg(args, "--pipe", null);
-        _framesDir = Arg(args, "--frames-dir", null);
         _logPath = Arg(args, "--log", null);
         _beaconPath = Arg(args, "--beacon", null);
         bool force = Has(args, "--force");
@@ -456,13 +454,6 @@ internal static partial class HelperStub
 
             if (cmd == "cursor")
                 return Reply(id, true, CursorJson());
-
-            if (cmd == "snapshot")
-            {
-                string path = ArgSnapshotPath(id);
-                SaveScreen(path);
-                return Reply(id, true, "\"path\":\"" + path.Replace("\\", "\\\\") + "\",\"width\":" + GetSystemMetrics(0) + ",\"height\":" + GetSystemMetrics(1));
-            }
 
             if (cmd == "move")
             {

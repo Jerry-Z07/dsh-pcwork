@@ -32,7 +32,7 @@
 | `nativeDir` | `native/out`（包内） | 原生 exe 所在目录 |
 | `sidecarName` / `helperName` | `pcwork-sidecar.exe` / `pcwork-helper.exe` | 可执行文件名 |
 | `stateDir` | `~/.dsh/pcwork` | 运行期状态根目录 |
-| `logDir` / `snapshotDir` / `helperFramesDir` | `stateDir` 下 | 日志、截取画面、桌面服务抓帧目录 |
+| `logDir` / `snapshotDir` | `stateDir` 下 | 日志、截取画面目录 |
 | `passwordMode` | `dpapi` | `dpapi` / `env` / `none`；`none` 不读取凭据，仅用于本机调试，DSH 宿主无法建立独立桌面；设置页可改 |
 | `passwordBlobPath` | `stateDir/credential.dpapi` | DPAPI 密文位置 |
 | `passwordEnvVar` | `PCWORK_DESKTOP_PASSWORD` | `env` 模式读的环境变量名；设置页可改 |
