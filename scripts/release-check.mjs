@@ -7,18 +7,12 @@ import { readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { REQUIRED_BINARIES } from '../lib/readiness.js'
+import { parsePackReport } from './pack-report.mjs'
 import { checkReleaseNote } from './release-notes.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-const exes = [
-  'pcwork-sidecar',
-  'pcwork-session-ctl',
-  'pcwork-helper',
-  'pcwork-stream',
-  'pcwork-desktop',
-  'pcwork-launch'
-]
 const forbiddenEntry = /(^|\/)(node_modules|test|e2e|\.tmp)\/|\.(obj|bak|log|pdb|user)$/
 const e2eNames = ['live', 'remote', 'desktop', 'app']
 
@@ -149,7 +143,7 @@ await step('仓库没有构建产物与备份文件', async () => {
 await step('原生程序齐全且不早于源码', async () => {
   if (process.platform !== 'win32') return '非 Windows，跳过'
   run('node scripts/check-native.mjs')
-  return `${exes.length} 个可执行文件`
+  return `${REQUIRED_BINARIES.length} 个可执行文件`
 })
 
 await step('单元测试', async () => {
@@ -165,8 +159,8 @@ await step('单元测试', async () => {
 
 await step('打包清单', async () => {
   const output = run('npm pack --dry-run --json --ignore-scripts')
-  const report = JSON.parse(output.slice(output.indexOf('[')))
-  const files = new Set(report[0].files.map((item) => item.path))
+  const report = parsePackReport(output)
+  const files = new Set(report.files.map((item) => item.path))
   const required = [
     'lib/index.js',
     'lib/client.js',
@@ -175,16 +169,16 @@ await step('打包清单', async () => {
     'locale/en.json',
     'README.md',
     'docs/operations.md',
-    ...exes.map((name) => `native/out/${name}.exe`)
+    ...REQUIRED_BINARIES.map((name) => `native/out/${name}`)
   ]
   const missing = required.filter((path) => !files.has(path))
   if (missing.length > 0) throw new Error(`包内缺少 ${missing.join('、')}，检查 files 白名单与 native 构建`)
   const extra = [...files].filter((path) => forbiddenEntry.test(path))
   if (extra.length > 0) throw new Error(`包内混入 ${extra.slice(0, 5).join('、')}`)
-  if (report[0].unpackedSize > 6 * 1024 * 1024) {
-    throw new Error(`解包后 ${Math.round(report[0].unpackedSize / 1024)} KB，超过 6 MB`)
+  if (report.unpackedSize > 6 * 1024 * 1024) {
+    throw new Error(`解包后 ${Math.round(report.unpackedSize / 1024)} KB，超过 6 MB`)
   }
-  return `${files.size} 个文件，解包 ${Math.round(report[0].unpackedSize / 1024)} KB`
+  return `${files.size} 个文件，解包 ${Math.round(report.unpackedSize / 1024)} KB`
 })
 
 await step('包元数据', async () => {

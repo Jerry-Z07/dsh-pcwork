@@ -1,6 +1,7 @@
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { REQUIRED_BINARIES } from '../lib/readiness.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -23,7 +24,11 @@ const components = [
   ]],
   ['pcwork-desktop.exe', ['native/desktop', 'native/common']],
   ['pcwork-launch.exe', ['native/launch']],
+  ['pcwork-viewer.exe', ['native/viewer/viewer.cpp', 'native/viewer/h264_decoder.cpp', 'native/viewer/h264_decoder.h']],
 ]
+
+const unchecked = REQUIRED_BINARIES.filter((name) => !components.some(([component]) => component === name))
+if (unchecked.length > 0) throw new Error(`检查清单缺少运行时程序：${unchecked.join('、')}`)
 
 async function sourceMtime(paths) {
   let newest = 0
@@ -65,4 +70,4 @@ for (const [name, sources] of components) {
   }
 }
 
-console.log('native/out 的 6 个运行时程序齐全。')
+console.log(`native/out 的 ${components.length} 个运行时程序齐全。`)
