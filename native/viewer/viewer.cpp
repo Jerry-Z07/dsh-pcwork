@@ -878,7 +878,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
             g_viewer.FlushText();
             return 0;
         }
-        break;
+        return DefWindowProc(hwnd, message, wparam, lparam);
     case WM_KILLFOCUS:
     {
         // 失去焦点时把攒着的字符发掉、按下的键松开，避免远端卡住。
