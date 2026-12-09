@@ -10,7 +10,7 @@
 PCWork/
 ├─ lib/ 插件主体，62 个文件，按职责分十组
 ├─ native/ 原生程序源码，构建产物写 native/out
-│  ├─ sidecar/ session/ helper/ launch/ desktop/ encode/ 六个 exe 的源码
+│  ├─ sidecar/ session/ helper/ launch/ desktop/ encode/ viewer/ 七个 exe 的源码
 │  ├─ common/ 各 exe 共用的 JSON、令牌与覆盖窗口源码，跟随各 exe 一起编译
 │  ├─ tools/spawn/ 独立启动器，未进当前构建
 │  ├─ tools/probes/ 未进当前构建的抓帧与指针注入探针
@@ -57,7 +57,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 
 | 命令 | 覆盖范围 | 前置条件 |
 | --- | --- | --- |
-| `npm test` | 单元与契约测试：配置校验、13 个工具的 `output.schema`、WebSocket 握手与帧编解码、Annex-B 切分与 codec 字符串等 | 无 |
+| `npm test` | 单元与契约测试：配置校验、14 个工具的 `output.schema`、WebSocket 握手与帧编解码、Annex-B 切分与 codec 字符串等 | 无 |
 | `npm run test:live` | 真实 `open → 工具链路 → close`，验证 Medium、名额回 0、无残留 | 真机桌面与唯一子会话名额；两次运行间隔 60 秒以上 |
 | `npm run test:remote` | 无头 Chrome 的接手链路：CDP 帧、点击、文本输入与完成后的页面探测 | Chrome 或 Edge |
 | `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
