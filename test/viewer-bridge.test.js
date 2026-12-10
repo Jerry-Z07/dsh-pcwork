@@ -113,6 +113,32 @@ test('票据正确后按行投递移动、按键、滚轮与松开', async (t) =
   assert.deepEqual(calls[5], { action: 'keyup', vk: 65 })
 })
 
+test('连续鼠标移动只投递最新位置，不在队列里堆积', async (t) => {
+  const calls = []
+  const bridge = createViewerBridge({
+    input: async (action, params) => {
+      calls.push({ action, ...params })
+      await delay(30)
+      return { ok: true }
+    },
+  })
+  const { port, token } = await bridge.open()
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\n`)
+  await delay(50)
+
+  socket.write('m 10 10\n')
+  await delay(5)
+  socket.write('m 20 20\nm 30 30\nm 40 40\n')
+  await delay(200)
+  assert.deepEqual(calls, [
+    { action: 'move', x: 10, y: 10 },
+    { action: 'move', x: 40, y: 40 },
+  ])
+})
+
 test('文本按 UTF-16 码元还原后整行投递', async (t) => {
   const { bridge, calls, port, token } = await setup()
   t.after(() => bridge.close())

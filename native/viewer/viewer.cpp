@@ -172,6 +172,8 @@ struct Viewer
     winrt::com_ptr<IDXGISwapChain1> swapChain;
     winrt::com_ptr<IDXGISwapChain2> swapChain2;
     winrt::com_ptr<ID3D11Texture2D> backBuffer;
+    // 帧比可视区域大时先按帧尺寸上传，再在 GPU 上裁出可视区域，避免逐行拷贝。
+    winrt::com_ptr<ID3D11Texture2D> frameTexture;
     HANDLE waitable = nullptr;
     UINT width = 0;
     UINT height = 0;
@@ -179,9 +181,14 @@ struct Viewer
     bool useH264 = false;
     int sourceWidth = 0;
     int sourceHeight = 0;
+    // 鼠标移动只保留最新位置，在主循环里按帧投递，避免高频事件堆成输入队列。
+    int pendingMoveX = -1;
+    int pendingMoveY = -1;
     H264Decoder decoder;
     std::vector<BYTE> payload;
     std::vector<BYTE> frame;
+    // 跨调用保留没收完的字节：接收超时只表示暂时没数据，不能丢半帧。
+    std::vector<BYTE> recvBuffer;
     double captureMs = 0;
     double receiveMs = 0;
     double decodeMs = 0;
@@ -217,6 +224,17 @@ struct Viewer
         return (double)counter.QuadPart / ticksPerMs;
     }
 
+    // 解码帧按 16 像素对齐，比桌面多出的填充行列不参与显示。
+    UINT ViewWidth() const
+    {
+        return sourceWidth > 0 && (UINT)sourceWidth < width ? (UINT)sourceWidth : width;
+    }
+
+    UINT ViewHeight() const
+    {
+        return sourceHeight > 0 && (UINT)sourceHeight < height ? (UINT)sourceHeight : height;
+    }
+
     // 画面按工作区的九成缩放，窗口矩形再算上标题栏与边框并居中；缩放交给 DXGI_SCALING_STRETCH，不重建交换链。
     void FitWindow()
     {
@@ -224,10 +242,12 @@ struct Viewer
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
         const double maxWidth = (work.right - work.left) * 0.9;
         const double maxHeight = (work.bottom - work.top) * 0.9;
+        const double viewWidth = (double)ViewWidth();
+        const double viewHeight = (double)ViewHeight();
         double scale = 1.0;
-        if (width > maxWidth) scale = maxWidth / width;
-        if (height * scale > maxHeight) scale = maxHeight / height;
-        RECT rect = { 0, 0, (LONG)(width * scale), (LONG)(height * scale) };
+        if (viewWidth > maxWidth) scale = maxWidth / viewWidth;
+        if (viewHeight * scale > maxHeight) scale = maxHeight / viewHeight;
+        RECT rect = { 0, 0, (LONG)(viewWidth * scale), (LONG)(viewHeight * scale) };
         AdjustWindowRectEx(&rect, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
                            (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
         const int windowWidth = rect.right - rect.left;
@@ -264,8 +284,8 @@ struct Viewer
     bool CreateSwapChain()
     {
         DXGI_SWAP_CHAIN_DESC1 desc = {};
-        desc.Width = width;
-        desc.Height = height;
+        desc.Width = ViewWidth();
+        desc.Height = ViewHeight();
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.SampleDesc.Count = 1;
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -286,6 +306,19 @@ struct Viewer
         swapChain2->SetMaximumFrameLatency(1);
         waitable = swapChain2->GetFrameLatencyWaitableObject();
         swapChain = chain;
+        D3D11_TEXTURE2D_DESC frameDesc = {};
+        frameDesc.Width = width;
+        frameDesc.Height = height;
+        frameDesc.MipLevels = 1;
+        frameDesc.ArraySize = 1;
+        frameDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        frameDesc.SampleDesc.Count = 1;
+        frameDesc.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(device->CreateTexture2D(&frameDesc, nullptr, frameTexture.put())))
+        {
+            Log("frame texture failed");
+            return false;
+        }
         return true;
     }
 
@@ -301,6 +334,7 @@ struct Viewer
     void CloseGraphics()
     {
         backBuffer = nullptr;
+        frameTexture = nullptr;
         swapChain = nullptr;
         swapChain2 = nullptr;
         if (waitable != nullptr) CloseHandle(waitable);
@@ -643,8 +677,8 @@ struct Viewer
         setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
         int receiveBuffer = 1 << 20;
         setsockopt(candidate, SOL_SOCKET, SO_RCVBUF, (const char *)&receiveBuffer, sizeof(receiveBuffer));
-        // 桌面静止时流不发帧，超时只用来发现流已经卡死，不能按帧间隔设。
-        DWORD receiveTimeout = 5000;
+        // 桌面静止时流不发帧，接收超时定在毫秒级：主循环靠它定期醒来投递输入。
+        DWORD receiveTimeout = 8;
         setsockopt(candidate, SOL_SOCKET, SO_RCVTIMEO, (const char *)&receiveTimeout, sizeof(receiveTimeout));
         conn = candidate;
         // 流只在关键帧带参数集，连上就要求一次，否则要等到下一个关键帧才能解码。
@@ -668,52 +702,72 @@ struct Viewer
         return true;
     }
 
-    bool ReadFrame()
+    // 返回 1 表示解出了新帧，0 表示这次没有新数据，-1 表示连接已失效。
+    int PumpFrame()
     {
-        if (useH264)
+        const size_t headerSize = useH264 ? 13 : 16;
+        for (;;)
         {
-            BYTE header[13];
-            if (!RecvExact(conn, header, sizeof(header)))
+            if (recvBuffer.size() >= headerSize)
             {
-                Log("recv header failed err=%d", WSAGetLastError());
-                return false;
+                const BYTE *header = recvBuffer.data();
+                DWORD size = 0;
+                unsigned long long captured = 0;
+                UINT frameWidth = 0, frameHeight = 0;
+                if (useH264)
+                {
+                    size = ((DWORD)header[1] << 24) | ((DWORD)header[2] << 16) | ((DWORD)header[3] << 8) | header[4];
+                    if (size == 0 || size > (32u << 20)) return -1;
+                    for (int i = 0; i < 8; i++) captured = (captured << 8) | header[5 + i];
+                }
+                else
+                {
+                    frameWidth = ((UINT)header[0] << 24) | ((UINT)header[1] << 16) | ((UINT)header[2] << 8) | header[3];
+                    frameHeight = ((UINT)header[4] << 24) | ((UINT)header[5] << 16) | ((UINT)header[6] << 8) | header[7];
+                    for (int i = 0; i < 8; i++) captured = (captured << 8) | header[8 + i];
+                    if (frameWidth == 0 || frameHeight == 0 || frameWidth > 8192 || frameHeight > 8192) return -1;
+                    size = frameWidth * frameHeight * 4;
+                }
+                if (recvBuffer.size() >= headerSize + size)
+                {
+                    captureMs = (double)captured;
+                    if (useH264)
+                    {
+                        payload.assign(recvBuffer.begin() + headerSize, recvBuffer.begin() + headerSize + size);
+                        recvBuffer.erase(recvBuffer.begin(), recvBuffer.begin() + headerSize + size);
+                        receiveMs = EpochMsNow();
+                        // 解码器可能暂不吐帧（等关键帧或缓冲），这不影响连接。
+                        const double decodeStart = EpochMsNow();
+                        const bool got = decoder.Decode(payload.data(), size, &frame);
+                        decodeMs = EpochMsNow() - decodeStart;
+                        if (!got) return 0;
+                        if (!EnsureSize((UINT)decoder.width(), (UINT)decoder.height()))
+                        {
+                            Log("ensure size failed %dx%d", (int)decoder.width(), (int)decoder.height());
+                            return -1;
+                        }
+                        return 1;
+                    }
+                    if (!EnsureSize(frameWidth, frameHeight)) return -1;
+                    frame.assign(recvBuffer.begin() + headerSize, recvBuffer.begin() + headerSize + size);
+                    recvBuffer.erase(recvBuffer.begin(), recvBuffer.begin() + headerSize + size);
+                    receiveMs = EpochMsNow();
+                    return 1;
+                }
             }
-            const DWORD size = ((DWORD)header[1] << 24) | ((DWORD)header[2] << 16) | ((DWORD)header[3] << 8) | header[4];
-            unsigned long long captured = 0;
-            for (int i = 0; i < 8; i++) captured = (captured << 8) | header[5 + i];
-            if (size == 0 || size > (32u << 20)) return false;
-            captureMs = (double)captured;
-            payload.resize(size);
-            if (!RecvExact(conn, payload.data(), size))
+            BYTE chunk[256 * 1024];
+            const int received = recv(conn, (char *)chunk, sizeof(chunk), 0);
+            if (received > 0)
             {
-                Log("recv payload failed err=%d size=%u", WSAGetLastError(), size);
-                return false;
+                recvBuffer.insert(recvBuffer.end(), chunk, chunk + received);
+                continue;
             }
-            receiveMs = EpochMsNow();
-            // 解码器可能暂不吐帧（等关键帧或缓冲），这不影响连接。
-            const double decodeStart = EpochMsNow();
-            const bool got = decoder.Decode(payload.data(), size, &frame);
-            decodeMs = EpochMsNow() - decodeStart;
-            if (!got) return true;
-            if (!EnsureSize((UINT)decoder.width(), (UINT)decoder.height()))
-            {
-                Log("ensure size failed %dx%d", (int)decoder.width(), (int)decoder.height());
-                return false;
-            }
-            return true;
+            if (received == 0) return -1;
+            const int error = WSAGetLastError();
+            if (error == WSAETIMEDOUT || error == WSAEWOULDBLOCK) return 0;
+            Log("recv failed err=%d", error);
+            return -1;
         }
-
-        BYTE header[16];
-        if (!RecvExact(conn, header, sizeof(header))) return false;
-        const UINT frameWidth = ((UINT)header[0] << 24) | ((UINT)header[1] << 16) | ((UINT)header[2] << 8) | header[3];
-        const UINT frameHeight = ((UINT)header[4] << 24) | ((UINT)header[5] << 16) | ((UINT)header[6] << 8) | header[7];
-        unsigned long long captured = 0;
-        for (int i = 0; i < 8; i++) captured = (captured << 8) | header[8 + i];
-        captureMs = (double)captured;
-        if (!EnsureSize(frameWidth, frameHeight)) return false;
-        if (!RecvExact(conn, frame.data(), frame.size())) return false;
-        receiveMs = EpochMsNow();
-        return true;
     }
 
     void Present()
@@ -723,7 +777,22 @@ struct Viewer
         // FLIP 模型每次 Present 都换缓冲，必须重新取 buffer 0。
         backBuffer = nullptr;
         if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put())))) return;
-        context->UpdateSubresource(backBuffer.get(), 0, nullptr, frame.data(), width * 4, 0);
+        const UINT viewWidth = ViewWidth();
+        const UINT viewHeight = ViewHeight();
+        if (viewWidth == width && viewHeight == height)
+        {
+            context->UpdateSubresource(backBuffer.get(), 0, nullptr, frame.data(), width * 4, 0);
+        }
+        else
+        {
+            // 只显示可见区域：帧比桌面多出的对齐行是编码填充，整帧上图会露在窗口底部。
+            context->UpdateSubresource(frameTexture.get(), 0, nullptr, frame.data(), width * 4, 0);
+            D3D11_BOX box = {};
+            box.right = viewWidth;
+            box.bottom = viewHeight;
+            box.back = 1;
+            context->CopySubresourceRegion(backBuffer.get(), 0, 0, 0, 0, frameTexture.get(), 0, &box);
+        }
         swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         presentMs = EpochMsNow() - presentStart;
         frames++;
@@ -771,17 +840,24 @@ struct Viewer
     {
         PollClipboard();
         PollInput();
+        if (pendingMoveX >= 0)
+        {
+            SendMove(pendingMoveX, pendingMoveY);
+            pendingMoveX = -1;
+        }
         if (conn == INVALID_SOCKET)
         {
             if (NowMs() - lastConnectAt < 300.0) { Sleep(10); return; }
             if (!Connect()) { Sleep(50); return; }
         }
-        if (!ReadFrame())
+        const int status = PumpFrame();
+        if (status < 0)
         {
             CloseConnection();
             dropped++;
             return;
         }
+        if (status == 0) return;
         if (swapChain == nullptr) return;
         Present();
     }
@@ -801,8 +877,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     }
     case WM_MOUSEMOVE:
     {
-        const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-        g_viewer.SendMove(point.x, point.y);
+        // 只记最新位置，由主循环按帧投递；每个消息都发一条会让远端输入队列越积越长。
+        g_viewer.pendingMoveX = GET_X_LPARAM(lparam);
+        g_viewer.pendingMoveY = GET_Y_LPARAM(lparam);
         return 0;
     }
     case WM_LBUTTONDOWN:
@@ -811,6 +888,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     {
         const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
         const int button = message == WM_LBUTTONDOWN ? 0 : (message == WM_RBUTTONDOWN ? 1 : 2);
+        // 点击位置立即生效，丢掉还在等待投递的旧位置。
+        g_viewer.pendingMoveX = -1;
         g_viewer.SendMove(point.x, point.y);
         g_viewer.SendButton(true, button);
         SetCapture(hwnd);

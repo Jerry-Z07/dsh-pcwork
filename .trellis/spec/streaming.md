@@ -1,6 +1,6 @@
 # 预览流与 WebRTC
 
-适用范围：`lib/stream.js`、`lib/stream-probe.js`、`lib/webrtc.js`、`lib/remote-viewer.js` 的接手页、`native/encode/stream_server.cpp`。结论日期 2026-12-04。
+适用范围：`lib/stream.js`、`lib/stream-probe.js`、`lib/webrtc.js`、`lib/remote-viewer.js` 的接手页、`native/encode/stream_server.cpp`、`native/viewer/`。结论日期 2026-12-10。
 
 ## 硬规则
 
@@ -29,3 +29,5 @@
 12. **没有观看端 30 秒就收掉编码进程，等有人连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；只看前者会在 WebRTC 播放时把流收掉。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
 
 13. **传输偏好只改选路，不改协议。** `streamTransport=webcodecs` 时面板与接手页直接连 `viewer.ws` 解码，不试 WebRTC；`auto` 仍是先试 WebRTC，失败或没有通道再回退。偏好只作用于新连接，已经连上的那条要重开预览才换。回退提示只在 WebRTC 超时时出现：没有通道时 `/state` 一刷新就会重连，按设置选的不算回退。
+
+14. **原帧通道给新客户端补发最近一个关键帧组。** `pcwork-stream` 缓存最近一个 GOP（上限 120 包或 8MB），新连接先收这段再进实时队列；桌面静止时编码器不出帧，不补发就只能黑屏等到下一次画面变化。缓存从关键帧开始，超过上限整组丢弃，等下一个关键帧重新开始，不补发解不出来的半组。观看端据此假设连上即有画面，接收超时按输入投递间隔设置，不能按帧间隔设置。

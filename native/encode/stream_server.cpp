@@ -18,6 +18,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <deque>
 #include <memory>
 #include <thread>
 #include <mutex>
@@ -295,14 +296,37 @@ public:
     void PushPacket(const BYTE *data, size_t size, bool key, double captureEpochMs)
     {
         if (size == 0) return;
+        auto packet = std::make_shared<Packet>();
+        packet->data.assign(data, data + size);
+        packet->key = key;
+        packet->captureMs = captureEpochMs;
         {
             std::lock_guard<std::mutex> guard(slotLock_);
-            if (!write_) write_ = std::make_shared<Packet>();
-            write_->data.assign(data, data + size);
-            write_->key = key;
-            write_->captureMs = captureEpochMs;
+            write_ = packet;
             write_.swap(read_);
             hasFrame_ = true;
+        }
+        {
+            // 新客户端要从最近一个关键帧开始解码，缓存这一组访问单元用于补发。
+            std::lock_guard<std::mutex> guard(gopLock_);
+            if (key)
+            {
+                gop_.clear();
+                gopBytes_ = 0;
+                gopStarted_ = true;
+            }
+            if (gopStarted_)
+            {
+                gopBytes_ += packet->data.size();
+                gop_.push_back(packet);
+                if (gopBytes_ > kMaxGopBytes || gop_.size() > kMaxGopPackets)
+                {
+                    // 超上限时丢掉这一组，等下一个关键帧重新开始，避免补发半组解不出来的数据。
+                    gop_.clear();
+                    gopBytes_ = 0;
+                    gopStarted_ = false;
+                }
+            }
         }
         frameCv_.notify_one();
         g_rawFrames++;
@@ -339,10 +363,49 @@ private:
                     if (command == 1) g_keyframeRequested.store(true);
                 }
             }).detach();
+            // 先把缓存的 GOP 补发给新客户端，再让它接后续帧：桌面静止没有新帧时也能立刻出画面。
+            std::vector<std::shared_ptr<Packet>> replay;
+            {
+                std::lock_guard<std::mutex> gopGuard(gopLock_);
+                replay.assign(gop_.begin(), gop_.end());
+            }
             std::lock_guard<std::mutex> guard(clientsLock_);
             clients_.push_back(client);
-            Log("raw client connected, total=%zu", clients_.size());
+            Log("raw client connected, total=%zu replay=%zu", clients_.size(), replay.size());
+            if (!replay.empty() && !SendPackets(client, replay))
+            {
+                closesocket(client);
+                clients_.pop_back();
+                g_rawDropped++;
+            }
         }
+    }
+
+    static void FillHeader(const Packet &packet, BYTE header[13])
+    {
+        const DWORD size = (DWORD)packet.data.size();
+        const unsigned long long captured = packet.captureMs > 0 ? (unsigned long long)(packet.captureMs + 0.5) : 0ULL;
+        header[0] = packet.key ? 1 : 0;
+        header[1] = (BYTE)((size >> 24) & 0xFF);
+        header[2] = (BYTE)((size >> 16) & 0xFF);
+        header[3] = (BYTE)((size >> 8) & 0xFF);
+        header[4] = (BYTE)(size & 0xFF);
+        for (int byte = 0; byte < 8; byte++)
+            header[5 + byte] = (BYTE)((captured >> (56 - byte * 8)) & 0xFF);
+    }
+
+    static bool SendPackets(SOCKET s, const std::vector<std::shared_ptr<Packet>> &packets)
+    {
+        for (const auto &packet : packets)
+        {
+            BYTE header[13];
+            FillHeader(*packet, header);
+            WSABUF buffers[2] = { { 13, (char *)header }, { (ULONG)packet->data.size(), (char *)packet->data.data() } };
+            DWORD sent = 0;
+            if (WSASend(s, buffers, 2, &sent, 0, nullptr, nullptr) != 0 || sent != (DWORD)(13 + packet->data.size()))
+                return false;
+        }
+        return true;
     }
 
     void SendLoop()
@@ -359,14 +422,7 @@ private:
             if (!packet) continue;
             BYTE header[13];
             const DWORD size = (DWORD)packet->data.size();
-            const unsigned long long captured = packet->captureMs > 0 ? (unsigned long long)(packet->captureMs + 0.5) : 0ULL;
-            header[0] = packet->key ? 1 : 0;
-            header[1] = (BYTE)((size >> 24) & 0xFF);
-            header[2] = (BYTE)((size >> 16) & 0xFF);
-            header[3] = (BYTE)((size >> 8) & 0xFF);
-            header[4] = (BYTE)(size & 0xFF);
-            for (int byte = 0; byte < 8; byte++)
-                header[5 + byte] = (BYTE)((captured >> (56 - byte * 8)) & 0xFF);
+            FillHeader(*packet, header);
             std::lock_guard<std::mutex> guard(clientsLock_);
             const double sendStart = CaptureEpochMs(NowMs());
             for (size_t i = 0; i < clients_.size();)
@@ -405,6 +461,13 @@ private:
     std::condition_variable frameCv_;
     std::shared_ptr<Packet> write_, read_;
     bool hasFrame_ = false;
+    // 补发上限：两秒 GOP 在 30 fps 下六十帧，留一倍余量；超过上限就等下一个关键帧。
+    static constexpr size_t kMaxGopPackets = 120;
+    static constexpr size_t kMaxGopBytes = 8 << 20;
+    std::mutex gopLock_;
+    std::deque<std::shared_ptr<Packet>> gop_;
+    size_t gopBytes_ = 0;
+    bool gopStarted_ = false;
     long long rawSendCount_ = 0;
 };
 
