@@ -9,6 +9,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <d3d10_1.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
 #include <windowsx.h>
@@ -137,6 +138,14 @@ std::wstring ToWide(const std::string &text)
     return out;
 }
 
+bool ParseDecodeMode(const std::string &text, DecodeMode *mode)
+{
+    if (text == "auto") { *mode = DecodeMode::Auto; return true; }
+    if (text == "hardware") { *mode = DecodeMode::Hardware; return true; }
+    if (text == "software") { *mode = DecodeMode::Software; return true; }
+    return false;
+}
+
 bool RecvExact(SOCKET conn, void *buffer, size_t size)
 {
     size_t offset = 0;
@@ -180,8 +189,12 @@ struct Viewer
     UINT height = 0;
     bool tearing = false;
     bool useH264 = false;
+    DecodeMode decodeMode = DecodeMode::Auto;
     int sourceWidth = 0;
     int sourceHeight = 0;
+    // 硬件解码的 BGRA 纹理由解码器持有，只在 Present 前这一次有效。
+    ID3D11Texture2D *gpuFrame = nullptr;
+    bool everConnected = false;
     // 鼠标移动只保留最新位置，在主循环里按帧投递，避免高频事件堆成输入队列。
     int pendingMoveX = -1;
     int pendingMoveY = -1;
@@ -236,6 +249,17 @@ struct Viewer
         return sourceHeight > 0 && (UINT)sourceHeight < height ? (UINT)sourceHeight : height;
     }
 
+    // 窗口标题里的解码路径是状态行的一部分，用户和排查都能看到当前走的是哪条路。
+    const wchar_t *DecodeLabel() const
+    {
+        switch (decoder.path())
+        {
+        case DecodePath::Hardware: return L"硬件解码";
+        case DecodePath::Software: return L"软件解码";
+        default: return L"解码不可用";
+        }
+    }
+
     // 画面按工作区的九成缩放，窗口矩形再算上标题栏与边框并居中；缩放交给 DXGI_SCALING_STRETCH，不重建交换链。
     void FitWindow()
     {
@@ -260,6 +284,7 @@ struct Viewer
 
     bool CreateDevice()
     {
+        if (device) return true;
         winrt::com_ptr<IDXGIFactory1> base;
         if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(base.put())))) return false;
         if (FAILED(base->QueryInterface(IID_PPV_ARGS(factory.put())))) return false;
@@ -272,13 +297,27 @@ struct Viewer
         tearing = allow != FALSE;
         D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
         D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
-        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        // 硬件解码和 VideoProcessor 需要 VIDEO_SUPPORT；创建失败时退回只有 BGRA 的设备，由解码器软解。
+        if (useH264) flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2,
                                        D3D11_SDK_VERSION, device.put(), &got, context.put());
+        if (FAILED(hr) && (flags & D3D11_CREATE_DEVICE_VIDEO_SUPPORT))
+        {
+            Log("device video support failed hr=0x%08lX", (unsigned long)hr);
+            flags &= ~D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2,
+                                   D3D11_SDK_VERSION, device.put(), &got, context.put());
+        }
         if (FAILED(hr))
         {
             Log("device failed hr=0x%08lX", (unsigned long)hr);
             return false;
         }
+        // MF 的 D3D 设备管理器会在解码线程上使用同一个 device 和 immediate context。
+        winrt::com_ptr<ID3D10Multithread> multithread;
+        if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(multithread.put()))))
+            multithread->SetMultithreadProtected(TRUE);
         return true;
     }
 
@@ -334,7 +373,7 @@ struct Viewer
         recvBuffer.clear();
     }
 
-    void CloseGraphics()
+    void CloseSwapChain()
     {
         backBuffer = nullptr;
         frameTexture = nullptr;
@@ -342,6 +381,12 @@ struct Viewer
         swapChain2 = nullptr;
         if (waitable != nullptr) CloseHandle(waitable);
         waitable = nullptr;
+        gpuFrame = nullptr;
+    }
+
+    void CloseGraphics()
+    {
+        CloseSwapChain();
         device = nullptr;
         context = nullptr;
         width = height = 0;
@@ -707,6 +752,9 @@ struct Viewer
         // 桌面静止时流不发帧，接收超时定在毫秒级：主循环靠它定期醒来投递输入。
         DWORD receiveTimeout = 8;
         setsockopt(candidate, SOL_SOCKET, SO_RCVTIMEO, (const char *)&receiveTimeout, sizeof(receiveTimeout));
+        // 新连接对应一次新的出流序列：重建解码器，分辨率变化或硬件失败都在这里重新判定。
+        if (useH264 && everConnected) decoder.Restart();
+        everConnected = true;
         conn = candidate;
         // 流只在关键帧带参数集，连上就要求一次，否则要等到下一个关键帧才能解码。
         char request = 1;
@@ -719,7 +767,8 @@ struct Viewer
     {
         if (frameWidth == 0 || frameHeight == 0 || frameWidth > 8192 || frameHeight > 8192) return false;
         if (frameWidth == width && frameHeight == height && swapChain != nullptr) return true;
-        CloseGraphics();
+        // 只重建交换链，不释放 device：硬解的纹理和 VideoProcessor 都在同一块 device 上。
+        CloseSwapChain();
         width = frameWidth;
         height = frameHeight;
         frame.resize((size_t)width * height * 4);
@@ -765,14 +814,25 @@ struct Viewer
                         receiveMs = EpochMsNow();
                         // 解码器可能暂不吐帧（等关键帧或缓冲），这不影响连接。
                         const double decodeStart = EpochMsNow();
-                        const bool got = decoder.Decode(payload.data(), size, &frame);
+                        const DecodeFrame decoded = decoder.Decode(payload.data(), size, &frame);
                         decodeMs = EpochMsNow() - decodeStart;
-                        if (!got) return 0;
-                        if (!EnsureSize((UINT)decoder.width(), (UINT)decoder.height()))
+                        // 硬解失败切软解后要马上补一个关键帧，否则画面会停到下一个自然 GOP。
+                        if (decoder.ConsumeKeyframeRequest() && conn != INVALID_SOCKET)
                         {
-                            Log("ensure size failed %dx%d", (int)decoder.width(), (int)decoder.height());
+                            const char request = 1;
+                            send(conn, &request, 1, 0);
+                            Log("keyframe requested after decode fallback");
+                        }
+                        if (!decoded.produced) return 0;
+                        if (!EnsureSize((UINT)decoded.width, (UINT)decoded.height))
+                        {
+                            Log("ensure size failed %dx%d", decoded.width, decoded.height);
                             return -1;
                         }
+                        gpuFrame = decoded.gpu ? decoded.texture : nullptr;
+                        if (frames == 0)
+                            Log("first frame path=%s gpu=%d size=%dx%d", decoder.pathName(), decoded.gpu ? 1 : 0,
+                                decoded.width, decoded.height);
                         return 1;
                     }
                     if (!EnsureSize(frameWidth, frameHeight)) return -1;
@@ -806,7 +866,17 @@ struct Viewer
         if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put())))) return;
         const UINT viewWidth = ViewWidth();
         const UINT viewHeight = ViewHeight();
-        if (viewWidth == width && viewHeight == height)
+        if (gpuFrame != nullptr)
+        {
+            // 硬解纹理已经在 GPU 上转成 BGRA，只搬可见区域，不回读 CPU。
+            D3D11_BOX box = {};
+            box.right = viewWidth;
+            box.bottom = viewHeight;
+            box.back = 1;
+            context->CopySubresourceRegion(backBuffer.get(), 0, 0, 0, 0, gpuFrame, 0, &box);
+            gpuFrame = nullptr;
+        }
+        else if (viewWidth == width && viewHeight == height)
         {
             context->UpdateSubresource(backBuffer.get(), 0, nullptr, frame.data(), width * 4, 0);
         }
@@ -820,7 +890,19 @@ struct Viewer
             box.back = 1;
             context->CopySubresourceRegion(backBuffer.get(), 0, 0, 0, 0, frameTexture.get(), 0, &box);
         }
-        swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        const HRESULT presentHr = swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        if (FAILED(presentHr))
+        {
+            Log("present failed hr=0x%08lX", (unsigned long)presentHr);
+            if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET)
+            {
+                if (device) Log("device removed reason=0x%08lX", (unsigned long)device->GetDeviceRemovedReason());
+            }
+            // 解码器仍持有这块 device 的纹理和 VideoProcessor，必须一起切到软解再释放。
+            if (useH264) decoder.OnDeviceLost();
+            CloseGraphics();
+            return;
+        }
         presentMs = EpochMsNow() - presentStart;
         frames++;
         lastFrameAt = NowMs();
@@ -853,12 +935,17 @@ struct Viewer
                 netP50 = net[(size_t)((net.size() - 1) * 0.5)];
                 netP95 = net[(size_t)((net.size() - 1) * 0.95)];
             }
-            Log("viewer stats fps=%.1f frames=%lld dropped=%lld p50=%.1f p95=%.1f net_p50=%.1f net_p95=%.1f decode=%.1f convert=%.1f present=%.1f",
-                fps, frames, dropped, p50, p95, netP50, netP95, decodeMs, decoder.lastConvertMs(), presentMs);
+            const char *path = useH264 ? decoder.pathName() : "bgra";
+            Log("viewer stats fps=%.1f frames=%lld dropped=%lld p50=%.1f p95=%.1f net_p50=%.1f net_p95=%.1f decode=%.1f convert=%.1f present=%.1f path=%s backend=%s",
+                fps, frames, dropped, p50, p95, netP50, netP95, decodeMs, decoder.lastConvertMs(), presentMs,
+                path, useH264 ? decoder.backend().c_str() : "");
             // 帧头时间戳来自 WGC 的 SystemRelativeTime，比画面真正画完晚，按它算的端到端年龄
             // 比用户看到的小一截；标题只报采集到收齐的传输段。
-            wchar_t text[160];
-            swprintf(text, 160, L"%ls  传输 %.0f ms  第 95 分位 %.0f ms", baseTitle.c_str(), netP50, netP95);
+            wchar_t text[192];
+            if (useH264)
+                swprintf(text, 192, L"%ls  %ls  传输 %.0f ms  第 95 分位 %.0f ms", baseTitle.c_str(), DecodeLabel(), netP50, netP95);
+            else
+                swprintf(text, 192, L"%ls  传输 %.0f ms  第 95 分位 %.0f ms", baseTitle.c_str(), netP50, netP95);
             SetWindowTextW(hwnd, text);
         }
     }
@@ -1005,7 +1092,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 int main(int argc, char **argv)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    std::string title = "PCWork 观看端", logPath, codec = "bgra";
+    std::string title = "PCWork 观看端", logPath, codec = "bgra", decode = "auto";
     int port = 0;
     int width = 0, height = 0, bridgePort = 0;
     std::string token;
@@ -1017,6 +1104,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--title") && i + 1 < argc) title = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) logPath = argv[++i];
         else if (!strcmp(argv[i], "--codec") && i + 1 < argc) codec = argv[++i];
+        else if (!strcmp(argv[i], "--decode") && i + 1 < argc) decode = argv[++i];
         else if (!strcmp(argv[i], "--width") && i + 1 < argc) width = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--height") && i + 1 < argc) height = atoi(argv[++i]);
     }
@@ -1036,6 +1124,11 @@ int main(int argc, char **argv)
     g_viewer.bridgePort = bridgePort;
     g_viewer.token = token;
     g_viewer.useH264 = codec == "h264";
+    if (!ParseDecodeMode(decode, &g_viewer.decodeMode))
+    {
+        Log("invalid --decode value=%s", decode.c_str());
+        return 2;
+    }
     if (g_viewer.useH264)
     {
         if (width <= 0 || height <= 0)
@@ -1045,13 +1138,20 @@ int main(int argc, char **argv)
         }
         g_viewer.sourceWidth = width;
         g_viewer.sourceHeight = height;
-        if (!g_viewer.decoder.Start(width, height))
+        g_viewer.decoder.SetLog([](const char *line) { Log("%s", line); });
+        // 硬件解码和呈现共用一块 device，必须在解码器启动前建好。
+        if (!g_viewer.CreateDevice())
+        {
+            Log("d3d11 device unavailable");
+            return 2;
+        }
+        if (!g_viewer.decoder.Start(width, height, g_viewer.decodeMode, g_viewer.device.get(), g_viewer.context.get()))
         {
             Log("h264 decoder start failed");
             return 2;
         }
     }
-    Log("viewer start port=%d codec=%s", port, g_viewer.useH264 ? "h264" : "bgra");
+    Log("viewer start port=%d codec=%s decode=%s", port, g_viewer.useH264 ? "h264" : "bgra", decode.c_str());
 
     WNDCLASSEXW cls = {};
     cls.cbSize = sizeof(cls);
@@ -1097,8 +1197,8 @@ int main(int argc, char **argv)
     }
 done:
     g_viewer.CloseConnection();
-    g_viewer.CloseGraphics();
     g_viewer.decoder.Stop();
+    g_viewer.CloseGraphics();
     Log("viewer stop frames=%lld dropped=%lld", g_viewer.frames, g_viewer.dropped);
     if (g_log) fclose(g_log);
     WSACleanup();
