@@ -63,17 +63,27 @@ internal static partial class HelperStub
 
     private static void TypeText(string text)
     {
-        foreach (char c in text)
+        if (string.IsNullOrEmpty(text)) return;
+        // SendInput 按数组顺序注入，不需要逐字符等待；逐字 Sleep 8ms 会把长文本拉成几秒，
+        // 同一条管道上的点击与移动只能排在后面。分批只为不让一次调用占满输入队列。
+        const int batch = 64;
+        for (int offset = 0; offset < text.Length; offset += batch)
         {
-            INPUT[] inputs = new INPUT[2];
-            inputs[0].type = INPUT_KEYBOARD;
-            inputs[0].u.ki.wScan = c;
-            inputs[0].u.ki.dwFlags = KEYEVENTF_UNICODE;
-            inputs[1].type = INPUT_KEYBOARD;
-            inputs[1].u.ki.wScan = c;
-            inputs[1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-            Thread.Sleep(8);
+            int count = Math.Min(batch, text.Length - offset);
+            INPUT[] inputs = new INPUT[count * 2];
+            for (int i = 0; i < count; i++)
+            {
+                char c = text[offset + i];
+                inputs[i * 2].type = INPUT_KEYBOARD;
+                inputs[i * 2].u.ki.wScan = c;
+                inputs[i * 2].u.ki.dwFlags = KEYEVENTF_UNICODE;
+                inputs[i * 2 + 1].type = INPUT_KEYBOARD;
+                inputs[i * 2 + 1].u.ki.wScan = c;
+                inputs[i * 2 + 1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            }
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent != (uint)inputs.Length)
+                Log("SendInput type failed sent=" + sent + " expected=" + inputs.Length + " err=" + Marshal.GetLastWin32Error());
         }
     }
 

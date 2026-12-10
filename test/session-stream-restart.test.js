@@ -191,3 +191,31 @@ test('主动换流参数只按一次重建，旧流关闭不触发重启', async
   assert.equal(streams.length, 2, '主动关闭旧流的 onExit 不应再拉起第三条流')
   assert.equal(launches.length, 2)
 })
+
+test('原生观看端开着时不计为空闲，关掉后才收流', async (t) => {
+  const streams = []
+  const viewerPid = FAKE_PID + 7
+  const { sessions } = await makeSessions(t, {
+    createStream: (params) => {
+      const stream = new FakeStream(streams.length, params)
+      streams.push(stream)
+      return stream
+    },
+    launchStream: async () => ({ pid: FAKE_PID }),
+    spawnViewer: () => viewerPid,
+    isViewerAlive: async (pid) => pid === viewerPid,
+    streamIdleTickMs: 20,
+    streamIdleStopMs: 40,
+  })
+  attachPreviewStream(sessions)
+  await until(() => streams.length === 1 && streams[0].alive)
+  const opened = await sessions.openViewer({ userInitiated: true })
+  assert.equal(opened.ok, true)
+
+  // 空闲阈值早已越过，但观看端进程还在，流不能收
+  await new Promise((resolve) => setTimeout(resolve, 140))
+  assert.equal(streams[0].closed, false)
+
+  await sessions.closeViewer()
+  await until(() => streams[0].closed === true, 2000)
+})

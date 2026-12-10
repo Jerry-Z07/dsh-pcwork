@@ -14,6 +14,7 @@
 #include <windowsx.h>
 #include <cstdio>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <set>
@@ -329,6 +330,8 @@ struct Viewer
             closesocket(conn);
             conn = INVALID_SOCKET;
         }
+        // 旧连接可能停在一帧中间：残字节带进下一次连接会被当成新流的帧头，之后再也对齐不了。
+        recvBuffer.clear();
     }
 
     void CloseGraphics()
@@ -501,10 +504,34 @@ struct Viewer
         clipboardReady = true;
     }
 
-    /** 桥回来的行目前只有剪贴板：c 后面跟 UTF-16 码元的十六进制，只有 c 表示清空。 */
+    /** 桥回来的行：c 剪贴板、p 原帧端口、g 桌面尺寸；p 后面只有端口，g 后面是宽高。 */
     void HandleBridgeLine(const std::string &line)
     {
-        if (line.empty() || line[0] != 'c' || (line.size() > 1 && line[1] != ' ')) return;
+        if (line.empty()) return;
+        if (line[0] == 'p' && (line.size() == 1 || line[1] == ' '))
+        {
+            const int next = atoi(line.c_str() + 1);
+            if (next > 0 && next <= 65535 && next != port)
+            {
+                Log("stream port %d -> %d", port, next);
+                port = next;
+                CloseConnection();
+                lastConnectAt = 0;
+            }
+            return;
+        }
+        if (line[0] == 'g' && (line.size() == 1 || line[1] == ' '))
+        {
+            int width = 0, height = 0;
+            if (sscanf(line.c_str(), "g %d %d", &width, &height) == 2
+                && width > 0 && height > 0 && width <= 8192 && height <= 8192)
+            {
+                sourceWidth = width;
+                sourceHeight = height;
+            }
+            return;
+        }
+        if (line[0] != 'c' || (line.size() > 1 && line[1] != ' ')) return;
         std::wstring text;
         size_t i = 1;
         while (i < line.size())

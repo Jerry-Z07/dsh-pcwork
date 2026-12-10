@@ -118,3 +118,29 @@ test('桌面没开时也回生效码率：按配置的桌面尺寸推算，填�
   await sessions.setStream({ bitrate: 20_000_000 })
   assert.equal((await sessions.status({ touch: false })).stream.settings.bitrate, 20_000_000)
 })
+
+test('窗口模式下 agent 开观看端会留下面板能读到的请求', async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-request-'))
+  const options = resolveOptions(new Config({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordMode: 'none',
+    userName: 'viewer-request-test',
+  }))
+  const sidecar = {
+    sessionId: 1,
+    closed: false,
+    onExit: () => () => {},
+    async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
+  }
+  const sessions = new SessionManager(stubCtx(), options, { sidecar })
+  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+
+  const denied = await sessions.openViewer()
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'user_required')
+  assert.equal(denied.requested, true)
+  const status = await sessions.status({ touch: false })
+  assert.equal(typeof status.viewerRequest?.at, 'number')
+  assert.ok(status.viewerRequest.at > 0)
+})

@@ -139,6 +139,62 @@ test('连续鼠标移动只投递最新位置，不在队列里堆积', async (t
   ])
 })
 
+test('慢输入下点击不会越过它前面的移动，后续移动排在点击之后', async (t) => {
+  const calls = []
+  const bridge = createViewerBridge({
+    input: async (action, params) => {
+      calls.push({ action, ...params })
+      await delay(20)
+      return { ok: true }
+    },
+  })
+  const { port, token } = await bridge.open()
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\n`)
+  await delay(50)
+
+  socket.write('m 10 10\n')
+  await delay(5)
+  socket.write('d 0\nm 20 20\n')
+  await delay(150)
+  assert.deepEqual(calls, [
+    { action: 'move', x: 10, y: 10 },
+    { action: 'mousedown', x: 10, y: 10, button: 'left' },
+    { action: 'move', x: 20, y: 20 },
+  ])
+})
+
+test('流重启后把新端口与桌面尺寸推给观看端', async (t) => {
+  const { bridge, port, token } = await setup()
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  await delay(50)
+
+  bridge.setStreamPort(47001)
+  bridge.setDesktopSize(1920, 1080)
+  assert.equal(await reader.next(), 'p 47001')
+  assert.equal(await reader.next(), 'g 1920 1080')
+})
+
+test('连接前设置的端口与尺寸在认证通过后补发', async (t) => {
+  const { bridge, port, token } = await setup()
+  t.after(() => bridge.close())
+  bridge.setStreamPort(47002)
+  bridge.setDesktopSize(1280, 800)
+
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  assert.equal(await reader.next(), 'p 47002')
+  assert.equal(await reader.next(), 'g 1280 800')
+})
+
 test('文本按 UTF-16 码元还原后整行投递', async (t) => {
   const { bridge, calls, port, token } = await setup()
   t.after(() => bridge.close())
