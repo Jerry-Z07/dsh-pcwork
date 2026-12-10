@@ -217,6 +217,8 @@ struct Viewer
     std::set<UINT> forwardedKeys;
     UINT_PTR textTimer = 0;
     std::string inputBuffer;
+    // 已经发给输入桥的观看端状态；重连或路径变化时与它比较后再发。
+    std::string viewerStatusLine;
     DWORD clipboardSeq = 0;
     bool clipboardReady = false;
     double lastClipboardAt = 0;
@@ -417,11 +419,13 @@ struct Viewer
             closesocket(candidate);
             return;
         }
+        viewerStatusLine.clear();
         input = candidate;
         // 新连接从当前剪贴板重新记基线，断开期间的改动不回放。
         clipboardReady = false;
         inputBuffer.clear();
         Log("bridge connected 127.0.0.1:%d", bridgePort);
+        UpdateViewerStatus();
     }
 
     /** 桥按行读文本命令，一行一条；发送失败就断开，下一帧重连。 */
@@ -433,6 +437,7 @@ struct Viewer
         {
             closesocket(input);
             input = INVALID_SOCKET;
+            viewerStatusLine.clear();
         }
     }
 
@@ -445,6 +450,34 @@ struct Viewer
         va_end(args);
         if (size <= 0 || size >= (int)sizeof(line)) return;
         SendRaw(std::string(line, (size_t)size) + "\n");
+    }
+
+    /** 把实际解码路径回传给输入桥，宿主 viewerStatus 据此报 decode、backend 与回退原因。 */
+    void UpdateViewerStatus()
+    {
+        if (!useH264 || input == INVALID_SOCKET) return;
+        std::string line = "s path=";
+        line += decoder.pathName();
+        if (!decoder.backend().empty())
+        {
+            line += " backend=";
+            line += decoder.backend();
+        }
+        if (!decoder.fallbackReason().empty())
+        {
+            line += " reason=";
+            line += decoder.fallbackReason();
+        }
+        line += '\n';
+        if (line == viewerStatusLine) return;
+        if (send(input, line.c_str(), (int)line.size(), 0) != (int)line.size())
+        {
+            closesocket(input);
+            input = INVALID_SOCKET;
+            viewerStatusLine.clear();
+            return;
+        }
+        viewerStatusLine = line;
     }
 
     /** 文本按 UTF-16 码元发一行，和桥的按行协议对应。 */
@@ -616,6 +649,7 @@ struct Viewer
                 closesocket(input);
                 input = INVALID_SOCKET;
                 inputBuffer.clear();
+                viewerStatusLine.clear();
                 return;
             }
             inputBuffer.append(chunk, (size_t)received);
@@ -624,6 +658,7 @@ struct Viewer
                 closesocket(input);
                 input = INVALID_SOCKET;
                 inputBuffer.clear();
+                viewerStatusLine.clear();
                 return;
             }
         }
@@ -754,6 +789,7 @@ struct Viewer
         setsockopt(candidate, SOL_SOCKET, SO_RCVTIMEO, (const char *)&receiveTimeout, sizeof(receiveTimeout));
         // 新连接对应一次新的出流序列：重建解码器，分辨率变化或硬件失败都在这里重新判定。
         if (useH264 && everConnected) decoder.Restart();
+        UpdateViewerStatus();
         everConnected = true;
         conn = candidate;
         // 流只在关键帧带参数集，连上就要求一次，否则要等到下一个关键帧才能解码。
@@ -816,6 +852,7 @@ struct Viewer
                         const double decodeStart = EpochMsNow();
                         const DecodeFrame decoded = decoder.Decode(payload.data(), size, &frame);
                         decodeMs = EpochMsNow() - decodeStart;
+                        UpdateViewerStatus();
                         // 硬解失败切软解后要马上补一个关键帧，否则画面会停到下一个自然 GOP。
                         if (decoder.ConsumeKeyframeRequest() && conn != INVALID_SOCKET)
                         {
@@ -900,6 +937,7 @@ struct Viewer
             }
             // 解码器仍持有这块 device 的纹理和 VideoProcessor，必须一起切到软解再释放。
             if (useH264) decoder.OnDeviceLost();
+            UpdateViewerStatus();
             CloseGraphics();
             return;
         }

@@ -195,6 +195,32 @@ test('连接前设置的端口与尺寸在认证通过后补发', async (t) => {
   assert.equal(await reader.next(), 'g 1280 800')
 })
 
+test('观看端回报的解码路径与回退原因写进桥状态', async (t) => {
+  const { bridge, port, token } = await setup()
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\n`)
+  await delay(50)
+  assert.equal(bridge.state().decode, undefined)
+
+  socket.write('s path=hardware backend=ms-d3d11\n')
+  await delay(50)
+  assert.equal(bridge.state().decode, 'hardware')
+  assert.equal(bridge.state().backend, 'ms-d3d11')
+  assert.equal(bridge.state().fallbackReason, undefined)
+
+  socket.write('s path=software backend=mft-sw reason=process_input_failed (0x80004005)\n')
+  await delay(50)
+  assert.equal(bridge.state().decode, 'software')
+  assert.equal(bridge.state().backend, 'mft-sw')
+  assert.equal(bridge.state().fallbackReason, 'process_input_failed (0x80004005)')
+
+  socket.write('s path=bogus\n')
+  await delay(50)
+  assert.equal(bridge.state().decode, 'software')
+})
+
 test('文本按 UTF-16 码元还原后整行投递', async (t) => {
   const { bridge, calls, port, token } = await setup()
   t.after(() => bridge.close())

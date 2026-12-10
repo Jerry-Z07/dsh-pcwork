@@ -35,3 +35,5 @@
 15. **流重启换原帧端口时，开着的观看端由输入桥原地切过去。** 原帧端口每次启动重新分配；桥在观看端认证后发 `p <port>` 与 `g <width> <height>`，观看端断开旧连接、清掉没收完的半帧字节再连新端口，输入换算用新桌面尺寸。断开时不清接收缓冲会把旧帧残字节当成新流的帧头，之后一直对不齐；只重连不换端口则窗口会停在最后一帧。
 
 16. **原生观看端优先硬件解码，失败必须回退软解。** 先枚举 H.264 硬件解码 MFT；没有可用的硬件 MFT 时，接受带 `MF_SA_D3D11_AWARE` 的 MFT 并给它 `IMFDXGIDeviceManager`。解码表面留在 GPU：NV12 纹理经 `ID3D11VideoProcessor` 转 BGRA 后直接交给交换链，不回读 CPU。设备要带 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` 并开启 multithread protection。初始化、异步事件、输出类型协商、解码或呈现失败都要回退同步软解，并在 `viewer.log` 写 `decode path=software reason=…`；`--decode auto|hardware|software` 只用于 A/B 与回退验证。
+
+17. **两套观看端共用状态字段、关键帧与输入语义。** 原生 `viewerStatus` 报 `transport=raw`、`decode=hardware|software|none`、`backend` 与 `fallbackReason`，路径由观看端经输入桥的 `s path=…` 行回传；网页端报 `transport=webrtc|websocket`、`decode=webrtc|webcodecs`、`fallbackReason`（`onPath` 的第二个参数），不把浏览器内部后端写成 `hardware`。关键帧请求仍按第 5 条走同一个流进程：原生连上和硬解回退后各发一字节，网页轨道打开后发一字节，NVENC 在下一帧强制 IDR，其它编码器仍靠 2 秒 GOP。原生输入桥把 `m/d/u/w/k/K/t` 映射到宿主的 `move/mousedown/mouseup/wheel/keydown/keyup/type`，网页端走同一组动作。

@@ -54,6 +54,7 @@ public:
     DecodePath path() const { return path_; }
     const char *pathName() const;
     const std::string &backend() const { return backend_; }
+    const std::string &fallbackReason() const { return fallbackReason_; }
     bool hardware() const { return path_ == DecodePath::Hardware; }
     // 回退后向流请求关键帧；观看端读完即清。
     bool ConsumeKeyframeRequest();

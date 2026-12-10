@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
-import { SessionManager } from '../lib/session.js'
+import { SessionManager, viewerStatusFields } from '../lib/session.js'
 import { DesktopLease } from '../lib/lease.js'
 import { packageRoot } from '../test-support/harness.js'
 
@@ -143,4 +143,17 @@ test('窗口模式下 agent 开观看端会留下面板能读到的请求', asyn
   const status = await sessions.status({ touch: false })
   assert.equal(typeof status.viewerRequest?.at, 'number')
   assert.ok(status.viewerRequest.at > 0)
+})
+
+test('观看端状态统一报 transport、decode、backend 与回退原因', () => {
+  assert.deepEqual(
+    viewerStatusFields({ decode: 'hardware', backend: 'ms-d3d11' }, true),
+    { transport: 'raw', decode: 'hardware', backend: 'ms-d3d11' },
+  )
+  assert.deepEqual(
+    viewerStatusFields({ decode: 'software', backend: 'mft-sw', fallbackReason: 'forced' }, true),
+    { transport: 'raw', decode: 'software', backend: 'mft-sw', fallbackReason: 'forced' },
+  )
+  assert.deepEqual(viewerStatusFields(undefined, true), { transport: 'raw', decode: 'unknown' })
+  assert.deepEqual(viewerStatusFields({ decode: 'hardware' }, false), {})
 })
