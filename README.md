@@ -8,6 +8,7 @@
     <img src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.1-5b8def" alt="DSH 0.2.2-rc.1 或更高">
     <img src="https://img.shields.io/badge/Node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js ^22.19.0 或 >=24.0.0">
     <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0">
+    <a href="https://dsh-plugin.org/plugins/jerry-z07/dsh-pcwork"><img src="https://dsh-plugin.org/badges/listed.svg" alt="Listed on dsh-plugin.org"></a>
   </p>
 </div>
 
