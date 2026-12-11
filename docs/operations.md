@@ -41,7 +41,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 - `child_session_occupied`：名额正被别的程序或用户占用，也可能是自己在设置页的「高级」选项卡打开「关闭时保留子会话」（`keepSessionWhenClosed`）留下的断开会话。先断开或关闭占用方；自己留下时用 `pcwork-session-ctl.exe logoff --expect <会话号> --wait-ms 15000` 注销。
 - `child_session_ghost`：会话表里查不到占用方，但名额还没释放。重启电脑后再试。
 
-在设置页的「高级」选项卡打开「强制接管被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
+在设置页的「高级」选项卡打开「强制关闭被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
 
 「关闭时保留子会话」（`keepSessionWhenClosed`）是排障开关。打开后 `close` 保留的子会话不会在下次 `open` 时被重连或自动注销，会一直占着名额；插件只报 `child_session_occupied`，不会误连或误杀。把选项关掉只避免之后继续保留，当前会话仍需注销或重启电脑。
 
@@ -54,7 +54,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 ### 应用与桌面
 
 - 打包应用（Win11 计算器、设置、记事本、画图、照片）在独立桌面里由启动器激活，激活后用 `pcwork_ui probe` 判断能否按元素操作。Windows 11 记事本（窗口类 `Notepad`）实测有 61 个节点的完整树；计算器（窗口类 `ApplicationFrameWindow`）在 Medium helper 下实测 95 个节点，都能走 UIA。只有 probe 报 `rich=false` 或节点极少的窗口才按矩形中心点，或先用 `pcwork_exec` 找命令行等价物。原生 Win32、WinForms、WPF、经典 Chromium 窗口不受影响。
-- 独立桌面里的普通程序权限较低，写不进普通目录；启动器投递的会话服务与桌面服务是 Medium。插件会给 `logDir`、`browserProfileDir` 打低完整性标签，其它目录不保证。
+- 独立桌面里的普通程序权限较低，写不进普通目录；启动器投递的会话服务与桌面服务是 Medium。插件会给 `logDir`、`browserProfileDir` 打低完整性标签，其他目录不保证。
 - 任务管理器、管理员程序这类高完整性窗口只能靠提权代理。每会话只能有一个，管道只开一个实例。代理是 UAC 起的独立进程，插件不杀它。
 
 ### 会话与生命周期
@@ -69,7 +69,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 
 - 接手页只覆盖页面视口：浏览器自己的地址栏、标签页、文件选择器、WebAuthn / 证书选择弹窗不在画面里。票据 10 分钟，同一时刻一个用户，过期就重新 `handoff`。
 - 独立桌面的画面优先走 WebRTC，H.264 / HEVC / AV1 都走这条路；浏览器解不了当前编码器或 ICE 不通时用 `stream.ws` 加 WebCodecs，带宽与延迟按后者算。媒体通道中途掉线时画面自动切到兼容模式，等下一个关键帧恢复。
-- 桌面接手页给整块桌面，但页面本身没有提权通道：任务管理器、管理员程序在接手页里点不动。agent 可以用 `pcwork_exec { elevated: true }` 启动管理员命令；程序自己弹出的 UAC 提示会以安全桌面覆盖接手页，可以直接点击和输入。交接期间 `pcwork_exec` 不挡，命令的窗口操作可能与用户抢。
+- 桌面接手页给整块桌面，但页面本身没有提权通道：任务管理器、管理员程序在接手页里点不动。agent 可以用 `pcwork_exec { elevated: true }` 启动管理员命令；程序自己弹出的 UAC 提示会以安全桌面覆盖接手页，可以直接点击和输入。接手期间 `pcwork_exec` 不挡，命令的窗口操作可能与用户抢。
 - `--remote-debugging-port` 只绑 `127.0.0.1`，但 Windows 的 loopback 跨会话可达。主桌面任何进程都能连上去，用完 `pcwork_browser close`，不要把带端口的浏览器留在那里。
 - 子会话里的浏览器继承同一份 HKCU 代理设置。`ProxyServer=127.0.0.1:80` 不可用时会 `net::ERR_TUNNEL_CONNECTION_FAILED`，需要单独给 `--proxy-server` 或 `--no-proxy-server`。
 - 浏览器运行在子会话里，注销子会话会一起结束它；`pcwork_browser close` 先发 WM_CLOSE，让 Chrome 正常退出刷 profile，退不掉才强杀进程树。

@@ -8,7 +8,7 @@
 
 ```text
 PCWork/
-├─ lib/ 插件主体，62 个文件，按职责分十组
+├─ lib/ 插件主体，65 个文件，按职责分十组
 ├─ native/ 原生程序源码，构建产物写 native/out
 │  ├─ sidecar/ session/ helper/ launch/ desktop/ encode/ viewer/ 七个 exe 的源码
 │  ├─ common/ 各 exe 共用的 JSON、令牌与覆盖窗口源码，跟随各 exe 一起编译
@@ -31,12 +31,12 @@ PCWork/
 
 ```text
 lib/
-├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.settings.js
+├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.settings.js prompt.js
 ├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js skill.js ui-tree.js
 ├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js
 ├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js native-stage.js integrity.js lease.js
 ├─ 预览流：preview-page.js stream.js stream-probe.js webrtc.js ws.js decode-backpressure.js mirror.js
-├─ 接手：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js
+├─ 接手：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js viewer-bridge.js
 ├─ 浏览器：browser.js browser-session.js cdp.js
 ├─ 主桌面：desktop.js desktop-guard.js grants.js secure-desktop.js
 ├─ 安装与就绪：readiness.js setup.js setup-install.js

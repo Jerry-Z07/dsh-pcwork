@@ -4,12 +4,12 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 | 工具 | 用途 |
 | --- | --- |
-| `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
+| `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能打开、缺什么、下一步做什么。 |
 | `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
 | `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
-| `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令与等界面不用它。 |
-| `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
-| `pcwork_browser` | 打开、关闭、查看或交接浏览器。默认在独立桌面，`desktop: "main"` 在宿主会话里开，`visible: false` 无头。 |
+| `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
+| `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
+| `pcwork_browser` | 打开、关闭、查看浏览器，或交给用户接手。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
@@ -17,24 +17,24 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_grant` | 签发、查看或撤销主桌面授权，供子代理使用主桌面时携带。 |
 | `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
 | `pcwork_preview` | 返回实时预览地址。 |
-| `pcwork_viewer` | 在宿主桌面打开原生观看端窗口，画面直连独立桌面；输入经插件投递。 |
+| `pcwork_viewer` | 在主桌面打开原生观看端窗口，画面直连独立桌面；输入经插件投递。 |
 
 每个工具的参数、回包、通道选择与主桌面规则见下文。
 
-## 开桌面之前
+## 打开独立桌面之前
 
-插件向模型注册一条 `pcwork-desktop` 技能，说明这块桌面什么时候值得开、开之前要确认什么。本会话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试即可。技能没注册成功、或这个会话里没有 `skill` 工具时，这道检查自动关闭：拦下来也没有可加载的条目。
+插件向模型注册一个 `pcwork-desktop` 技能，说明什么时候值得打开独立桌面、打开前要确认什么。本次对话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试。技能没注册成功、或这次对话里没有 `skill` 工具时，这道检查自动关闭：拦下也没有可加载的条目。
 
-系统提示里常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 的交接用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定开桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。
+系统提示常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。
 
 ## 原生观看端
 
-`pcwork_viewer { action: "open" }` 在宿主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认之前窗口不会出现。
+`pcwork_viewer { action: "open" }` 在主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认后窗口才出现。
 
-- 输入走插件：窗口里的键鼠事件经本机回环桥回到插件，再按 `pcwork_input` 那条通道投递，所以会话闸门、完整性判断与安全桌面规则与工具调用一致。窗口本身不注入任何输入。鼠标按钮按 `0=左、1=右、2=中` 投递。
+- 输入走插件：窗口里的键鼠事件经本机回环桥回到插件，再按 `pcwork_input` 那条通道投递，所以会话闸门、完整性判断与安全桌面规则都跟工具调用一致。窗口本身不注入任何输入。鼠标按钮按 `0=左、1=右、2=中` 投递。
 - 控制权一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户，窗口右下角的按钮变成「交还桌面」；此时 agent 的非只读动作回 `awaiting_user`。点「交还桌面」或关掉窗口，控制权回到 agent，按钮变回「继续操作」。
 - 普通按键与中文由本机输入法组合，组合窗与候选窗按独立桌面里的光标位置显示在画面里；方向键、`Enter`、`Tab`、`Esc`、功能键与修饰键按虚拟键投递。Win 键组合可能先被本机接住，Ctrl+Alt+Del 不能注入。
-- 宿主与独立桌面的剪贴板只同步纯文本，双向生效；超过 4096 个字符或图片等非文本内容不同步。
+- 主桌面与独立桌面的剪贴板只同步纯文本，双向生效；超过 4096 个字符或图片等非文本内容不同步。
 - 标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口等于把控制权交还 agent，不影响独立桌面；`pcwork_session close` 会一并关掉观看端。
 
 ## 回包与原因码
@@ -58,9 +58,9 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 | 原因码 | 处理 |
 | --- | --- |
-| `stale` | 重新抓画面或重新取界面树 |
+| `stale` | 重新截取画面或重新读取界面树 |
 | `blocked` | 看 `detail`，换通道或重试 |
-| `desktop_hidden` | 控制台锁屏或窗口不可见，画面抓不到：解锁或还原后再试 |
+| `desktop_hidden` | 控制台锁屏或窗口不可见，画面截不到：解锁或还原后再试 |
 | `needs_confirmation` | 让用户确认后按提示重试，附 `risk.category` |
 | `desktop_unsupported` | 该桌面不支持这个动作 |
 | `awaiting_user` | 用户正在画面里操作，等用户脱离或交还后再执行 |
@@ -68,9 +68,9 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `user_timeout` | 用户没有回来，继续等待或取消 |
 | `token_rejected` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、过期或次数用尽，重新签发 |
 
-独立桌面里焦点窗口的输入法声明会处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
+独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
 
-企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或接管会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
+企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或操作会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
 
 ## 多步操作
 
@@ -99,11 +99,11 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 投递前核对目标会话不是用户此刻的桌面会话：对不上回 `session_is_host_desktop`，宿主会话未知回 `host_session_unknown`，两种都不起进程。老启动器不报宿主会话，升级后要先重装一次启动器。
 
-应用自己触发的 UAC 提示出现在发起提权的那个会话的 Winlogon 桌面上：控制台会话里的提权在控制台显示，虚拟桌面里的提权在虚拟桌面显示，两边互不可见。子会话里的 UAC 出现时，预览面会盖一层安全桌面，可以移动鼠标、点击和输入；控制台会话的 UAC 由用户在主桌面处理。`pcwork_snapshot` 在子会话 UAC 活动期间优先返回这一帧。
+应用自己触发的 UAC 提示出现在发起提权的那个会话的 Winlogon 桌面上：控制台会话里的提权在主桌面显示，独立桌面里的提权在独立桌面显示，两边互不可见。子会话里的 UAC 出现时，预览面会盖一层安全桌面，可以移动鼠标、点击和输入；控制台会话的 UAC 由用户在主桌面处理。`pcwork_snapshot` 在子会话 UAC 活动期间优先返回这一帧。
 
 ### 高权限窗口输入
 
-前台窗口属于 High 进程时，普通 helper 的 `SendInput` 会被 UIPI 丢掉：调用回成功，桌面没有反应。插件会自动改走会话内的 High 中继，回包里的 `channel` 是 `high`。目标点落在提权窗口上的点击与滚轮同样改走这里；纯移动光标不受目标窗口影响，只有前台是提权窗口时才换通道。
+前台窗口属于 High 进程时，普通 helper 的 `SendInput` 会被 UIPI 丢掉：调用回成功，桌面没有反应。插件会自动改走会话内的 High 中继，回包里的 `channel` 是 `high`。目标点落在提权窗口上的点击与滚轮同样改走这条通道；纯移动光标不受目标窗口影响，只有前台是提权窗口时才换通道。
 
 `pcwork_input { elevated: true }` 强制走这条通道，用于任务管理器这类高完整性窗口。首次调用会在子会话里起一个常驻中继，之后输入经文件队列投递。中继在每条命令前核对桌面：只要当前桌面上出现别的会话的窗口，就回 `elevated_input_wrong_session`，不发出任何键鼠；子会话没有前台窗口时回 `elevated_input_no_foreground`。
 
@@ -154,7 +154,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 
 基本规则：
 
-- 第一次键鼠操作要带 `allowTakeover: true`，一次连续操作空闲 60 秒内有效。
+- 第一次键鼠操作要带 `allowTakeover: true`，之后一次连续操作在空闲 60 秒内有效。
 - 一次 `snapshot` 或 `lease` 换一段租约，绑 `hwnd` 与 `pid`，最多 12 个动作或 30 秒。用户动键鼠立即回 `preempted`。
 - 动作文本命中付款、登录、账户、系统四类词时回 `needs_confirmation`，不执行。
 - 高完整性窗口需要一次 UAC 提权，先询问用户，再带 `allowElevate: true` 重试。
@@ -164,16 +164,16 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 <details>
 <summary>主桌面详细规则</summary>
 
-- `pcwork_ui probe` 找窗口，拿到 `hwnd` 后用 `pcwork_snapshot { desktop: "main", hwnd }` 只抓这个窗口。默认走 WGC，被遮挡也能抓；失败退 PrintWindow 并把 `degraded` 置真。回包带 `origin`、`clientOrigin`、`clientSize` 与 `dpiScale`，像素换算按这三个值算，不要假定 100%。
+- `pcwork_ui probe` 找窗口，拿到 `hwnd` 后用 `pcwork_snapshot { desktop: "main", hwnd }` 只截取这个窗口。默认走 WGC，被遮挡也能截取；失败退 PrintWindow 并把 `degraded` 置真。回包带 `origin`、`clientOrigin`、`clientSize` 与 `dpiScale`，像素换算按这三个值算，不要假定 100%。
 - `pcwork_ui tree/click/dblclick/focus/select/set/get/wait` 走 UIA 语义档：`click` 依次试 `Invoke`、`Toggle`、`SelectionItem`，`focus` 与 `select` 只走对应模式，不碰前台。元素自己没有模式时才退回矩形中心像素点击。
 - `pcwork_input` 的坐标档支持 `lane: auto | automation | pen | message | foreground`。`pen` 会把后台窗口提到前台，默认拒绝，要显式给 `allowForeground: true`；`message` 只在目标已是前台时可用。文字输入默认走 `foreground`：`message` 把 `WM_CHAR` 直接投给顶层窗口，Chromium 与 Electron 收到后会按当前键盘布局重新翻译，非 ASCII 变成乱码，WinUI 控件则直接丢弃。
 - 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
-- `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作配额。用户点「继续」后重新抓画面换新的 `observationId`，旧 token 与坐标全部作废。它只做交接：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有牌子在等用户、又没写 `reason` 的调用会被拒。
-- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给 lead → lead 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ lead 把 token 发回子代理。卡上还有「本会话内始终允许」，范围按当时那张卡封顶，记录只在内存里。
-- `mint` 只给主 agent 用。用户拒绝是 `consent_denied`，宿主没有可询问的界面是 `consent_unavailable`，`target` 不是本会话的子孙是 `target_unknown`，动作不在令牌范围是 `action_not_grantable`。
+- `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作额度。用户点「继续」后重新截取画面换新的 `observationId`，旧 token 与坐标全部作废。它只把桌面交给用户：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有状态牌在等用户、又没写 `reason` 的调用会被拒。
+- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 agent → 主 agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 agent 把 token 发回子代理。卡上还有「本会话内始终允许」，范围按当时那张卡封顶，记录只在内存里。
+- `mint` 只给主 agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。
 - 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
-- 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在宿主会话里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。
+- 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在主桌面里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。
 
 </details>
 
@@ -186,9 +186,9 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 | 1 | 命令行 | 能用命令行或脚本完成的，不碰界面 | `pcwork_exec` |
 | 2 | CDP | 网页任务 | `pcwork_browser` + 宿主侧驱动（playwright-cli 或 agent-browser） |
 | 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
-| 4 | 截图 + 坐标 | 画布、自绘界面、老程序，以及上面三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
+| 4 | 截取画面 + 坐标 | 画布、自绘界面、老程序，以及前三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
 
-CDP 的用法：`pcwork_browser` 回包给 `cdpUrl` 与 `attachCommand`，照 `attachCommand` 接上后，把整段流程一次跑完。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
+CDP 的用法：`pcwork_browser` 回包带 `cdpUrl` 与 `attachCommand`，照 `attachCommand` 接上后，把整段流程一次跑完。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
 
 UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
 
