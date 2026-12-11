@@ -216,7 +216,7 @@ const OTHER_CONVERSATION = {
   waitingFor: [],
 }
 
-test('另一个对话开着的桌面：说得出是谁，六个按钮全部让开', () => {
+test('另一个对话开着的桌面：说得出是谁，只有关闭能点', () => {
   const tree = renderPanel({
     state: { ...OPEN_STATE, slot: OTHER_CONVERSATION },
     sessionId: 'conv-a',
@@ -225,11 +225,12 @@ test('另一个对话开着的桌面：说得出是谁，六个按钮全部让�
   assert.equal(lampText(tree), '其他对话占用')
   assert.equal(
     textOf(findAll(tree, byClass('pcw-tv-off'))[0]),
-    '另一个对话正在使用独立桌面（修登录）。等它关闭后再打开。',
+    '另一个对话正在使用独立桌面（修登录）。关闭它会打断那个对话。',
   )
   assert.equal(findAll(tree, byClass('pcw-info-line')).length, 0, '不是自己的桌面，不写会话信息')
   assert.equal(findAll(tree, byClass('pcw-details')).length, 0, '也不是自己的桌面，不展开详细信息')
-  for (const label of ['打开独立桌面', '关闭独立桌面', '截取画面', '打开接手窗口', '打开预览页', '显示画中画']) {
+  assert.equal(buttonNamed(tree, '关闭独立桌面').props.disabled, false, '占着也能强制关闭')
+  for (const label of ['打开独立桌面', '截取画面', '打开接手窗口', '打开预览页', '显示画中画']) {
     assert.equal(buttonNamed(tree, label).props.disabled, true, label)
   }
 })
@@ -240,7 +241,7 @@ test('别的宿主开着桌面时取不到标题，只说被占用', () => {
     sessionId: 'conv-a',
   })
   assert.equal(lampText(tree), '其他对话占用')
-  assert.equal(textOf(findAll(tree, byClass('pcw-tv-off'))[0]), '另一个对话正在使用独立桌面。等它关闭后再打开。')
+  assert.equal(textOf(findAll(tree, byClass('pcw-tv-off'))[0]), '另一个对话正在使用独立桌面。关闭它会打断那个对话。')
 })
 
 test('自己的桌面照常显示，不算被占用', () => {

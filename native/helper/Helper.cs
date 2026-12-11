@@ -128,6 +128,30 @@ internal static partial class HelperStub
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetKeyboardLayout(uint threadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int GetKeyboardLayoutList(int count, IntPtr[] list);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadKeyboardLayoutW(string id, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnloadKeyboardLayout(IntPtr hkl);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("imm32.dll")]
+    private static extern uint ImmGetProperty(IntPtr hkl, uint index);
+
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int count);
@@ -146,6 +170,20 @@ internal static partial class HelperStub
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT ptScreenPos; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GUITHREADINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
@@ -187,6 +225,12 @@ internal static partial class HelperStub
     private const int SM_CYVIRTUALSCREEN = 79;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
+    private const uint WM_INPUTLANGCHANGEREQUEST = 0x0050;
+    private const uint KLF_NOTELLSHELL = 0x0080;
+    private const uint IGP_PROPERTY = 0x00000004;
+    // 置位表示输入法会处理 SendInput 注入的 Unicode（VK_PACKET），文字可能被收进候选框。
+    private const uint IME_PROP_ACCEPT_WIDE_VKEY = 0x00000020;
+    private const string PASS_THROUGH_LAYOUT = "00000409";
 
     private static string _logPath;
     private static string _beaconPath;
@@ -455,6 +499,9 @@ internal static partial class HelperStub
             if (cmd == "cursor")
                 return Reply(id, true, CursorJson());
 
+            if (cmd == "caret")
+                return Reply(id, true, CaretJson());
+
             if (cmd == "move")
             {
                 int x = int.Parse(Json.Str(line, "x") ?? "0");
@@ -482,8 +529,15 @@ internal static partial class HelperStub
             if (cmd == "type")
             {
                 string text = Json.Str(line, "text") ?? "";
-                TypeText(text);
-                return Reply(id, true, "\"length\":" + text.Length);
+                if (text.Length == 0) return Reply(id, true, "\"length\":0");
+                ImeLayoutGuard guard = BeginImeLayoutGuard();
+                try { TypeText(text); }
+                finally { EndImeLayoutGuard(guard); }
+                string body = "\"length\":" + text.Length;
+                // 会吞注入 Unicode 的输入法：switched 表示已临时切走，unmanaged 表示没切成功
+                if (guard != null && guard.Risky)
+                    body += ",\"ime\":" + Str(guard.Switched ? "switched" : "unmanaged");
+                return Reply(id, true, body);
             }
 
             if (cmd == "key")

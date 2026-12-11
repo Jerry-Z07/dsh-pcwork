@@ -9,6 +9,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <imm.h>
 #include <d3d10_1.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
@@ -29,6 +30,7 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "ws2_32.lib")
 
 namespace
@@ -37,6 +39,9 @@ FILE *g_log = nullptr;
 
 // 攒字符的定时器 id，与窗口消息循环里处理的那条对应。
 constexpr UINT_PTR kTextTimerId = 1;
+
+// 控制条按钮的 id，只在本进程的 WM_COMMAND 里用
+constexpr int kControlButtonId = 1;
 
 // 剪贴板只同步纯文本，码元转十六进制后单行约 25KB。
 constexpr size_t kMaxClipboardUnits = 4096;
@@ -158,14 +163,35 @@ bool RecvExact(SOCKET conn, void *buffer, size_t size)
     return true;
 }
 
-// 墙钟毫秒，采集端与观看端在同一台机器上，可直接相减。
-double EpochMsNow()
+/** 控制条用的界面字体：按窗口 DPI 建一次，中文按钮才不会缩成小字 */
+HFONT UiFont(HWND hwnd)
 {
+    static HFONT font = nullptr;
+    static int dpi = 0;
+    const int now = hwnd != nullptr ? (int)GetDpiForWindow(hwnd) : 96;
+    if (font != nullptr && dpi == now) return font;
+    if (font != nullptr) DeleteObject(font);
+    dpi = now;
+    LOGFONTW lf = {};
+    lf.lfHeight = -MulDiv(10, now, 72);
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    lstrcpynW(lf.lfFaceName, L"Microsoft YaHei UI", LF_FACESIZE);
+    font = CreateFontIndirectW(&lf);
+    return font;
+}
+
+// 墙钟毫秒，采集端与观看端在同一台机器上，可直接相减。
+double EpochMsNow(){
     FILETIME ft = {};
     GetSystemTimePreciseAsFileTime(&ft);
     const unsigned long long ticks = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
     return (double)ticks / 10000.0 - 11644473600000.0;
 }
+
+// 控制条是独立于视频窗口的置顶小窗：视频由交换链直接画在客户区，子窗口会被盖住
+LRESULT CALLBACK ControlBarProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
 struct Viewer
 {
@@ -212,10 +238,25 @@ struct Viewer
     int latencyCount = 0;
     int latencyCursor = 0;
     std::wstring baseTitle;
+    // 窗口里的控制权：用户在画面里动手就接管，点「交还桌面」再交回 agent。
+    // 状态由桥的 control 行确认，按钮只是把用户的意图发过去。
+    enum class ControlState { Agent, User };
+    ControlState control = ControlState::Agent;
+    bool controlPending = false;
+    HWND controlBar = nullptr;
+    HWND controlButton = nullptr;
     long long frames = 0;
     std::wstring pendingText;
     std::set<UINT> forwardedKeys;
     UINT_PTR textTimer = 0;
+    // 独立桌面焦点窗口的光标（桌面屏幕像素），从桥的 C 行来；候选窗按它摆在画面里的输入点旁
+    int caretX = 0;
+    int caretY = 0;
+    int caretW = 0;
+    int caretH = 0;
+    bool caretKnown = false;
+    bool caretPending = false;
+    double caretRequestAt = 0;
     std::string inputBuffer;
     // 已经发给输入桥的观看端状态；重连或路径变化时与它比较后再发。
     std::string viewerStatusLine;
@@ -423,6 +464,9 @@ struct Viewer
         input = candidate;
         // 新连接从当前剪贴板重新记基线，断开期间的改动不回放。
         clipboardReady = false;
+        // 旧连接上的光标位置可能已经过期，重新等一次 C 行
+        caretPending = false;
+        caretKnown = false;
         inputBuffer.clear();
         Log("bridge connected 127.0.0.1:%d", bridgePort);
         UpdateViewerStatus();
@@ -438,6 +482,7 @@ struct Viewer
             closesocket(input);
             input = INVALID_SOCKET;
             viewerStatusLine.clear();
+            OnBridgeLost();
         }
     }
 
@@ -450,6 +495,114 @@ struct Viewer
         va_end(args);
         if (size <= 0 || size >= (int)sizeof(line)) return;
         SendRaw(std::string(line, (size_t)size) + "\n");
+    }
+
+    void SendControlLine(const char *line)
+    {
+        SendRaw(std::string(line) + "\n");
+    }
+
+    /** 桥断了：按钮先回到可点状态，重连后桥会补一条 control 行校准 */
+    void OnBridgeLost()
+    {
+        if (!controlPending) return;
+        controlPending = false;
+        UpdateControlBar();
+    }
+
+    /**
+     * 控制条：agent 持有时显示「继续操作」，用户持有时显示「交还桌面」。
+     * 视频由交换链直接画在客户区，控制条必须是独立置顶窗，子窗口会被盖住。
+     */
+    void CreateControlBar(HWND owner)
+    {
+        WNDCLASSEXW cls = {};
+        cls.cbSize = sizeof(cls);
+        cls.lpfnWndProc = ControlBarProc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        cls.lpszClassName = L"PCWorkViewerBar";
+        RegisterClassExW(&cls);
+        controlBar = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                     cls.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10,
+                                     owner, nullptr, cls.hInstance, nullptr);
+        if (controlBar == nullptr)
+        {
+            Log("control bar failed err=%lu", GetLastError());
+            return;
+        }
+        controlButton = CreateWindowExW(0, L"BUTTON", L"继续操作",
+                                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                        0, 0, 10, 10, controlBar,
+                                        (HMENU)(INT_PTR)kControlButtonId, cls.hInstance, nullptr);
+        if (controlButton != nullptr)
+            SendMessageW(controlButton, WM_SETFONT, (WPARAM)UiFont(hwnd), TRUE);
+        UpdateControlBar();
+    }
+
+    /** 控制条跟着窗口右下角走；窗口最小化或隐藏时一起收起 */
+    void LayoutControlBar()
+    {
+        if (controlBar == nullptr || hwnd == nullptr) return;
+        RECT client = {};
+        if (!GetClientRect(hwnd, &client)) return;
+        const int dpi = (int)GetDpiForWindow(hwnd);
+        const int margin = MulDiv(16, dpi, 96);
+        const int width = MulDiv(132, dpi, 96);
+        const int height = MulDiv(38, dpi, 96);
+        POINT at = { client.right - width - margin, client.bottom - height - margin };
+        ClientToScreen(hwnd, &at);
+        SetWindowPos(controlBar, HWND_TOP, at.x, at.y, width, height, SWP_NOACTIVATE);
+        if (controlButton != nullptr)
+            SetWindowPos(controlButton, nullptr, 0, 0, width, height, SWP_NOACTIVATE);
+    }
+
+    void UpdateControlBar()
+    {
+        if (controlButton == nullptr || controlBar == nullptr) return;
+        const wchar_t *text = controlPending
+            ? L"切换中…"
+            : (control == ControlState::User ? L"交还桌面" : L"继续操作");
+        SetWindowTextW(controlButton, text);
+        EnableWindow(controlButton, !controlPending);
+        const bool show = hwnd != nullptr && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        ShowWindow(controlBar, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+        LayoutControlBar();
+    }
+
+    /** 用户第一次在画面里动手：先按用户操作处理，桥回 denied 再退回 agent */
+    void EnsureUserControl()
+    {
+        if (control == ControlState::User || controlPending) return;
+        control = ControlState::User;
+        controlPending = true;
+        SendControlLine("begin");
+        UpdateControlBar();
+    }
+
+    /** 控制条按钮：用户点「继续操作」或「交还桌面」 */
+    void RequestToggle()
+    {
+        if (controlPending) return;
+        controlPending = true;
+        if (control == ControlState::User)
+        {
+            SendControlLine("release");
+        }
+        else
+        {
+            control = ControlState::User;
+            SendControlLine("begin");
+        }
+        UpdateControlBar();
+    }
+
+    void SetControl(ControlState next)
+    {
+        control = next;
+        controlPending = false;
+        UpdateControlBar();
     }
 
     /** 把实际解码路径回传给输入桥，宿主 viewerStatus 据此报 decode、backend 与回退原因。 */
@@ -582,10 +735,81 @@ struct Viewer
         clipboardReady = true;
     }
 
-    /** 桥回来的行：c 剪贴板、p 原帧端口、g 桌面尺寸；p 后面只有端口，g 后面是宽高。 */
+    /** 本机输入法的组合窗与候选窗摆到独立桌面光标旁；坐标按画面缩放换回客户区。 */
+    void ApplyImePosition()
+    {
+        if (!caretKnown || hwnd == nullptr) return;
+        RECT client = {};
+        if (!GetClientRect(hwnd, &client)) return;
+        const int desktopWidth = sourceWidth > 0 ? sourceWidth : (int)width;
+        const int desktopHeight = sourceHeight > 0 ? sourceHeight : (int)height;
+        if (client.right <= 0 || client.bottom <= 0 || desktopWidth <= 0 || desktopHeight <= 0) return;
+        int x = (int)((long long)caretX * client.right / desktopWidth);
+        int y = (int)((long long)caretY * client.bottom / desktopHeight);
+        int lineHeight = (int)((long long)(caretH > 0 ? caretH : 1) * client.bottom / desktopHeight);
+        if (x < 0) x = 0;
+        if (x >= client.right) x = client.right - 1;
+        if (y < 0) y = 0;
+        if (y >= client.bottom) y = client.bottom - 1;
+        HIMC context = ImmGetContext(hwnd);
+        if (context == nullptr) return;
+        COMPOSITIONFORM composition = {};
+        composition.dwStyle = CFS_POINT;
+        composition.ptCurrentPos.x = x;
+        composition.ptCurrentPos.y = y;
+        ImmSetCompositionWindow(context, &composition);
+        CANDIDATEFORM candidate = {};
+        candidate.dwIndex = 0;
+        candidate.dwStyle = CFS_CANDIDATEPOS;
+        // 候选窗画在光标下面一行，别盖住正在输入的位置
+        candidate.ptCurrentPos.x = x;
+        candidate.ptCurrentPos.y = y + lineHeight;
+        ImmSetCandidateWindow(context, &candidate);
+        ImmReleaseContext(hwnd, context);
+    }
+
+    /** 问桥要一次独立桌面光标；窗口没焦点、上一问还没回或间隔太短就不发。 */
+    void PollCaret()
+    {
+        if (hwnd == nullptr || GetFocus() != hwnd) return;
+        if (input == INVALID_SOCKET)
+        {
+            caretPending = false;
+            ConnectInput();
+            return;
+        }
+        if (caretPending) return;
+        const double now = NowMs();
+        if (caretRequestAt > 0 && now - caretRequestAt < 200.0) return;
+        caretRequestAt = now;
+        caretPending = true;
+        SendRaw("y\n");
+    }
+
+    /** 桥回来的行：c 剪贴板、C 光标、p 原帧端口、g 桌面尺寸。 */
     void HandleBridgeLine(const std::string &line)
     {
         if (line.empty()) return;
+        if (line[0] == 'C' && (line.size() == 1 || line[1] == ' '))
+        {
+            caretPending = false;
+            if (line == "C none")
+            {
+                caretKnown = false;
+                return;
+            }
+            int x = 0, y = 0, w = 0, h = 0;
+            if (sscanf(line.c_str(), "C %d %d %d %d", &x, &y, &w, &h) == 4)
+            {
+                caretX = x;
+                caretY = y;
+                caretW = w > 0 ? w : 0;
+                caretH = h;
+                caretKnown = true;
+                ApplyImePosition();
+            }
+            return;
+        }
         if (line[0] == 'p' && (line.size() == 1 || line[1] == ' '))
         {
             const int next = atoi(line.c_str() + 1);
@@ -606,7 +830,21 @@ struct Viewer
             {
                 sourceWidth = width;
                 sourceHeight = height;
+                ApplyImePosition();
             }
+            return;
+        }
+        // 控制权回执：桥在 begin/release 之后回 begun/released，拒绝时回 control <holder> denied
+        if (line == "released" || line == "begun")
+        {
+            SetControl(line == "released" ? ControlState::Agent : ControlState::User);
+            return;
+        }
+        if (line.rfind("control ", 0) == 0)
+        {
+            if (line == "control user") SetControl(ControlState::User);
+            else if (line == "control agent") SetControl(ControlState::Agent);
+            else { controlPending = false; UpdateControlBar(); }
             return;
         }
         if (line[0] != 'c' || (line.size() > 1 && line[1] != ' ')) return;
@@ -650,6 +888,7 @@ struct Viewer
                 input = INVALID_SOCKET;
                 inputBuffer.clear();
                 viewerStatusLine.clear();
+                OnBridgeLost();
                 return;
             }
             inputBuffer.append(chunk, (size_t)received);
@@ -659,6 +898,7 @@ struct Viewer
                 input = INVALID_SOCKET;
                 inputBuffer.clear();
                 viewerStatusLine.clear();
+                OnBridgeLost();
                 return;
             }
         }
@@ -991,6 +1231,7 @@ struct Viewer
     void Step()
     {
         PollClipboard();
+        PollCaret();
         PollInput();
         if (pendingMoveX >= 0)
         {
@@ -1017,8 +1258,33 @@ struct Viewer
 
 Viewer g_viewer;
 
+LRESULT CALLBACK ControlBarProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    switch (message)
+    {
+    case WM_COMMAND:
+        if (LOWORD(wparam) == kControlButtonId && HIWORD(wparam) == BN_CLICKED)
+        {
+            g_viewer.RequestToggle();
+            return 0;
+        }
+        break;
+    // 点按钮不激活控制条：焦点留在视频窗口上，键盘输入才能继续转发
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        return 1;
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    // 用户在画面里动手就接管：第一次点击或按键先把控制权要过来，agent 的动作随即让路
+    if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
+        || message == WM_MOUSEWHEEL || message == WM_KEYDOWN || message == WM_SYSKEYDOWN
+        || message == WM_CHAR)
+        g_viewer.EnsureUserControl();
     switch (message)
     {
     case WM_RBUTTONUP:
@@ -1044,6 +1310,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         g_viewer.pendingMoveX = -1;
         g_viewer.SendMove(point.x, point.y);
         g_viewer.SendButton(true, button);
+        // 点击可能把独立桌面的光标挪到新位置，下一轮立刻重新取
+        g_viewer.caretRequestAt = 0;
         SetCapture(hwnd);
         return 0;
     }
@@ -1103,6 +1371,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         if (ch >= 0x20 && ch != 0x7F) g_viewer.AppendChar(ch);
         return 0;
     }
+    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_COMPOSITION:
+    case WM_IME_NOTIFY:
+        // 组合刚开始或候选窗要出现时，把它摆到独立桌面光标旁
+        g_viewer.ApplyImePosition();
+        return DefWindowProc(hwnd, message, wparam, lparam);
     case WM_TIMER:
         if (wparam == kTextTimerId)
         {
@@ -1110,6 +1384,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
             return 0;
         }
         return DefWindowProc(hwnd, message, wparam, lparam);
+    case WM_SETFOCUS:
+        // 刚拿到键盘焦点：下一轮立刻取一次独立桌面光标
+        g_viewer.caretRequestAt = 0;
+        return 0;
     case WM_KILLFOCUS:
     {
         // 失去焦点时把攒着的字符发掉、按下的键松开，避免远端卡住。
@@ -1118,7 +1396,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         g_viewer.forwardedKeys.clear();
         return 0;
     }
+    case WM_SIZE:
+    case WM_MOVE:
+        g_viewer.UpdateControlBar();
+        g_viewer.ApplyImePosition();
+        return 0;
+    case WM_SHOWWINDOW:
+        g_viewer.UpdateControlBar();
+        return 0;
     case WM_DESTROY:
+        if (g_viewer.controlBar != nullptr) DestroyWindow(g_viewer.controlBar);
+        g_viewer.controlBar = nullptr;
+        g_viewer.controlButton = nullptr;
         PostQuitMessage(0);
         return 0;
     default:
@@ -1219,6 +1508,7 @@ int main(int argc, char **argv)
     }
     g_viewer.hwnd = hwnd;
     ShowWindow(hwnd, SW_SHOW);
+    g_viewer.CreateControlBar(hwnd);
     // 先连输入桥：第一次点击不用等建连，连不上会在下一次输入时重试。
     g_viewer.ConnectInput();
 

@@ -169,6 +169,8 @@
 
 全局只允许一个 active 子会话。只 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 owner 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
 
+桌面归别的对话时，`pcwork_session close` 默认不动它，回 `desktop_busy`，`details.holder` 给出占用者的对话标题与宿主；要关得显式带 `force: true`，它会注销持有者的子会话并打断那个对话正在做的事。面板在占用状态下只保留关闭按钮，确认框写明关的是谁的桌面。租约里没有活持有者（进程已退出、心跳过期）时不需要 `force`，直接收回。
+
 `keepSessionWhenClosed=true` 只用于排障。`close` 仍然关闭侧车，但不调用 `WTSLogoffSession`，被保留的子会话停在断开状态并继续占用唯一名额。插件不会在下次 `open` 时重连它，名额预检会报 `child_session_occupied`；恢复需要人工注销该会话，把选项改回 `false` 只影响之后的 `close`。
 
 ## 埋点

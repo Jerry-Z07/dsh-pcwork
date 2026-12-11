@@ -157,3 +157,39 @@ test('观看端状态统一报 transport、decode、backend 与回退原因', ()
   assert.deepEqual(viewerStatusFields(undefined, true), { transport: 'raw', decode: 'unknown' })
   assert.deepEqual(viewerStatusFields({ decode: 'hardware' }, false), {})
 })
+
+test('另一个对话占着时 close 报 desktop_busy，带 force 才收回租约', async (t) => {
+  const { sessions, options } = await makeSessions(t, ['conv-a'])
+  const holder = new DesktopLease({ dir: options.leaseDir })
+  await holder.take({ owner: 'host', ownerName: 'reviewer/checker', hostSessionId: 'conv-b' })
+
+  await assert.rejects(
+    () => sessions.closeSession(undefined, { sessionId: 'conv-a' }),
+    (error) => {
+      assert.equal(error.code, 'desktop_busy')
+      assert.equal(error.details.holder.hostSessionId, 'conv-b')
+      assert.equal(error.details.holder.ownerName, 'reviewer/checker')
+      assert.equal(error.details.next, 'pcwork_session close force=true')
+      return true
+    },
+  )
+
+  const forced = await sessions.closeSession(undefined, { sessionId: 'conv-a', force: true })
+  assert.equal(forced.ok, true)
+  assert.equal(forced.closed, true)
+  assert.equal(forced.reason, 'closed')
+  const status = await sessions.status({ touch: false })
+  assert.equal(status.slot.mine, false)
+  assert.equal(status.slot.owner, undefined)
+})
+
+test('桌面本来就是这个对话开的，重载后 close 直接收，不用 force', async (t) => {
+  const { sessions, options } = await makeSessions(t, ['conv-a'])
+  const holder = new DesktopLease({ dir: options.leaseDir })
+  await holder.take({ owner: 'host', hostSessionId: 'conv-a' })
+
+  const closed = await sessions.closeSession(undefined, { sessionId: 'conv-a' })
+  assert.equal(closed.ok, true)
+  assert.equal(closed.closed, true)
+  assert.equal((await sessions.status({ touch: false })).slot.owner, undefined)
+})

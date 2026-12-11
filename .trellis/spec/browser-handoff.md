@@ -19,6 +19,7 @@
 11. **人切走就抬键。** 观看页发 `release`（控制消息，不耗令牌桶），`RemoteSession` 在收到 `release`、观看者断开、`end()` 三处调 `sink.release()`；桌面输入汇抬起所有按住的按钮、键与修饰键，`release` 幂等。浏览器输入汇没有可抬的状态，忽略即可。
 13. **桌面接手的指针形状由桌面给。** 观看页每 100 毫秒发 `{type:'cursor'}`，`RemoteSession` 用 `cursorShape` provider 问 helper 的 `cursor` 命令，回 `{type:'cursor',hash,hotspotX,hotspotY,width,height,image}`（PNG base64）；`hash` 与上一次相同不重发，桌面把光标藏起来或查询失败时不回，页面保留上一个形状。页面按热点对齐指针位置本地绘制，指针位置也由页面本地累加，不等帧回显。浏览器接手没有形状来源，用内置箭头。
 12. **两套接手按 `target.kind` 分表。** `#viewerFor(desktop, kind)` 同时比桌面与类别：同一个虚拟桌面上可以并存一个浏览器接手与一个桌面接手，`resume` 只认自己那个，`busy` 只对自己那个成立。`#viewers` 按 ticket 存，不是按桌面存。
+14. **原生观看窗口也是一条控制面，与网页接手互斥。** 窗口控制权在 agent 与 user 之间切换，经输入桥的 `begin` / `release` 同步：用户第一次在画面里点击、滚轮或按键自动转 user，窗口右下角按钮在「继续操作」与「交还桌面」之间切换；窗口关闭或输入桥断开等于交还 agent。窗口保留本机输入法组合，按独立桌面的光标位置摆放组合窗与候选窗：窗口每 200ms 向输入桥要一次 helper 的 `caret`（Win32 光标优先，UIA 文本选区兜底，桌面屏幕像素），换算成客户区坐标后调用 `ImmSetCompositionWindow` / `ImmSetCandidateWindow`。user 持有时 `act` 的非只读动作回 `awaiting_user`，动作执行期间控制权变了回 `preempted`。鼠标按钮两端统一为 `0=左、1=右、2=中`。
 
 ## 症状 → 判读
 
@@ -34,6 +35,7 @@
 | 桌面页显示「这个浏览器不支持 WebCodecs」 | 换 Chrome/Edge；JPEG 观看页（浏览器接手）仍可用 |
 | `resume` 一直 `pending` | 链接还没被打开；提醒用户，票据过期后重新 handoff |
 | 动作回 `awaiting_user` | 桌面正在人工接手；先 `resume`，回来重新 `snapshot` / `tree` |
+| 原生窗口里点右键变成中键或没反应 | 输入桥的按钮表按 `0=左、1=右、2=中` 映射，检查 `lib/viewer-bridge.js` 的 `BUTTONS` |
 | 指针形状不跟着变 | 桌面接手的形状来自 helper 的 `cursor` 命令，先确认 helper 在、`hash` 有变化；浏览器接手固定内置箭头 |
 | 点击位置偏 | 浏览器查 meta 的 `deviceWidth` / `deviceHeight`（CSS px）；桌面查 `#desktop` 的原生尺寸，别按流的分辨率算 |
 | WS 1006 / 1011 | 断开后按 500ms 退避重连；1011 是服务端处理异常，查日志 |

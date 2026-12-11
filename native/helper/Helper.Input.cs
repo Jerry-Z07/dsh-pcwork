@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 
 
 internal static partial class HelperStub
@@ -84,6 +85,181 @@ internal static partial class HelperStub
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
             if (sent != (uint)inputs.Length)
                 Log("SendInput type failed sent=" + sent + " expected=" + inputs.Length + " err=" + Marshal.GetLastWin32Error());
+        }
+    }
+
+    /// <summary>
+    /// 焦点窗口的光标矩形（桌面屏幕像素）：先读 Win32 光标，读不到再用 UIA 焦点元素的文本选区。
+    /// 观看端按这个位置把本机输入法的组合窗与候选窗摆到画面里的输入点旁。
+    /// </summary>
+    private static string CaretJson()
+    {
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground != IntPtr.Zero)
+        {
+            uint pid;
+            uint tid = GetWindowThreadProcessId(foreground, out pid);
+            if (tid != 0)
+            {
+                GUITHREADINFO info = new GUITHREADINFO();
+                info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+                if (GetGUIThreadInfo(tid, ref info) && info.hwndCaret != IntPtr.Zero)
+                {
+                    POINT point = new POINT();
+                    point.X = info.rcCaret.Left;
+                    point.Y = info.rcCaret.Top;
+                    if (ClientToScreen(info.hwndCaret, ref point))
+                    {
+                        int width = info.rcCaret.Right - info.rcCaret.Left;
+                        int height = info.rcCaret.Bottom - info.rcCaret.Top;
+                        if (width < 0) width = 0;
+                        // 有的应用只报光标点，不给行高
+                        if (height <= 0) height = 18;
+                        return CaretJson(point.X, point.Y, width, height, "win32");
+                    }
+                }
+            }
+        }
+        try
+        {
+            AutomationElement focused = AutomationElement.FocusedElement;
+            if (focused != null)
+            {
+                object pattern;
+                if (focused.TryGetCurrentPattern(TextPattern.Pattern, out pattern))
+                {
+                    TextPatternRange[] ranges = ((TextPattern)pattern).GetSelection();
+                    if (ranges != null && ranges.Length > 0)
+                    {
+                        System.Windows.Rect[] rects = ranges[0].GetBoundingRectangles();
+                        if (rects != null && rects.Length > 0)
+                        {
+                            System.Windows.Rect rect = rects[0];
+                            if (!rect.IsEmpty && rect.Height > 0)
+                                return CaretJson(rect.Left, rect.Top, rect.Width, rect.Height, "uia");
+                        }
+                    }
+                }
+                // 没有文本模式时退回焦点元素的矩形：候选窗至少在输入框旁边
+                System.Windows.Rect box = focused.Current.BoundingRectangle;
+                if (!box.IsEmpty && box.Height > 0)
+                    return CaretJson(box.Left, box.Top, box.Width, box.Height, "uia-element");
+            }
+        }
+        catch (Exception error)
+        {
+            Log("caret uia failed: " + error.GetType().Name + ": " + error.Message);
+        }
+        return "\"hasCaret\":false";
+    }
+
+    private static string CaretJson(double x, double y, double width, double height, string via)
+    {
+        return "\"hasCaret\":true,\"x\":" + (int)Math.Round(x) + ",\"y\":" + (int)Math.Round(y)
+            + ",\"width\":" + Math.Max(0, (int)Math.Round(width)) + ",\"height\":" + Math.Max(0, (int)Math.Round(height))
+            + ",\"via\":\"" + via + "\"";
+    }
+
+    // SendInput 的 Unicode 会以 VK_PACKET 进输入法的键事件接收器；声明 ACCEPT_WIDE_VKEY 的
+    // 输入法会把它组合成候选，文字进不了应用。这类输入法前先用非输入法布局落一段字。
+    private sealed class ImeLayoutGuard
+    {
+        public bool Risky;
+        public bool Switched;
+        public IntPtr Original;
+        public IntPtr Target;
+        public IntPtr Loaded;
+        public IntPtr Focus;
+        public uint ThreadId;
+    }
+
+    private static ImeLayoutGuard BeginImeLayoutGuard()
+    {
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero) return null;
+        uint pid;
+        uint tid = GetWindowThreadProcessId(foreground, out pid);
+        if (tid == 0) return null;
+        IntPtr current = GetKeyboardLayout(tid);
+        if (current == IntPtr.Zero) return null;
+        if ((ImmGetProperty(current, IGP_PROPERTY) & IME_PROP_ACCEPT_WIDE_VKEY) == 0) return null;
+        ImeLayoutGuard guard = new ImeLayoutGuard();
+        guard.Risky = true;
+        guard.Original = current;
+        guard.ThreadId = tid;
+        guard.Focus = foreground;
+        GUITHREADINFO info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (GetGUIThreadInfo(tid, ref info) && info.hwndFocus != IntPtr.Zero) guard.Focus = info.hwndFocus;
+        IntPtr target = FindPassThroughLayout(current);
+        if (target == IntPtr.Zero)
+        {
+            // 机器上只装了输入法布局：临时加载美式键盘，输完卸载
+            IntPtr loaded = LoadKeyboardLayoutW(PASS_THROUGH_LAYOUT, KLF_NOTELLSHELL);
+            if (loaded != IntPtr.Zero && (ImmGetProperty(loaded, IGP_PROPERTY) & IME_PROP_ACCEPT_WIDE_VKEY) == 0)
+            {
+                target = loaded;
+                guard.Loaded = loaded;
+            }
+            else if (loaded != IntPtr.Zero)
+            {
+                UnloadKeyboardLayout(loaded);
+            }
+        }
+        if (target == IntPtr.Zero)
+        {
+            Log("ime guard: no pass-through layout");
+            return guard;
+        }
+        guard.Target = target;
+        if (!PostMessageW(guard.Focus, WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, target)
+            || !WaitKeyboardLayout(tid, target, 600))
+        {
+            Log("ime guard: switch failed");
+            if (guard.Loaded != IntPtr.Zero)
+            {
+                UnloadKeyboardLayout(guard.Loaded);
+                guard.Loaded = IntPtr.Zero;
+            }
+            return guard;
+        }
+        guard.Switched = true;
+        return guard;
+    }
+
+    private static void EndImeLayoutGuard(ImeLayoutGuard guard)
+    {
+        if (guard == null || !guard.Switched) return;
+        PostMessageW(guard.Focus, WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, guard.Original);
+        if (!WaitKeyboardLayout(guard.ThreadId, guard.Original, 600)) Log("ime guard: restore failed");
+        if (guard.Loaded != IntPtr.Zero) UnloadKeyboardLayout(guard.Loaded);
+    }
+
+    /** 优先同语言的非输入法布局，其次任意一个不会处理注入 Unicode 的布局 */
+    private static IntPtr FindPassThroughLayout(IntPtr current)
+    {
+        int count = GetKeyboardLayoutList(0, null);
+        if (count <= 0) return IntPtr.Zero;
+        IntPtr[] list = new IntPtr[count];
+        count = GetKeyboardLayoutList(count, list);
+        IntPtr fallback = IntPtr.Zero;
+        for (int i = 0; i < count; i++)
+        {
+            if (list[i] == current) continue;
+            if ((ImmGetProperty(list[i], IGP_PROPERTY) & IME_PROP_ACCEPT_WIDE_VKEY) != 0) continue;
+            if (((long)list[i] & 0xFFFF) == ((long)current & 0xFFFF)) return list[i];
+            if (fallback == IntPtr.Zero) fallback = list[i];
+        }
+        return fallback;
+    }
+
+    private static bool WaitKeyboardLayout(uint tid, IntPtr want, int timeoutMs)
+    {
+        for (int waited = 0; ; waited += 15)
+        {
+            if (GetKeyboardLayout(tid) == want) return true;
+            if (waited >= timeoutMs) return false;
+            Thread.Sleep(15);
         }
     }
 

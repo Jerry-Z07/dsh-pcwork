@@ -233,6 +233,23 @@ test('文本按 UTF-16 码元还原后整行投递', async (t) => {
   assert.deepEqual(calls[0], { action: 'type', text: 'a中' })
 })
 
+test('观看端问光标位置时回桌面像素矩形，拿不到回 C none', async (t) => {
+  let caret = { x: 100, y: 200, width: 2, height: 18 }
+  const { bridge, port, token } = await setup({ caret: async () => caret })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\n`)
+  await delay(50)
+
+  const lines = lineReader(socket)
+  socket.write('y\n')
+  assert.equal(await lines.next(), 'C 100 200 2 18')
+  caret = null
+  socket.write('y\n')
+  assert.equal(await lines.next(), 'C none')
+})
+
 test('票据不对直接断开，不投递任何输入', async (t) => {
   const { bridge, calls, port } = await setup()
   t.after(() => bridge.close())
@@ -334,4 +351,56 @@ test('非文本与超长剪贴板不推送', async (t) => {
   clipboard.state.length = 4097
   clipboard.state.text = ''
   await assert.rejects(reader.next(80), /超时/)
+})
+
+test('右键与中键按观看端的编号映射，不再互相顶替', async (t) => {
+  const { bridge, calls, port, token } = await setup()
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\nm 10 10\n`)
+  await delay(50)
+  calls.length = 0
+
+  await send(socket, ['d 1', 'u 1', 'd 2', 'u 2'], calls, 4)
+  assert.deepEqual(calls[0], { action: 'mousedown', x: 10, y: 10, button: 'right' })
+  assert.deepEqual(calls[1], { action: 'mouseup', x: 10, y: 10, button: 'right' })
+  assert.deepEqual(calls[2], { action: 'mousedown', x: 10, y: 10, button: 'middle' })
+  assert.deepEqual(calls[3], { action: 'mouseup', x: 10, y: 10, button: 'middle' })
+})
+
+test('begin 与 release 转成控制权切换并回执', async (t) => {
+  const seen = []
+  const { bridge, port, token } = await setup({
+    controlHolder: () => 'agent',
+    onControl: async (holder, reason) => {
+      seen.push({ holder, reason })
+      return { ok: true }
+    },
+  })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  assert.equal(await reader.next(), 'control agent')
+
+  socket.write('begin\n')
+  assert.equal(await reader.next(), 'begun')
+  socket.write('release\n')
+  assert.equal(await reader.next(), 'released')
+  assert.deepEqual(seen, [{ holder: 'user', reason: 'viewer' }, { holder: 'agent', reason: 'viewer' }])
+})
+
+test('控制权被拒时把当前持有者推回去，按钮据此复位', async (t) => {
+  const { bridge, port, token } = await setup({
+    onControl: async () => ({ ok: false, holder: 'user' }),
+  })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  socket.write('begin\n')
+  assert.equal(await reader.next(), 'control user')
 })
