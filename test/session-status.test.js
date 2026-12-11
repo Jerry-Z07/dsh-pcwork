@@ -145,6 +145,65 @@ test('窗口模式下 agent 开观看端会留下面板能读到的请求', asyn
   assert.ok(status.viewerRequest.at > 0)
 })
 
+test('接手请求做成答题卡时不再留下面板提示', async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-prompt-'))
+  const options = resolveOptions(new Config({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordMode: 'none',
+    userName: 'viewer-prompt-test',
+  }))
+  const sidecar = {
+    sessionId: 1,
+    closed: false,
+    onExit: () => () => {},
+    async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
+  }
+  const asked = []
+  const prompts = {
+    requestOpen(params) { asked.push(params); return true },
+    cancel() {},
+  }
+  const sessions = new SessionManager(stubCtx(), options, { sidecar, prompts })
+  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+
+  const agent = { id: 'root' }
+  const result = await sessions.openViewer({ agent, reason: '需要你在页面上登录' })
+  assert.equal(result.reason, 'user_required')
+  assert.equal(result.requested, true)
+  assert.match(result.detail, /对话/)
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].agent, agent)
+  assert.equal(asked[0].reason, '需要你在页面上登录')
+  // 卡片已经请过用户，面板不该再标一次入口
+  const status = await sessions.status({ touch: false })
+  assert.equal(status.viewerRequest, undefined)
+})
+
+test('接不下答题卡时请求退回面板提示', async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-fallback-'))
+  const options = resolveOptions(new Config({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordMode: 'none',
+    userName: 'viewer-fallback-test',
+  }))
+  const sidecar = {
+    sessionId: 1,
+    closed: false,
+    onExit: () => () => {},
+    async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
+  }
+  const prompts = { requestOpen: () => false, cancel() {} }
+  const sessions = new SessionManager(stubCtx(), options, { sidecar, prompts })
+  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+
+  const result = await sessions.openViewer({ agent: { id: 'root' } })
+  assert.match(result.detail, /面板/)
+  const status = await sessions.status({ touch: false })
+  assert.equal(typeof status.viewerRequest?.at, 'number')
+})
+
 test('观看端状态统一报 transport、decode、backend 与回退原因', () => {
   assert.deepEqual(
     viewerStatusFields({ decode: 'hardware', backend: 'ms-d3d11' }, true),
