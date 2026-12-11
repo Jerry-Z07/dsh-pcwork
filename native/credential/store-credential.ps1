@@ -7,12 +7,42 @@
 param(
   [string]$Path = (Join-Path $env:USERPROFILE '.dsh\pcwork\credential.dpapi'),
   [string]$Entropy = 'PCWork.v1',
-  [string]$Prompt = 'PCWork 需要用你的 Windows 账户登录独立桌面（密码只以 DPAPI 密文留在本机）'
+  [string]$Prompt = 'PCWork 需要用你的 Windows 账户登录独立桌面（密码只以 DPAPI 密文留在本机）',
+  [switch]$Stdin
 )
+
+Add-Type -AssemblyName System.Security
+
+# 明文只有这一个出口：弹框与 stdin 两条入口都走到这里
+function Save-Secret([string]$text, [string]$path, [string]$entropy) {
+  if ([string]::IsNullOrEmpty($text)) {
+    Write-Output 'empty password'
+    exit 1
+  }
+  $plain = [System.Text.Encoding]::UTF8.GetBytes($text)
+  $salt = [System.Text.Encoding]::UTF8.GetBytes($entropy)
+  $blob = [System.Security.Cryptography.ProtectedData]::Protect($plain, $salt, 'CurrentUser')
+
+  $dir = Split-Path -Parent $path
+  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  [System.IO.File]::WriteAllBytes($path, $blob)
+
+  # 明文尽快从内存里抹掉
+  [Array]::Clear($plain, 0, $plain.Length)
+  Write-Output ("stored {0} bytes -> {1}" -f $blob.Length, $path)
+}
+
+# 设置页把密码经 stdin 交进来：不弹框，明文也不进命令行
+if ($Stdin) {
+  $text = [Console]::In.ReadToEnd()
+  # 管道会补一个行尾，不能把它算进密码
+  $text = $text -replace "\r?\n$", ''
+  Save-Secret $text $Path $Entropy
+  return
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Security
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'PCWork 凭据'
@@ -52,21 +82,5 @@ if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
   Write-Output 'cancelled'
   exit 1
 }
-if ([string]::IsNullOrEmpty($box.Text)) {
-  Write-Output 'empty password'
-  exit 1
-}
-
-$plain = [System.Text.Encoding]::UTF8.GetBytes($box.Text)
-$salt = [System.Text.Encoding]::UTF8.GetBytes($Entropy)
-$blob = [System.Security.Cryptography.ProtectedData]::Protect($plain, $salt, 'CurrentUser')
-
-$dir = Split-Path -Parent $Path
-if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-[System.IO.File]::WriteAllBytes($Path, $blob)
-
-# 明文尽快从内存里抹掉
-[Array]::Clear($plain, 0, $plain.Length)
+Save-Secret $box.Text $Path $Entropy
 $box.Clear()
-
-Write-Output ("stored {0} bytes -> {1}" -f $blob.Length, $Path)

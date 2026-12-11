@@ -470,6 +470,7 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
     'pcwork-settings-keep-session',
     'pcwork-settings-take-over',
     'pcwork-settings-password-mode',
+    'pcwork-settings-password',
     'pcwork-settings-password-env-var',
   ])
 
@@ -565,8 +566,15 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
   assert.equal(passwordMode.props.value, 'env')
   passwordMode.props.onChange('none')
 
+  // 设置页的密码框：不影响配置表单，凭据通道不是 DPAPI 时禁用并说明原因
+  const passwordField = advanced[9].type(advanced[9].props)
+  assert.equal(advanced[9].props.id, 'pcwork-settings-password')
+  assert.equal(passwordField.props.children[1].props.children[0].props.type, 'password')
+  assert.equal(passwordField.props.children[1].props.children[0].props.disabled, true)
+  assert.equal(passwordField.props.children[1].props.children[0].props.autoComplete, 'new-password')
+
   edits.length = 0
-  const passwordEnvVar = advanced[9].type(advanced[9].props).props.children[1]
+  const passwordEnvVar = advanced[10].type(advanced[10].props).props.children[1]
   assert.equal(passwordEnvVar.props.value, 'PCWORK_TEST_PASSWORD')
   passwordEnvVar.props.onChange({ target: { value: 'OTHER_PASSWORD' } })
   assert.deepEqual(edits, [['passwordEnvVar', 'OTHER_PASSWORD']])

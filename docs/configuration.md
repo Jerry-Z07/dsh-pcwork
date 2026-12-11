@@ -7,7 +7,7 @@
 ## 设置
 
 桌面模式、画面编码、帧率、画面尺寸、预览比例、画中画、预览传输、桌面尺寸、空闲自动关闭与单次续期上限在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目「基础」选项卡里改，改动后可以逐项恢复默认。
-「高级」选项卡放浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道与密码环境变量。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
+「高级」选项卡放浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道、登录密码与密码环境变量。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
 
 - 保存后立刻写入 profile，不用重启宿主；各选项的生效时机见下面几条。
 - 空闲自动关闭与单次续期上限保存后立即作用于当前会话；空闲自动关闭为 `0` 时不会自动关闭。
@@ -145,7 +145,8 @@
 | `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`pipeName`、`previewUrl`、`sidecar`、`stream`、`helper`，外加路由与平台字段 |
 | `GET /pcwork/api/setup` | 重新预检凭据、会话服务、原生程序与子会话名额，返回 `setup` 状态 |
 | `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
-| `POST /pcwork/api/credential` | 采集并保存当前 Windows 账户凭据，返回 `setup` 状态 |
+| `POST /pcwork/api/credential` | 弹密码框采集当前 Windows 账户凭据，返回 `setup` 状态 |
+| `POST /pcwork/api/credential/save` | 保存设置页输入的密码：请求体 `{ password }`，写成 DPAPI 密文，返回 `setup` 状态。仅 `passwordMode=dpapi` 可用，回包不含密码 |
 | `GET /pcwork/api/watch` | 画中画可看的目标与出现时机（`mode`），只读状态，不推迟空闲计时 |
 | `GET /pcwork/api/preview` | 预览页的可打开地址 `{ url }`；取不到地址回 503 `preview_unavailable` |
 | `POST /pcwork/api/open` | 打开独立桌面，返回与 `state` 同构的状态 |

@@ -27,7 +27,7 @@ function loadTesting() {
 test('认得的错误码给一句能照做的', () => {
   const { explainError } = loadTesting()
   assert.equal(explainError({ code: 'session_required' }), '独立桌面没开，先打开它。')
-  assert.equal(explainError({ code: 'credential_unavailable' }), '没有可用的登录密码：DPAPI 通道在面板点「设置登录密码」，环境变量通道把密码放进设置页指定的环境变量。')
+  assert.equal(explainError({ code: 'credential_unavailable' }), '没有可用的登录密码：DPAPI 通道在面板点「设置登录密码」或在设置页填写，环境变量通道把密码放进设置页指定的环境变量。')
   assert.equal(explainError({ code: 'platform_unsupported' }), '当前系统不支持这个操作。')
 })
 

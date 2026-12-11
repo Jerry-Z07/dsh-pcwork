@@ -60,6 +60,13 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
     setup: async () => ({ state: 'ready', available: true, next: ['open'], message: '可以开' }),
     install: async () => ({ changed: false, setup: { state: 'ready' } }),
     credential: async () => ({ ok: true, setup: { state: 'ready' } }),
+    get credentialMode() {
+      return overrides.credentialMode ?? 'dpapi'
+    },
+    saveCredential: async (password) => {
+      calls.push({ saveCredential: password })
+      return { ok: true, setup: { state: 'ready' } }
+    },
     controlState: () => ({ ok: true, active: false, control: { holder: 'agent', epoch: 0, lastInputAt: 0 } }),
     openHandoffWindow: async () => {
       calls.push({ window: 'open' })
@@ -499,5 +506,78 @@ test('关别的对话的桌面时回 409，不落到 500', async () => {
     assert.equal((await response.json()).error.code, 'desktop_busy')
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('POST /credential/save 保存密码，回包与原样请求都不带明文', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const secret = 'pw-for-test-123'
+    const response = await fetch(`${base}/pcwork/api/credential/save`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: secret }),
+    })
+    assert.equal(response.status, 200)
+    const text = await response.text()
+    assert.ok(!text.includes(secret), '回包不能带回密码')
+    assert.deepEqual(JSON.parse(text), { ok: true, setup: { state: 'ready' } })
+    assert.deepEqual(calls, [{ saveCredential: secret }], '密码只交给会话层一次')
+  } finally {
+    await close()
+  }
+})
+
+test('密码为空时 /credential/save 回 400，不碰会话层', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/credential/save`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: '' }),
+    })
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.code, 'credential_empty')
+    assert.deepEqual(calls, [])
+  } finally {
+    await close()
+  }
+})
+
+test('凭据通道不是 DPAPI 时 /credential/save 回 409，说清先改通道', async () => {
+  const calls = []
+  const { base, close } = await serve(calls, [], undefined, [], undefined, [], { credentialMode: 'env' })
+  try {
+    const response = await fetch(`${base}/pcwork/api/credential/save`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'pw' }),
+    })
+    assert.equal(response.status, 409)
+    const body = await response.json()
+    assert.equal(body.error.code, 'credential_mode_not_dpapi')
+    assert.match(body.error.message, /DPAPI/)
+    assert.deepEqual(calls, [], '通道不符时不该写任何凭据')
+  } finally {
+    await close()
+  }
+})
+
+test('密码超过 256 个字符时 /credential/save 回 400', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const response = await fetch(`${base}/pcwork/api/credential/save`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'x'.repeat(257) }),
+    })
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.code, 'invalid_request')
+    assert.deepEqual(calls, [])
+  } finally {
+    await close()
   }
 })

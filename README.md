@@ -82,7 +82,7 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。独立�
 
 ### 凭据
 
-子会话登录需要一次当前 Windows 账户的密码。密码只以 DPAPI 密文保存在 `%USERPROFILE%\.dsh\pcwork\credential.dpapi`，推荐在 PCWork 面板点「设置登录密码」。其他凭据模式见 [配置与高级选项](docs/configuration.md#目录与凭据)。
+子会话登录需要一次当前 Windows 账户的密码。密码只以 DPAPI 密文保存在 `%USERPROFILE%\.dsh\pcwork\credential.dpapi`，可以在 PCWork 面板点「设置登录密码」，也可以在设置页「高级」选项卡的「登录密码」里直接填写。其他凭据模式见 [配置与高级选项](docs/configuration.md#目录与凭据)。
 
 ## 快速开始
 
