@@ -60,14 +60,14 @@ test('authorize 放行时当场扣次数，票根逐条记账', () => {
   assert.equal(grant.ledger.length, 2)
 })
 
-test('别的子会话、别的桌面、陌生令牌都过不去', () => {
+test('别的子代理、别的桌面、陌生令牌都过不去', () => {
   const { grants } = book()
   const grant = grants.mint({ target: 's-1', actions: ['snapshot'] })
 
   const otherSession = grants.authorize({ token: grant.id, header: subagent('s-2'), desktop: 'main', needs: [need('snapshot')] })
   assert.equal(otherSession.ok, false)
   assert.equal(otherSession.code, 'token_rejected')
-  assert.match(otherSession.detail, /另一个子会话/)
+  assert.match(otherSession.detail, /另一个子代理/)
 
   const otherDesktop = grants.authorize({ token: grant.id, header: subagent('s-1'), desktop: 'virtual', needs: [need('snapshot')] })
   assert.equal(otherDesktop.code, 'token_rejected')

@@ -472,7 +472,7 @@ test('POST /close 把面板所属对话交给会话层', async () => {
   }
 })
 
-test('关别人的桌面时回 409，不落到 500', async () => {
+test('关别的对话的桌面时回 409，不落到 500', async () => {
   const handler = createApiHandler({
     sessions: {
       status: async () => ({ open: true }),

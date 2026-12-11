@@ -329,8 +329,8 @@ internal static class SessionBadge
         if (_mode == Mode.Confirm)
         {
             long left = (_confirmUntilTicks - now) / TimeSpan.TicksPerSecond;
-            title = "确认关闭独立桌面？";
-            note = "所有程序会关闭，桌面连接会断开";
+            title = "关闭独立桌面？";
+            note = "所有程序会被关闭，桌面连接会断开";
             hint = "还有 " + Math.Max(left, 0) + " 秒，不确认就继续用";
             return;
         }
@@ -351,7 +351,7 @@ internal static class SessionBadge
             title += _busy ? " · 正在执行" : " · PCWork 已断开";
             note = _owner.Length > 0
                 ? _owner + " · 已开 " + Duration(_ageMs + (now - _lastPushTicks) / TimeSpan.TicksPerMillisecond)
-                : _busy ? "宿主正在执行命令" : "PCWork 连接已断开";
+                : _busy ? "正在执行命令" : "连接已断开";
             hint = _busy ? "执行结束后会刷新" : "可以点「关闭」关闭这块独立桌面";
             return;
         }

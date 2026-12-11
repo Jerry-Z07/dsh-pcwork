@@ -114,7 +114,7 @@ test('桌面没开时续期报 session_closed', async (t) => {
   })
 })
 
-test('别人的桌面不能续期，持有者自己可以', async (t) => {
+test('别的对话的桌面不能续期，持有者自己可以', async (t) => {
   const { sessions } = await openSessions(t)
   // 面板开的桌面没有 agent 身份，第一个动手的 agent 认领它
   await sessions.openSession({ owner: 'agent-a' })

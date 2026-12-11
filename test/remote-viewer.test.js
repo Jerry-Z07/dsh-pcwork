@@ -7,7 +7,7 @@ import { VIEWER_CSP } from '../lib/session.js'
 test('同一张票在别的窗口打开时，旧页面停止重连', () => {
   const html = remoteViewerPage({ secureKey: 'test-key' })
   assert.match(html, /event\.code === 4001/)
-  assert.match(html, /查看页已在另一个窗口打开。/)
+  assert.match(html, /接手页已在另一个窗口打开。/)
 })
 
 test('传输偏好选 WebCodecs 时接手页不试 WebRTC', () => {

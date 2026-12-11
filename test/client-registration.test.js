@@ -640,7 +640,7 @@ test('画中画目标：手动模式只在用户点过显示之后出现', () =>
   const closed = new Set(['desktop@2026-01-01T00:00:00.000Z'])
 
   // vm 里返回的数组原型不同，先摊平成本域的数组再比
-  assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'manual', false, closed)), [], '手动模式下没人点过就不出现')
+  assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'manual', false, closed)), [], '手动模式下没有用户点过就不出现')
   assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'manual', true, closed)), [browser], '点过显示也要跳过已经关掉的')
   assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'auto', false, closed)), [browser], '自动模式按关掉的记录过滤')
 })

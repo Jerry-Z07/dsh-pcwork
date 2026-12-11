@@ -72,7 +72,7 @@ test('名额落在本次会话自己开的子会话上时算已打开', () => {
   assert.equal(setup.hint, undefined, '已打开时不带占用的说法')
 })
 
-test('别人的会话占着名额时照旧报占用', () => {
+test('别的对话的会话占着名额时照旧报占用', () => {
   const childSession = describeSetup({ childSessionId: 3, enumerated: true, session: { user: 'alice' } })
   const setup = describeReadiness({ childSession }, { currentSessionId: 2 })
   assert.equal(setup.state, SETUP_STATE.occupied)

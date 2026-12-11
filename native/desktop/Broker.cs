@@ -105,7 +105,7 @@ internal static class Program
     }
 
     /// <summary>
-    /// 宿主进程没了就自己退。Medium broker 由插件 detached 起来，宿主被强杀时没人收它，
+    /// 宿主进程没了就自己退。Medium broker 由插件 detached 起来，宿主被强杀时没有进程收它，
     /// 它会一直停在 Accept 上等一个不会再来连的管道。High broker 不传这个参数：
     /// 它要跨插件重启活着，下次启动按二进制指纹决定复用还是让它退位。
     /// </summary>
@@ -769,7 +769,7 @@ internal sealed class UserWatch
         Interlocked.Exchange(ref _suppressUntilMs, until);
     }
 
-    /// <summary>注入事件永远带 injected 标记，测试里没法伪造真实人手，所以留一个直接置位的口子。</summary>
+    /// <summary>注入事件永远带 injected 标记，测试里没法伪造真实用户输入，所以留一个直接置位的口子。</summary>
     public void PretendUser()
     {
         Interlocked.Exchange(ref LastUserMs, Native.NowMs());

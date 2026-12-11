@@ -218,7 +218,7 @@ internal static partial class Launch
         }
     }
 
-    // helper 被杀后没人再写结果文件，等结果的客户端会一直等到超时；这里补写失败结果
+    // helper 被杀后没有进程再写结果文件，等结果的客户端会一直等到超时；这里补写失败结果
     private static void FailPendingSecureInputs(string dir, uint session)
     {
         if (string.IsNullOrEmpty(dir)) return;

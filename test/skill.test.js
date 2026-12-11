@@ -26,7 +26,7 @@ function fakeContext() {
 }
 
 const caller = (id) => ({ agent: { id } })
-/** 宿主里 skill 工具可见：闸门才有解，否则拦下来没人能加载 */
+/** 宿主里 skill 工具可见：闸门才有解，否则拦下来没有用户能加载 */
 const hostWithSkillTool = { tools: { get: (name) => (name === 'skill' ? { name: 'skill' } : undefined) } }
 
 test('没读过手册时开桌面被拒，其余动作照常放行', () => {
@@ -51,7 +51,7 @@ test('读过手册之后同一会话放行，别的会话仍被拒', () => {
   assert.throws(() => gate.guard('pcwork_session', 'open', caller('s-2')), { code: 'skill_required' })
 })
 
-test('拿不到 Agent.id 时按会话头认人', () => {
+test('拿不到 Agent.id 时按会话头识别 agent', () => {
   const gate = createSkillGate({ ctx: hostWithSkillTool })
   gate.enable()
   gate.mark('s-1')

@@ -377,7 +377,7 @@ test('心跳过期的四路判定：只有空名额与死进程的自家会话�
   assert.equal(judgeStaleClaim({ holder: { owner: 'a', sessionId: 0 }, alive: false, slotId: 9 }), 'hold')
 })
 
-test('桌面归属：同一个 agent 放行，面板开的桌面等第一个动手的人认领，别的 agent 挡住', () => {
+test('桌面归属：同一个 agent 放行，面板开的桌面等第一个动手的 agent 认领，别的 agent 挡住', () => {
   assert.equal(judgeDesktopOwner({ owner: 'agent-a', actor: 'agent-a' }), 'allow')
   // 宿主内部路径（空闲回收、dispose）不算越界
   assert.equal(judgeDesktopOwner({ owner: 'agent-a', actor: undefined }), 'allow')

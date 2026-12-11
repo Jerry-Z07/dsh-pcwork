@@ -171,7 +171,7 @@ test('关闭态也按桌面尺寸占住位置，不塌成一条', () => {
   assert.equal(screen.props.style.aspectRatio, '1024 / 768')
 })
 
-test('桌面服务断开且有人排队时信息才要第二行', () => {
+test('桌面服务断开且等待队列非空时信息才要第二行', () => {
   const tree = renderPanel({
     state: { ...OPEN_STATE, helper: { error: 'helper exited' }, slot: { waiting: 2 } },
   })
@@ -183,7 +183,7 @@ test('桌面服务断开且有人排队时信息才要第二行', () => {
 test('开关进行中时灯转成进行中', () => {
   const tree = renderPanel({ state: OPEN_STATE, busy: 'open' })
   assert.equal(lampState(tree), 'busy')
-  assert.equal(lampText(tree), '打开中')
+  assert.equal(lampText(tree), '打开中…')
 })
 
 test('非 Windows 只剩电视与一行说明，不摆按钮', () => {
@@ -362,6 +362,36 @@ test('没有面板说法时退回 setup.message', () => {
   assert.equal(textOf(findAll(tree, byClass('pcw-empty'))[0]), SETUP_STATE.setup.message)
 })
 
+test('凭据缺失按通道给不同提示：DPAPI 给按钮，环境变量只给变量名', () => {
+  const dpapi = renderPanel({
+    state: {
+      ...SETUP_STATE,
+      setup: {
+        ...SETUP_STATE.setup,
+        state: 'credential_missing',
+        next: ['credential'],
+        hint: '找不到凭据文件 C:\\x：在 PCWork 面板点「设置登录密码」生成',
+      },
+    },
+  })
+  assert.ok(buttonNamed(dpapi, '设置登录密码'), 'DPAPI 通道给出设置密码的按钮')
+  assert.equal(textOf(findAll(dpapi, byClass('pcw-empty'))[0]).includes('设置登录密码'), true)
+
+  const env = renderPanel({
+    state: {
+      ...SETUP_STATE,
+      setup: {
+        ...SETUP_STATE.setup,
+        state: 'credential_missing',
+        next: [],
+        hint: '环境变量 PCWORK_DESKTOP_PASSWORD 为空：设置后再打开独立桌面',
+      },
+    },
+  })
+  assert.equal(buttonNamed(env, '设置登录密码'), undefined, '环境变量通道不给按钮，那个动作无效')
+  assert.equal(textOf(findAll(env, byClass('pcw-empty'))[0]), '环境变量 PCWORK_DESKTOP_PASSWORD 为空：设置后再打开独立桌面')
+})
+
 test('启动器需要更新时按钮写「更新启动器」', () => {
   const tree = renderPanel({
     state: {
@@ -402,7 +432,8 @@ test('安装确认框列出服务与可勾选的帧率上限，默认勾上', ()
   const dialog = findAll(tree, byClass('pcw-modal-card'))[0]
   assert.ok(dialog, '确认框要在')
   assert.equal(dialog.props.role, 'dialog')
-  assert.match(textOf(dialog), /安装独立桌面服务/)
+  assert.match(textOf(dialog), /安装启动器服务/)
+  assert.ok(textOf(dialog).includes('安装并开启'), '确认按钮写动作')
   assert.match(textOf(dialog), /把远程会话帧率上限提高到 60 fps/)
   const box = findAll(dialog, (node) => node.type === 'input')[0]
   assert.equal(box.props.checked, true)
@@ -415,7 +446,7 @@ test('注册表里已有帧率设置时锁住勾选框，并写明不再修改',
     installDialog: { update: true, frameRate: { present: true, intervalMs: 15 }, boost: true },
   })
   const dialog = findAll(tree, byClass('pcw-modal-card'))[0]
-  assert.match(textOf(dialog), /更新独立桌面服务/)
+  assert.match(textOf(dialog), /更新启动器服务/)
   const box = findAll(dialog, (node) => node.type === 'input')[0]
   assert.equal(box.props.checked, true)
   assert.equal(box.props.disabled, true)

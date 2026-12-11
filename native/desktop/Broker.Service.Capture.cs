@@ -20,7 +20,7 @@ internal sealed partial class Service
         long hwndValue = Json.Long(line, "hwnd", 0);
         IntPtr hwnd = new IntPtr(hwndValue);
         if (hwnd == IntPtr.Zero) hwnd = Native.GetForegroundWindow();
-        if (hwnd == IntPtr.Zero) return new Out(id, false).S("reason", "blocked").S("detail", "没有可抓的窗口").End();
+        if (hwnd == IntPtr.Zero) return new Out(id, false).S("reason", "blocked").S("detail", "没有可截取的窗口").End();
         string pending = PendingElevation(id, hwnd);
         if (pending != null) return pending;
         string path = Json.Str(line, "path");

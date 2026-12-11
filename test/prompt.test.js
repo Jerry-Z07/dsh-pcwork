@@ -1,4 +1,4 @@
-// 只测插件自己的判断：开窗分支、退回面板的守卫、卡片不残留。文案和渲染由人看。
+// 只测插件自己的判断：开窗分支、退回面板的守卫、卡片不残留。文案和渲染由用户核对。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createViewerPrompt } from '../lib/prompt.js'

@@ -118,7 +118,7 @@ internal static partial class Launch
                 }
             });
 
-            // 恢复策略：进程被原生层打断时（事件 7034）由 SCM 按 5s / 10s / 30s 拉起，不必等人再拉一次 UAC。
+            // 恢复策略：进程被原生层打断时（事件 7034）由 SCM 按 5s / 10s / 30s 拉起，不必等用户再拉一次 UAC。
             log.Step("set_recovery", () =>
             {
                 string failureOut;
@@ -508,7 +508,7 @@ internal static partial class Launch
         }
     }
 
-    // 卸载时只还原安装器自己新建的值；值被改成别的说明有人改过，保留。
+    // 卸载时只还原安装器自己新建的值；值被改成别的说明它被改过，保留。
     private static bool RestoreFrameRate()
     {
         try

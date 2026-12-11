@@ -46,7 +46,7 @@ test('传输偏好默认自动，设置页改了就跟着变，非法值退回�
   assert.equal((await sessions.status()).streamTransport, 'auto')
 })
 
-test('没人在用时 slot 只报排队，mine 为 false', async (t) => {
+test('没有占用者时 slot 只报排队，mine 为 false', async (t) => {
   const { sessions } = await makeSessions(t)
   const status = await sessions.status({ touch: false })
   assert.equal(status.open, false)

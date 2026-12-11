@@ -14,7 +14,7 @@ test('缺原生程序时先给 build，不继续谈凭据和启动器', () => {
   assert.match(setup.message, /pcwork-sidecar\.exe/)
 })
 
-test('凭据缺失时给 credential，不让人先去装启动器', () => {
+test('凭据缺失时给 credential，不要求用户先去装启动器', () => {
   const setup = describeReadiness({
     binaries: { ok: true, missing: [] },
     credential: { ok: false, message: '找不到凭据文件' },

@@ -199,7 +199,7 @@ test('名额仍被占时新 SessionManager 报 child_session_occupied，不连�
       enumerated: true,
       session: { id: 42, state: 'Disc', user: 'tester', domain: 'TEST' },
     }),
-    logoff: async () => { throw new Error('默认不应注销别人的会话') },
+    logoff: async () => { throw new Error('默认不应注销别的对话的会话') },
     token: async () => { throw new Error('容量被占后不应继续建会话') },
   })
   const sessions = new SessionManager(stubCtx(), options)

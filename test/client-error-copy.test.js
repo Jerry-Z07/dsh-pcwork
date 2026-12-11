@@ -27,7 +27,7 @@ function loadTesting() {
 test('认得的错误码给一句能照做的', () => {
   const { explainError } = loadTesting()
   assert.equal(explainError({ code: 'session_required' }), '独立桌面没开，先打开它。')
-  assert.equal(explainError({ code: 'credential_unavailable' }), '没有可用的登录密码，去设置页填写。')
+  assert.equal(explainError({ code: 'credential_unavailable' }), '没有可用的登录密码：DPAPI 通道在面板点「设置登录密码」，环境变量通道把密码放进设置页指定的环境变量。')
   assert.equal(explainError({ code: 'platform_unsupported' }), '当前系统不支持这个操作。')
 })
 
@@ -35,10 +35,12 @@ test('启动器错误说清卡在哪一步', () => {
   const { explainError } = loadTesting()
   assert.equal(
     explainError({ code: 'launcher_service_stuck' }),
-    '启动器服务没有停下，更新没有完成。再更新一次会强制结束旧服务。'
+    '启动器服务没有停下，更新没有成功。再更新一次会强制结束旧服务。'
   )
   assert.equal(explainError({ code: 'launcher_install_cancelled' }), '提权被取消，启动器没有更新。')
   assert.equal(explainError({ code: 'launcher_install_pending' }), '提权窗口被安全桌面挡住，请在本机点一次「是」。')
+  assert.equal(explainError({ code: 'launcher_install_failed' }), '启动器没有安装成功，重试一次。')
+  assert.equal(explainError({ code: 'launcher_not_installed' }), '启动器服务还没有安装，在 PCWork 面板点「安装并开启」。')
 })
 
 test('网络失败、超时和 5xx 各有说法', () => {
