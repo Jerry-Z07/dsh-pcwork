@@ -54,8 +54,8 @@
    关停期间 `holder.state` 是 `closing`：那时 helper 管道已断、流已停，`status` 看起来和崩溃残留一样，
    状态字段就是用来分开这两件事的。
    独占必须自带让位：`desktop_busy` 里带持有者的自动释放倒计时（`etaMs`），持有者闲置超过
-   `slotYieldIdleSeconds` 又有人在排队时提前释放。没有这两条，「排队」就退化成「比谁的兜底先到」，
-   排的人只会原地重试。
+   `slotYieldIdleSeconds` 又有 agent 在排队时提前释放。没有这两条，「排队」就退化成「比谁的兜底先到」，
+   排队的 agent 只会原地重试。
    面板点开的桌面没有 agent 身份（`holder.owner` 是 `host`）：第一个动手的 agent 认领它，租约里的
    owner 一并改掉；已经有 agent 的桌面不转手，后来者拿 `desktop_not_owner`。
 
@@ -96,7 +96,7 @@
    `pcwork_session renew` 把自动注销的截止时间往后推，单次上限 `idleRenewMaxSeconds`，
    缺省等于 `idleCloseSeconds`。截止时间存绝对时刻、只往后推：普通活动不会把续期缩短，
    续期也不会被普通活动抹掉。续期不改变让位规则（`slotYieldIdleSeconds`）与 `close` 语义，
-   agent 用完仍然立刻 `close`。续期只对已打开的桌面有效，别人的桌面不能续。
+   agent 用完仍然立刻 `close`。续期只对已打开的桌面有效，别的对话的桌面不能续。
    `idleCloseSeconds` 与 `idleRenewMaxSeconds` 可在设置页改，改动对当前会话立即重排倒计时。
    `browserPath`、`browserDriver`、`passwordMode`、`passwordEnvVar` 影响下一次打开浏览器或桌面；`keepSessionWhenClosed` 与 `takeOverForeignChildSession` 影响下一次 open / close。
 
@@ -127,8 +127,8 @@
 | `desktop_busy` | 另一个 owner 握着租约；按 `retryAfterMs` 重试，或改用 `desktop:"main"` |
 | `desktop_busy` + `closing` 或 `status.closing:true` | 持有者正在关停（十几到二十秒），不是崩溃残留，等它收完 |
 | `desktop_not_owner` | 会话是同一个宿主里另一个 agent 开的；`act`/`exec`/`close` 都会被挡，只有开它的那个 agent 能动。持有者是 `host`（面板点开的桌面）时不算越界：第一个动手的 agent 认领它，认领后归它 |
-| `desktop_queue_full` | 排队人数超过 `slotQueueMax`，继续等也不会有位置 |
-| `desktop_lost` / `desktop_reopened` | 租约已被别人接手或释放，手上的 token 失效，重新 `open` |
+| `desktop_queue_full` | 排队数量超过 `slotQueueMax`，继续等也不会有位置 |
+| `desktop_lost` / `desktop_reopened` | 租约已被别的 agent 接手或释放，手上的 token 失效，重新 `open` |
 
 ## 已被证伪的假设（不要再走）
 

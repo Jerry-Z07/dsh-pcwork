@@ -26,7 +26,7 @@
 
 11. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。
 
-12. **没有观看端 30 秒就收掉编码进程，等有人连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；原生观看端直连原帧端口，也要在进程活着时算一路。漏掉任何一路都会在用户看着的时候把流收掉，表现为画面停住、输入看不出效果。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
+12. **没有观看端 30 秒就收掉编码进程，等用户连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；原生观看端直连原帧端口，也要在进程活着时算一路。漏掉任何一路都会在用户看着的时候把流收掉，表现为画面停住、输入看不出效果。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
 
 13. **传输偏好只改选路，不改协议。** `streamTransport=webcodecs` 时面板与接手页直接连 `viewer.ws` 解码，不试 WebRTC；`auto` 仍是先试 WebRTC，失败或没有通道再回退。偏好只作用于新连接，已经连上的那条要重开预览才换。回退提示只在 WebRTC 超时时出现：没有通道时 `/state` 一刷新就会重连，按设置选的不算回退。
 
