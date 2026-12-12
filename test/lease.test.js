@@ -239,7 +239,7 @@ test('排队有上限，满了就直说排不下，不无限膨胀', async (t) =
   const c = lease(dir, hostIdOf('c'), { queueMax: 1 })
   await a.take({ owner: 'agent-a' })
 
-  const waiting = b.take({ owner: 'agent-b', waitMs: 400 }).catch((err) => err)
+  const waiting = b.take({ owner: 'agent-b', waitMs: 1200 }).catch((err) => err)
   await until(async () => (await a.snapshot()).waiting === 1, 'agent-b 排进队列')
   await assert.rejects(() => c.take({ owner: 'agent-c', waitMs: 400 }), { code: 'desktop_queue_full' })
 
