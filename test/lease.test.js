@@ -3,10 +3,10 @@
 // 这件事本身：用内存桩测不出锁和 tmp+rename 的问题。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, utimes, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir, hostname } from 'node:os'
 import { join } from 'node:path'
-import { DesktopLease, HOST_OWNER, alivePipeOf, hostAlive, hostAliveExact, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
+import { DesktopLease, HOST_OWNER, alivePipeOf, hostAlive, hostAliveExact, isLockBusy, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
 
 const DEAD = `${hostname()}:999999:1`
 const ELSEWHERE = `another-host:4242:1`
@@ -248,6 +248,25 @@ test('排队有上限，满了就直说排不下，不无限膨胀', async (t) =
   // 放弃之后票要收回，否则下一个等待的请求会被排在已经消失的请求后面
   const snapshot = await a.snapshot()
   assert.equal(snapshot.waiting, 0)
+})
+
+test('锁文件内容坏掉又放旧了，按陈旧处理，不会一直卡住', async (t) => {
+  const dir = await workspace(t)
+  const lockFile = join(dir, 'desktop.lock')
+  // 崩在写内容之前留下的锁：内容解析不出时间，只能看 mtime
+  await writeFile(lockFile, 'not json', 'utf8')
+  const old = new Date(Date.now() - 60_000)
+  await utimes(lockFile, old, old)
+
+  const a = lease(dir, hostIdOf('a'), { lockStaleMs: 5000 })
+  const held = await a.take({ owner: 'agent-a' })
+  assert.equal(typeof held.token, 'string')
+})
+
+test('抢锁遇到访问拒绝也按忙重试', () => {
+  // 锁文件被删除挂起、被杀软临时占用时 Windows 给的是 EPERM/EACCES，和 EEXIST 一样只是这一轮没抢到
+  for (const code of ['EEXIST', 'EPERM', 'EACCES', 'EBUSY']) assert.equal(isLockBusy(code), true, code)
+  for (const code of ['ENOENT', 'EISDIR', undefined]) assert.equal(isLockBusy(code), false, String(code))
 })
 
 test('释放之后按 FIFO 交给队首，不靠谁先抢到锁', async (t) => {
