@@ -96,12 +96,22 @@ internal static partial class HelperStub
         }
         catch (Exception ex)
         {
-            Log("http connection error: " + ex.GetType().Name + ": " + ex.Message);
+            if (!IsNormalClose(ex)) Log("http connection error: " + ex.GetType().Name + ": " + ex.Message);
         }
         finally
         {
             Interlocked.Decrement(ref _activeClients);
         }
+    }
+
+    /// <summary>对端断开或 30 秒空闲读超时，都是 keep-alive 的正常收尾。</summary>
+    private static bool IsNormalClose(Exception ex)
+    {
+        SocketException socket = ex as SocketException ?? ex.InnerException as SocketException;
+        if (socket == null) return false;
+        return socket.SocketErrorCode == SocketError.TimedOut
+            || socket.SocketErrorCode == SocketError.ConnectionReset
+            || socket.SocketErrorCode == SocketError.ConnectionAborted;
     }
 
     /// <summary>返回 true 表示这条连接可以继续收下一个请求。</summary>
