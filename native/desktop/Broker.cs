@@ -343,12 +343,15 @@ internal sealed partial class Service
         _log = log;
         _lease = new Lease(options.LeaseActions, options.LeaseTtlMs);
         _user = new UserWatch(log);
+        // 用户真实动键鼠时标记冻结淡出；输入链本身仍按「人永远赢」在下一个动作前撤租约
+        if (_options.Hud) _user.RealInput = delegate { PointerOverlay.Release(); };
         // 从进程起来那一刻算空闲，否则第一轮检查会把开机时长当成空闲时长
         _lastActivityMs = Native.NowMs();
     }
 
     public void Start()
     {
+        if (_options.Hud) PointerOverlay.Start(PointerVariant.Marker);
         _user.Start();
     }
 
@@ -385,7 +388,7 @@ internal sealed partial class Service
         StringBuilder arguments = new StringBuilder();
         arguments.Append("--pipe ").Append(Quote(pipe));
         arguments.Append(" --pipe-label me");
-        arguments.Append(" --hud 1");
+        arguments.Append(_options.Hud ? " --hud 1" : " --hud 0");
         arguments.Append(" --tag high");
         if (!string.IsNullOrEmpty(build)) arguments.Append(" --build ").Append(Quote(build));
         if (!string.IsNullOrEmpty(_options.Out)) arguments.Append(" --out ").Append(Quote(_options.Out));
@@ -405,6 +408,7 @@ internal sealed partial class Service
     private string Shutdown(string id)
     {
         _log.Line("shutdown requested");
+        if (_options.Hud) PointerOverlay.Shutdown();
         ShutdownRequested = true;
         return new Out(id, true).End();
     }
@@ -454,6 +458,7 @@ internal sealed partial class Service
             if (cmd == "waitcancel")
             {
                 if (_options.Hud) Hud.StopWaiting();
+                if (_options.Hud) PointerOverlay.Release();
                 return new Out(id, true).End();
             }
             if (cmd == "lease") return TakeLease(id, line);
@@ -461,6 +466,7 @@ internal sealed partial class Service
             {
                 _lease.Release();
                 if (_options.Hud) Hud.Leave(false, "交接或收工，桌面还给你");
+                if (_options.Hud) PointerOverlay.Release();
                 return new Out(id, true).End();
             }
             if (cmd == "act") return Act(id, line);
@@ -511,6 +517,7 @@ internal sealed partial class Service
             .N("hudError", Hud.LastError())
             .N("hudVisible", Hud.Visible() ? 1 : 0)
             .N("hudWaiting", Hud.Waiting() ? 1 : 0)
+            .Raw("pointer", PointerOverlay.InfoJson())
             .N("dpiAware", Native.DpiAwareness())
             .N("dpiX", (int)Hud.DpiX())
             .End();
@@ -700,6 +707,9 @@ internal sealed class UserWatch
     public long Injected;
     public long LastUserMs;
 
+    /// <summary>真实键鼠到达时通知覆盖层冻结淡出；钩子回调里只做一次轻量通知。</summary>
+    public Action RealInput;
+
     // 合成输入自己也会经过低级钩子；SetCursorPos 不一定带 injected 标记，
     // 动作前后留一小段静默窗，避免把 agent 自己的指针移动算成用户在操作。
     private long _suppressUntilMs;
@@ -744,7 +754,7 @@ internal sealed class UserWatch
         {
             Native.KBDLLHOOKSTRUCT info = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lparam, typeof(Native.KBDLLHOOKSTRUCT));
             if ((info.flags & LLKHF_INJECTED) != 0) { Interlocked.Increment(ref Injected); }
-            else { Interlocked.Increment(ref RealKeys); Interlocked.Exchange(ref LastUserMs, Native.NowMs()); }
+            else { Interlocked.Increment(ref RealKeys); Interlocked.Exchange(ref LastUserMs, Native.NowMs()); NotifyRealInput(); }
         }
         return Native.CallNextHookEx(_keyboardHook, code, wparam, lparam);
     }
@@ -757,9 +767,15 @@ internal sealed class UserWatch
             bool injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
             bool syntheticWindow = Native.NowMs() < Interlocked.Read(ref _suppressUntilMs);
             if (injected || syntheticWindow) { Interlocked.Increment(ref Injected); }
-            else { Interlocked.Increment(ref RealMouse); Interlocked.Exchange(ref LastUserMs, Native.NowMs()); }
+            else { Interlocked.Increment(ref RealMouse); Interlocked.Exchange(ref LastUserMs, Native.NowMs()); NotifyRealInput(); }
         }
         return Native.CallNextHookEx(_mouseHook, code, wparam, lparam);
+    }
+
+    private void NotifyRealInput()
+    {
+        Action handler = RealInput;
+        if (handler != null) handler();
     }
 
     /// <summary>在 agent 自己投递指针输入的窗口里，把钩子读到的移动视作注入。</summary>

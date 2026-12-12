@@ -76,6 +76,7 @@ internal sealed partial class Service
         if (hwnd != IntPtr.Zero && !Native.IsWindow(hwnd))
             return new Out(id, false).S("reason", "stale").S("detail", "窗口已经不在了").End();
         if (_options.Hud) Hud.WaitForUser(hwnd, reason);
+        if (_options.Hud) PointerOverlay.Release();
         return new Out(id, true).N("hwnd", hwndValue).S("reason", reason)
             .B("waiting", _options.Hud && Hud.Waiting()).End();
     }
@@ -104,6 +105,7 @@ internal sealed partial class Service
             _lease.Release();
             // 抢占就直接把「继续 / 收工」摆出来：模型调 wait 也只是接着轮询，用户可以先点。
             if (_options.Hud) Hud.WaitForUser(hwnd);
+            if (_options.Hud) PointerOverlay.Release();
             return new Out(id, false).S("reason", "preempted").S("detail", "用户正在操作，桌面已交还")
                 .N("hwnd", hwndValue).End();
         }
@@ -111,6 +113,7 @@ internal sealed partial class Service
         if (rejected != null)
         {
             if (_options.Hud) Hud.Leave(false, _lease.LastReason);
+            if (_options.Hud) PointerOverlay.Release();
             return new Out(id, false).S("reason", rejected).S("detail", _lease.LastReason)
                 .N("hwnd", hwndValue).End();
         }
@@ -121,32 +124,42 @@ internal sealed partial class Service
         bool allowForeground = Json.Bool(line, "allowForeground", false);
         _lease.Consume();
         if (_options.Hud) Hud.Progress(_lease.UsedActions, _lease.TotalActions);
-
-        List<string> errors = new List<string>();
-        string[] order = wanted == "auto" ? new string[] { "automation", "pen", "foreground" } : new string[] { wanted };
-        for (int i = 0; i < order.Length; i++)
+        int markerX = Json.Int(line, "x", int.MinValue);
+        int markerY = Json.Int(line, "y", int.MinValue);
+        if (_options.Hud && markerX != int.MinValue && markerY != int.MinValue)
+            PointerOverlay.BeginAction(markerX, markerY);
+        try
         {
-            string lane = order[i];
-            string laneError;
-            bool ok;
-            if (lane == "automation") ok = ActAutomation(id, line, hwnd, action, out laneError);
-            else if (lane == "pen") ok = ActPen(line, hwnd, action, foreground, allowForeground, out laneError);
-            else if (lane == "message") ok = ActMessage(line, hwnd, action, foreground, out laneError);
-            else if (lane == "foreground") ok = ActForeground(line, hwnd, action, out laneError);
-            else { laneError = "不认识的档 " + lane; ok = false; }
-            if (ok)
+            List<string> errors = new List<string>();
+            string[] order = wanted == "auto" ? new string[] { "automation", "pen", "foreground" } : new string[] { wanted };
+            for (int i = 0; i < order.Length; i++)
             {
-                return new Out(id, true)
-                    .S("lane", lane)
-                    .B("degraded", lane != "automation")
-                    .S("detail", lane == "automation" ? null : "走 " + lane + " 档")
-                    .End();
+                string lane = order[i];
+                string laneError;
+                bool ok;
+                if (lane == "automation") ok = ActAutomation(id, line, hwnd, action, out laneError);
+                else if (lane == "pen") ok = ActPen(line, hwnd, action, foreground, allowForeground, out laneError);
+                else if (lane == "message") ok = ActMessage(line, hwnd, action, foreground, out laneError);
+                else if (lane == "foreground") ok = ActForeground(line, hwnd, action, out laneError);
+                else { laneError = "不认识的档 " + lane; ok = false; }
+                if (ok)
+                {
+                    return new Out(id, true)
+                        .S("lane", lane)
+                        .B("degraded", lane != "automation")
+                        .S("detail", lane == "automation" ? null : "走 " + lane + " 档")
+                        .End();
+                }
+                errors.Add(lane + ": " + laneError);
             }
-            errors.Add(lane + ": " + laneError);
+            string reason = "blocked";
+            if (wanted == "pen" && !foreground && !allowForeground) reason = "blocked";
+            return new Out(id, false).S("reason", reason).S("detail", string.Join(" | ", errors.ToArray())).End();
         }
-        string reason = "blocked";
-        if (wanted == "pen" && !foreground && !allowForeground) reason = "blocked";
-        return new Out(id, false).S("reason", reason).S("detail", string.Join(" | ", errors.ToArray())).End();
+        finally
+        {
+            if (_options.Hud) PointerOverlay.EndAction();
+        }
     }
 
     private bool ActAutomation(string id, string line, IntPtr hwnd, string action, out string error)

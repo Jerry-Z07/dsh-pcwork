@@ -187,6 +187,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - `pcwork_input` 的坐标档支持 `lane: auto | automation | pen | message | foreground`。`pen` 会把后台窗口提到前台，默认拒绝，要显式给 `allowForeground: true`；`message` 只在目标已是前台时可用。文字输入默认走 `foreground`：`message` 把 `WM_CHAR` 直接投给顶层窗口，Chromium 与 Electron 收到后会按当前键盘布局重新翻译，非 ASCII 变成乱码，WinUI 控件则直接丢弃。
 - 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
+- 动作带坐标时，同一块桌面上会出现一圈操作标记，围绕动作点或真实光标。动作执行较久时标记会缓慢转动，结束后淡出；用户动键鼠后标记在原位淡出，抢占规则和动作链不变。标记不替换系统光标，UIA 动作没有坐标时不显示。
 - `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作额度。用户点「继续」后重新截取画面换新的 `observationId`，旧 token 与坐标全部作废。它只把桌面交给用户：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有状态牌在等用户、又没写 `reason` 的调用会被拒。
 - 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 agent → 主 agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 agent 把 token 发回子代理。卡上还有「本会话内始终允许」，范围按当时那张卡封顶，记录只在内存里。
 - `mint` 只给主 agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。

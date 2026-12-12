@@ -78,11 +78,75 @@ internal struct POINT
     public int Y;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct SIZE
+{
+    public int cx;
+    public int cy;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct BLENDFUNCTION
+{
+    public byte BlendOp;
+    public byte BlendFlags;
+    public byte SourceConstantAlpha;
+    public byte AlphaFormat;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct BITMAPINFOHEADER
+{
+    public uint biSize;
+    public int biWidth;
+    public int biHeight;
+    public ushort biPlanes;
+    public ushort biBitCount;
+    public uint biCompression;
+    public uint biSizeImage;
+    public int biXPelsPerMeter;
+    public int biYPelsPerMeter;
+    public uint biClrUsed;
+    public uint biClrImportant;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RGBQUAD
+{
+    public byte rgbBlue;
+    public byte rgbGreen;
+    public byte rgbRed;
+    public byte rgbReserved;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct BITMAPINFO
+{
+    public BITMAPINFOHEADER bmiHeader;
+    public RGBQUAD bmiColors;
+}
+
 internal delegate IntPtr OverlayWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
 internal static class OverlayNative
 {
     internal const int WS_POPUP = unchecked((int)0x80000000);
+    internal const int WS_EX_LAYERED = 0x00080000;
+    internal const int WS_EX_TOPMOST = 0x00000008;
+    internal const int WS_EX_TRANSPARENT = 0x00000020;
+    internal const int WS_EX_TOOLWINDOW = 0x00000080;
+    internal const int WS_EX_NOACTIVATE = 0x08000000;
+    internal const uint SWP_NOSIZE = 0x0001;
+    internal const uint SWP_NOACTIVATE = 0x0010;
+    internal const uint SWP_SHOWWINDOW = 0x0040;
+    internal const int SW_HIDE = 0;
+    internal const int SW_SHOWNOACTIVATE = 4;
+    internal const int ULW_ALPHA = 0x00000002;
+    internal const byte AC_SRC_OVER = 0x00;
+    internal const byte AC_SRC_ALPHA = 0x01;
+    internal const int HTTRANSPARENT = -1;
+    internal const int MA_NOACTIVATE = 3;
+    internal static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern ushort RegisterClassEx(ref WNDCLASSEX clasp);
@@ -150,6 +214,41 @@ internal static class OverlayNative
 
     [DllImport("user32.dll")]
     internal static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT track);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    internal static extern void PostQuitMessage(int exitCode);
+
+    [DllImport("user32.dll")]
+    internal static extern bool DestroyWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    internal static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+        IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+    [DllImport("gdi32.dll")]
+    internal static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    internal static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage,
+        out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    [DllImport("gdi32.dll")]
+    internal static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+
+    [DllImport("gdi32.dll")]
+    internal static extern bool DeleteObject(IntPtr obj);
+
+    [DllImport("gdi32.dll")]
+    internal static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetDC(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    internal static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr GetModuleHandleW(string name);

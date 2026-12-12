@@ -33,6 +33,9 @@
 | 宿主 | host | `host` | 运行 DSH 与 PCWork 插件的本机进程和机器。面向用户写 PCWork，技术文档写宿主。 | 服务端、主机 |
 | 状态牌 | status badge | `Badge.cs`、`PcworkBadgeWindow` | 独立桌面右上角的常驻状态牌，显示归属、已开时长、自动关闭倒计时、等待用户数和关闭入口。 | 徽章、角标、状态窗、悬浮窗 |
 | 操作提示 | action overlay | `Hud.cs`、`PcworkHudWindow` | agent 操作主桌面时显示的置顶提示层，包含动作计数和「继续」「收工」按钮。 | HUD、浮动条、操作牌 |
+| agent 指针 | agent pointer | `PointerOverlay.cs`、`PcworkPointerOverlay` | 独立桌面预览里显示 agent 鼠标位置的覆盖层，用户接手时冻结淡出。 | 代理光标、虚拟鼠标、第二鼠标 |
+| 操作标记 | action marker | `PointerVariant.Marker` | 主桌面操作时围绕真实光标或动作点的环形标记，只做展示，不替换系统光标。 | 代理鼠标、第二光标、鼠标皮肤 |
+| 指针主题 | pointer theme | `PointerTheme.cs`、`assets/agent-pointer` | agent 指针与操作标记使用的图形资源，包含 idle、drag、busy 三态。 | 鼠标皮肤、光标皮肤、光标包 |
 | 名额 | slot | `slot*` 配置与状态字段 | 一个 Windows 子会话的独占名额，全局同时只有一个。 | 槽位、位置、配额 |
 | 租约 | lease | `lease` | 某个 agent 对一块桌面的独占使用权。 | 授权、锁、占用权 |
 | 主桌面授权 | main desktop grant | `pcwork_grant`、`grantToken` | 用户允许子代理在主桌面上执行一组动作的临时许可。面向用户写「主桌面授权」。 | 主桌面租约、令牌（面向用户时） |

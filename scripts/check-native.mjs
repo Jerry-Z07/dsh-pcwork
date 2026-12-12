@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const components = [
   ['pcwork-sidecar.exe', ['native/sidecar', 'native/common']],
   ['pcwork-session-ctl.exe', ['native/session', 'native/common']],
-  ['pcwork-helper.exe', ['native/helper', 'native/common']],
+  ['pcwork-helper.exe', ['native/helper', 'native/common', 'assets/agent-pointer']],
   ['pcwork-stream.exe', [
     'native/encode/stream_server.cpp',
     'native/encode/encoder.h',
@@ -22,7 +22,14 @@ const components = [
     'native/encode/mft_encoder.cpp',
     'native/encode/mft_encoder.h',
   ]],
-  ['pcwork-desktop.exe', ['native/desktop', 'native/common']],
+  ['pcwork-desktop.exe', [
+    'native/desktop',
+    'native/common',
+    'assets/agent-pointer',
+    'assets/agent-pointer/render.mjs',
+    'assets/agent-pointer/marker-busy.apng',
+    'scripts/pointer-frames.mjs',
+  ]],
   ['pcwork-launch.exe', ['native/launch']],
   ['pcwork-viewer.exe', ['native/viewer/viewer.cpp', 'native/viewer/h264_decoder.cpp', 'native/viewer/h264_decoder.h']],
 ]
@@ -34,10 +41,15 @@ async function sourceMtime(paths) {
   let newest = 0
   for (const path of paths) {
     const full = join(root, path)
-    const info = await stat(full)
+    let info
+    try {
+      info = await stat(full)
+    } catch {
+      continue
+    }
     if (info.isDirectory()) {
       for (const name of await readdir(full)) {
-        if (!name.endsWith('.cs')) continue
+        if (!name.endsWith('.cs') && !name.endsWith('.png')) continue
         const entry = await stat(join(full, name))
         newest = Math.max(newest, entry.mtimeMs)
       }

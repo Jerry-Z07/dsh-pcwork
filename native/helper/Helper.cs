@@ -327,6 +327,8 @@ internal static partial class HelperStub
             SessionBadge.SelfClose = LogoffOwnSession;
             SessionBadge.Start();
         }
+        // agent 指针覆盖层只挂在独立桌面里；console 的 --force 调试路径不往用户桌面画东西
+        if (isMulti) PointerOverlay.Start(PointerVariant.Agent);
 
         // 起一个线程做抓帧/输入服务，主线程保持存活
         Thread worker = new Thread(delegate () { ServeHttp(0, endpointPath, helperId, idleSeconds); });
@@ -397,9 +399,22 @@ internal static partial class HelperStub
                     ParseClamped(Json.Str(line, "waiting"), 0, 0, 99),
                     (Json.Str(line, "closing") ?? "false") == "true",
                     (Json.Str(line, "busy") ?? "false") == "true");
+                string control = Json.Str(line, "control");
+                if (control != null) PointerOverlay.SetControl(control == "user" ? "user" : "agent");
+                PointerOverlay.SetBusy((Json.Str(line, "busy") ?? "false") == "true");
                 return Reply(id, true, "\"mode\":\"" + SessionBadge.ModeName() + "\""
                     + ",\"visible\":" + (SessionBadge.Visible() ? "true" : "false")
                     + ",\"closeRequested\":" + (SessionBadge.CloseRequested() ? "true" : "false"));
+            }
+
+            if (cmd == "pointer")
+            {
+                // 控制权切换要立刻生效，不能等下一次 hud 推送；指针本身只做展示
+                string control = Json.Str(line, "control");
+                if (control == "user" || control == "agent") PointerOverlay.SetControl(control);
+                string busy = Json.Str(line, "busy");
+                if (busy != null) PointerOverlay.SetBusy(busy == "true");
+                return Reply(id, true, PointerOverlay.InfoJson());
             }
 
             if (cmd == "cursor")

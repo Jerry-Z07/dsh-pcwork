@@ -175,6 +175,7 @@ internal static partial class HelperStub
             + ",\"workdir\":\"" + Environment.CurrentDirectory.Replace("\\", "\\\\") + "\""
             + ",\"build\":\"" + BuildStamp + "\""
             + ",\"badge\":" + SessionBadge.InfoJson()
+            + ",\"pointer\":" + PointerOverlay.InfoJson()
             + ",\"winDesktop\":" + DesktopNames();
     }
 

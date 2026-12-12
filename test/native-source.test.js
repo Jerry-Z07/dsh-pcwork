@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pngSize } from '../lib/preview-page.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const native = join(root, 'native')
@@ -60,4 +61,19 @@ test('安装参数的帧率开关一路传到安装器，卸载时还原', () =>
   assert.match(install, /log\.SoftStep\("configure_frame_rate", \(\) => ConfigureFrameRate\(frameRateBoost, backup\)\)/)
   assert.match(install, /if \(key\.GetValue\(FrameRateValue\) != null\) return;/)
   assert.match(install, /bool frameRateRestored = RestoreFrameRate\(\);/)
+})
+
+test('指针主题资源的画布尺寸与热点契约一致', () => {
+  const expected = {
+    'agent-idle.png': [256, 256],
+    'agent-drag.png': [256, 256],
+    'agent-busy.png': [256, 256],
+    'marker-idle.png': [384, 384],
+    'marker-drag.png': [384, 384],
+    'marker-busy.png': [384, 384],
+  }
+  for (const [name, size] of Object.entries(expected)) {
+    const png = readFileSync(join(root, 'assets', 'agent-pointer', name))
+    assert.deepEqual(pngSize(png), { width: size[0], height: size[1] }, name)
+  }
 })

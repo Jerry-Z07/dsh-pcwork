@@ -115,6 +115,7 @@ internal sealed partial class Service
             point.Y = y;
             if (!Native.PointOnWindow(hwnd, point)) { error = "point_not_on_target"; return false; }
             _user.Suppress(300);
+            if (_options.Hud) PointerOverlay.FollowCursor(true);
             Native.SetCursorPos(x, y);
             Native.Sleep(20);
             Native.MouseEvent(Native.MOUSEEVENTF_LEFTDOWN, 0, 0, 0);

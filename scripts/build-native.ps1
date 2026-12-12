@@ -98,6 +98,31 @@ $launch = Join-Path $OutDir "pcwork-launch.exe"
 $sessionCtl = Join-Path $OutDir "pcwork-session-ctl.exe"
 $desktop = Join-Path $OutDir "pcwork-desktop.exe"
 
+# 指针主题资源按固定文件名嵌入两个原生程序；目录为空时用代码里的占位图
+$pointerAssets = @("agent-idle", "agent-drag", "agent-busy", "marker-idle", "marker-drag", "marker-busy")
+$pointerResources = @()
+foreach ($name in $pointerAssets)
+{
+    $path = Join-Path $repoRoot "assets\agent-pointer\$name.png"
+    if (Test-Path $path)
+    {
+        $pointerResources += "/resource:$path,pcwork.pointer.$name.png"
+    }
+}
+
+# 主桌面 marker 的忙状态动效只嵌进 desktop；helper 的 agent 指针保持静态帧
+$markerFrameResources = @()
+$frameSource = Join-Path $repoRoot "assets\agent-pointer\render.mjs"
+$frameApng = Join-Path $repoRoot "assets\agent-pointer\marker-busy.apng"
+if ((Test-Path $frameSource) -and (Test-Path $frameApng))
+{
+    $frameDir = Join-Path $OutDir "pointer-frames"
+    Invoke-Native node @("scripts\pointer-frames.mjs", $frameDir)
+    Get-ChildItem $frameDir -Filter "marker-busy-*.png" | Sort-Object Name | ForEach-Object {
+        $markerFrameResources += "/resource:$($_.FullName),pcwork.pointer.$($_.BaseName).png"
+    }
+}
+
 Invoke-Native $csc @(
   "/nologo", "/target:winexe", "/out:$sidecar",
   "native\sidecar\Sidecar.cs", "native\sidecar\Sidecar.Diagnostics.cs", "native\sidecar\Sidecar.Rdp.cs",
@@ -105,14 +130,15 @@ Invoke-Native $csc @(
   "/r:System.Drawing.dll", "/r:System.Security.dll"
 )
 
-Invoke-Native $csc @(
+Invoke-Native $csc (@(
   "/nologo", "/target:winexe", "/out:$helper",
   "native\helper\Helper.cs", "native\helper\Helper.Exec.cs", "native\helper\Helper.Input.cs",
   "native\helper\Helper.SecureDesktop.cs", "native\helper\Helper.Shot.cs", "native\helper\Helper.Http.cs", "native\helper\Helper.Ui.cs", "native\helper\Helper.Clipboard.cs", "native\helper\Badge.cs", "native\common\Json.cs",
   "native\common\OverlayNative.cs", "native\common\OverlayWindow.cs",
+  "native\common\PointerTheme.cs", "native\common\PointerOverlay.cs",
   "/r:System.Drawing.dll",
   "/r:$uiaClient", "/r:$uiaTypes", "/r:$windowsBase"
-)
+) + $pointerResources)
 
 Invoke-Native $csc @(
   "/nologo", "/target:exe", "/out:$launch",
@@ -126,7 +152,7 @@ Invoke-Native $csc @(
   "native\session\SessionCtl.cs", "native\common\Token.cs"
 )
 
-Invoke-Native $csc @(
+Invoke-Native $csc (@(
   "/nologo", "/target:exe", "/langversion:5", "/out:$desktop",
   "/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll",
   "/r:$uiaClient", "/r:$uiaTypes", "/r:$windowsBase",
@@ -135,8 +161,9 @@ Invoke-Native $csc @(
   "native\desktop\Broker.cs", "native\desktop\Broker.Service.Capture.cs", "native\desktop\Broker.Service.Input.cs",
   "native\desktop\Broker.Service.Ui.cs", "native\desktop\Native.cs", "native\common\Json.cs", "native\desktop\Lanes.cs",
   "native\desktop\Capture.cs", "native\desktop\Pipe.cs", "native\desktop\Hud.cs",
-  "native\common\OverlayNative.cs", "native\common\OverlayWindow.cs"
-)
+  "native\common\OverlayNative.cs", "native\common\OverlayWindow.cs",
+  "native\common\PointerTheme.cs", "native\common\PointerOverlay.cs"
+) + $pointerResources + $markerFrameResources)
 
 $clArgs = @(
   "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/utf-8",

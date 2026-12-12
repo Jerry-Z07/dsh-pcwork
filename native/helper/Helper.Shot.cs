@@ -35,11 +35,19 @@ internal static partial class HelperStub
             height = Math.Max(1, GetSystemMetrics(1));
         }
         Stopwatch watch = Stopwatch.StartNew();
-        using (Bitmap bitmap = CaptureScreen(x, y, width, height))
+        PointerOverlay.SuspendForShot();
+        try
         {
-            string folder = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
-            bitmap.Save(path, ImageFormat.Png);
+            using (Bitmap bitmap = CaptureScreen(x, y, width, height))
+            {
+                string folder = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+                bitmap.Save(path, ImageFormat.Png);
+            }
+        }
+        finally
+        {
+            PointerOverlay.ResumeAfterShot();
         }
         watch.Stop();
         return "\"path\":" + Str(path)

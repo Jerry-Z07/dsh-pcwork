@@ -95,6 +95,27 @@ CI 把 registry 换成 npmjs，由 `replace-registry-host=always` 改写 lockfil
 
 WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-stream.exe` 或 `wgc_probe.exe` 时，命令沙箱会把进程降到 Low，`CreateForMonitor` 返回 `0x80070005`；把 exe 复制到 `%TEMP%` 再跑可以排除这个变量。降级跟着可执行文件的路径走，不跟 shell 的令牌：2026-11-30 实测同一条 shell 里 `whoami /groups` 报 `S-1-16-8192`（Medium），从工作区启动的流进程仍是 `integrity=low`，把同一份 exe 复制到 `%TEMP%` 启动就变成 `integrity=medium`、`capture wgc 2560x1440`。判断 WGC 是否可用只看流进程自己启动日志里的 `integrity=`，不要看 shell 的完整性级别。2026-11-29 实测同一份 `pcwork-stream.exe`：工作区里 `integrity=low`、`capture wgc failed hr=0x80070005`、退回 `capture gdi 2560x1440`；`%TEMP%` 下 `integrity=medium`、`capture wgc 2560x1440`、`encode path=gpu-nvenc`，2 秒出 48 帧。
 
+## agent 指针覆盖层
+
+`native/common/PointerOverlay.cs` 是 helper 与主桌面 broker 共用的置顶窗口，`native/common/PointerTheme.cs` 负责主题资源与占位图。helper 用 `PointerVariant.Agent` 在子会话里画完整指针，broker 用 `PointerVariant.Marker` 在主桌面画环绕真实光标的标记；两边都只做展示。
+
+覆盖层只注册一个窗口类 `PcworkPointerOverlay`，样式是 `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，命中测试返回 `HTTRANSPARENT`，不抢焦点也不吃点击。`UpdateLayeredWindow` 每帧换位置和整体透明度，画面先画到 32 位 ARGB 位图，再预乘 alpha 拷进 DIB，避免半透明边缘发黑。
+
+主题资源按固定文件名从程序集资源读取：`pcwork.pointer.agent-idle.png`、`agent-drag.png`、`agent-busy.png`、`marker-idle.png`、`marker-drag.png`、`marker-busy.png`。`scripts/build-native.ps1` 会把 `assets/agent-pointer/` 下存在的同名 PNG 以 `/resource:` 嵌进 helper 与 desktop；目录为空时 `PointerTheme` 画占位图。`assets/agent-pointer/` 的 PNG 更新后 `scripts/check-native.mjs` 会要求重新编译。
+
+`render.mjs` 还会生成 `agent-busy.apng` 与 `marker-busy.apng`。helper 的 agent 忙状态保持静态；`scripts/pointer-frames.mjs` 从 `marker-busy.apng` 抽出 18 帧，构建时只嵌进 desktop，`PointerOverlay` 按 60ms 在主桌面标记上循环。预览流不播放忙状态动效，避免忙时持续出帧。
+
+状态只有 `idle`、`drag`、`busy`，优先级 `drag > busy > idle`。helper 的 `pointer` 命令接收 `control`，`hud` 命令接收 `control` 与 `busy`；宿主在控制权切换时立即发 `pointer`，并每 3 秒用 `hud` 兜底。`control=user` 时覆盖层冻结在 agent 最后的位置，按 1.2 秒整体淡出，不跟随用户光标；`control=agent` 时回到当前光标。主桌面 broker 在 `act` 带坐标时调用 `BeginAction`，前台档再用 `FollowCursor(true)`；真实键鼠钩子调用 `Release` 让标记就地淡出，租约与 `preempted` 判定不变。
+
+helper 的 `Shot` 在 BitBlt 前后调用 `SuspendForShot` 与 `ResumeAfterShot`，避免某些抓屏路径把覆盖层带进 `pcwork_snapshot`。`sidecar` 的 `PrintWindow` 兜底路径没有同步收起，属于已知缺口。覆盖层是子会话里的普通窗口，WGC 显示器采集会把它带进预览流，不打开 `IsCursorCaptureEnabled`；因此不需要改 `stream.ws`、WebRTC、WebCodecs 或任何观看端。
+
+验证记录：
+
+- WGC：把 `wgc_probe.exe` 与临时 `PointerVariant.Marker` 探针复制到 `%TEMP%` 后抓到 2560×1440 的显示器；标记圆环穿过画面中心时 `center_bgra` 从 `FFFFFFFF` 变成 `FFFAFBFC`。同一探针下 `CopyFromScreen` 看不到 layered 窗口，说明 BitBlt 路径不可靠，WGC 路径可用。
+- 资源：六张 PNG 的 3×2 拼版能加载全部 idle/drag/busy 图块，没有回落到占位图；带 18 帧 marker busy 资源的探针执行 `BeginAction` 后，`info.pointer.frame` 依次为 8、10、13，helper 的 agent busy 仍为静态。
+- 主桌面标记：broker 用临时管道发 `lease`、带坐标的 `act`、`release` 后，`info.pointer` 依次报 `visible=true`、`ghost=true`、`visible=false`，`dpi=144`；`act` 走 `lane=pen` 且动作是 `type` 时回 `blocked`，没有真的点击。
+- 未复测：子会话里的 helper 版本还需要在真实独立桌面确认一次。
+
 ## UIA 观测与动作
 
 `native/helper/Helper.Ui.cs` 的 `Collect` 一次遍历同时产出节点、`cut`/`cc`、匹配数与耗时。验证顺序：

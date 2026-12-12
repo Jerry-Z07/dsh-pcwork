@@ -21,6 +21,7 @@ internal static partial class HelperStub
     private static bool MoveTo(int x, int y)
     {
         SessionBadge.NoteSyntheticInput();
+        PointerOverlay.NotePointerInput();
         int width = GetSystemMetrics(0);
         int height = GetSystemMetrics(1);
         if (width > 1 && height > 1)
@@ -38,6 +39,7 @@ internal static partial class HelperStub
     private static bool Click(string button)
     {
         SessionBadge.NoteSyntheticInput();
+        PointerOverlay.NotePointerInput();
         uint down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
         if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
         INPUT[] inputs = new INPUT[2];
@@ -268,6 +270,11 @@ internal static partial class HelperStub
     {
         // 合成输入全部从这三处下手；牌子按这个时间戳丢弃刚发生的按钮点击
         SessionBadge.NoteSyntheticInput();
+        PointerOverlay.NotePointerInput();
+        if ((flags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_MIDDLEDOWN)) != 0)
+            PointerOverlay.SetPressed(true);
+        else if ((flags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP)) != 0)
+            PointerOverlay.SetPressed(false);
         INPUT[] inputs = new INPUT[1];
         inputs[0].type = INPUT_MOUSE;
         inputs[0].u.mi.dx = dx;
@@ -386,6 +393,7 @@ internal static partial class HelperStub
         finally
         {
             if (!SendMouseInput(MOUSEEVENTF_LEFTUP, 0, 0, 0) && stage == null) stage = "release_failed";
+            PointerOverlay.SetPressed(false);
         }
         return stage;
     }
@@ -429,6 +437,7 @@ internal static partial class HelperStub
         finally
         {
             released = SendMouseInput(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+            PointerOverlay.SetPressed(false);
         }
         return released;
     }
