@@ -27,6 +27,8 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 系统提示常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。
 
+装了官方 CUA 且它的 provider 注册成功时，用户自己的桌面归它：系统提示先让模型用 `cua_run_code`，PTC 会话在 `run_code` 里用 `cua`，只有 CUA 因为应用未授权、目标窗口提权或连接失败做不了时，才退回 `desktop: "main"`。判定只看 provider 是否注册，插件页开关打开但 provider 没起来时仍按没有 CUA 处理，主桌面通道照旧可用。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
+
 ## 原生观看端
 
 `pcwork_viewer { action: "open" }` 在主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认后窗口才出现。

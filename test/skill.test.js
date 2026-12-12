@@ -89,9 +89,18 @@ test('注册的条目带目录描述与正文，描述不超宿主截断上限',
   assert.ok(entry.description.length <= 500, `描述 ${entry.description.length} 字，超过目录截断上限`)
   assert.match(entry.description, /Windows 桌面/)
   assert.match(entry.description, /不要开/)
+  // 目录描述是模型决定加载与否的唯一入口，不能把主桌面写成这里的能力
+  assert.ok(!entry.description.includes('主桌面'), '目录描述不该把主桌面当入口')
   assert.match(entry.content, /开之前要确认/)
   assert.match(entry.content, /开之后怎么走/)
   assert.equal(gate.enabled, true)
+})
+
+test('正文把用户自己的桌面指给官方 CUA，并写明退回条件', () => {
+  const content = contentOf({})
+  assert.match(content, /# 用户自己的桌面/)
+  assert.match(content, /cua_run_code/)
+  assert.match(content, /desktop:"main" 退回/)
 })
 
 test('正文默认写全所有通道', () => {

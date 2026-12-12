@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerSystemPrompt } from '../lib/system-prompt.js'
 
-function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300, idleRenewMaxSeconds: 3600 } } = {}) {
+function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300, idleRenewMaxSeconds: 3600 }, cua } = {}) {
   const sections = []
   const ctx = {
     tools: { get: (name) => (tools.includes(name) ? { name } : undefined) },
@@ -17,7 +17,7 @@ function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300,
       })
     },
   }
-  registerSystemPrompt(ctx, () => applied)
+  registerSystemPrompt(ctx, () => applied, cua)
   assert.equal(sections.length, 1)
   return sections[0].text({ scope: 'scope', toolSet: undefined })
 }
@@ -60,4 +60,21 @@ test('通道用法都在技能正文，不进系统提示', () => {
   for (const name of ['pcwork_browser', 'pcwork_ui', 'pcwork_ui_steps', 'pcwork_route', 'pcwork_task', 'pcwork_handoff', 'pcwork_grant', 'ackRisk', 'setup.state']) {
     assert.ok(!text.includes(name), `系统提示仍提到 ${name}`)
   }
+})
+
+test('官方 CUA 可用时用户桌面归它，主桌面通道写退回规则', () => {
+  const text = render({ tools: ALL, cua: { available: () => true } })
+  assert.match(text, /走官方 CUA/)
+  assert.match(text, /cua_run_code/)
+  assert.match(text, /退回 desktop:"main"/)
+  // 退回时仍然要带 observation 与授权参数，否则模型退回之后不会操作
+  assert.match(text, /allowTakeover: true/)
+  assert.match(text, /allowElevate: true/)
+  assert.ok(!text.includes('desktop:"main" 是用户正在使用的主桌面'))
+})
+
+test('CUA 的 provider 没注册上时维持原来的主桌面写法', () => {
+  const text = render({ tools: ALL, cua: { available: () => false } })
+  assert.match(text, /desktop:"main" 是用户正在使用的主桌面/)
+  assert.ok(!text.includes('cua_run_code'))
 })
