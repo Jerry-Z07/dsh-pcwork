@@ -606,3 +606,27 @@ test('pcwork_ui 被拒时先说出原因，不装成探到了空桌面', () => {
   const [normal] = ui.output.render({ action: 'probe' }, { ok: true, count: 2, elapsedMs: 12, windows: [] })
   assert.match(normal.text, /2 个窗口/)
 })
+
+// 语义失败（token 对不上、谓词写错）放在 mode/detail/hint 里，信封 ok 仍是 true。
+// 渲染按成功字段拼，会得到 enabled=undefined，原因和下一步一起丢掉。
+test('pcwork_ui get/wait 的语义失败不装成读到了元素', () => {
+  const ui = tools.get('pcwork_ui')
+  // native 的失败回包只带 mode/detail/hint/elapsedMs，token 与 predicate 要从请求里取
+  const unresolved = { ok: true, mode: 'unresolved', detail: 'snapshot_expired', hint: '重新 ui_tree 取新 token', elapsedMs: 8 }
+
+  const [getLine] = ui.output.render({ action: 'get', token: 's77:0' }, unresolved)
+  assert.equal(getLine.text, 'pcwork_ui get s77:0 unresolved 8ms (snapshot_expired) -> 重新 ui_tree 取新 token')
+  assert.doesNotMatch(getLine.text, /undefined/)
+
+  const [waitLine] = ui.output.render({ action: 'wait', token: 's77:0', predicate: 'bogus' }, { ...unresolved, mode: 'wait_bad_predicate', detail: 'bogus' })
+  assert.match(waitLine.text, /^pcwork_ui wait s77:0 bogus wait_bad_predicate 8ms \(bogus\)/)
+  assert.doesNotMatch(waitLine.text, /satisfied=undefined/)
+
+  const [read] = ui.output.render({ action: 'get', token: 's1:2' }, {
+    ok: true, mode: 'get', token: 's1:2', type: 'Edit', name: '文本框', enabled: true, offscreen: false, rect: [1, 2, 30, 20], value: 'abc', elapsedMs: 4,
+  })
+  assert.match(read.text, /^pcwork_ui get s1:2 Edit 文本框 enabled=true offscreen=false \[1,2,30,20\] value="abc" 4ms$/)
+
+  const [satisfied] = ui.output.render({ action: 'wait', token: 's1:2', predicate: 'value' }, { ok: true, mode: 'wait', token: 's1:2', predicate: 'value', satisfied: true, elapsedMs: 12 })
+  assert.match(satisfied.text, /satisfied=true 12ms$/)
+})

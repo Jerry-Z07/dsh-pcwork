@@ -198,7 +198,7 @@ UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 to
 
 UIA 语义点击走元素引用，`click`、`dblclick`、`focus`、`select` 分别对应默认动作、双击、聚焦与选中；`click` 不再拿 `ExpandCollapse` 兜底。动作前会重新读一次元素矩形并检查可见性，元素失效回 `stale_ref`，不可见回 `offscreen`，不再用旧矩形点偏。它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用动作前的当前矩形，`mode` 一定要看：`invoke` / `value` / `focus` / `select` 可靠，`pixel` 只当兜底。
 
-`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value` 与 `patterns`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
+`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value` 与 `patterns`；token 对不上回 `unresolved`，元素已失效回 `stale_ref`，两种都带 `detail` 与 `hint`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
 
 `pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表。
 
