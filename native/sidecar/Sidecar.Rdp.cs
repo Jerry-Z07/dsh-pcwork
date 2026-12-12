@@ -284,6 +284,12 @@ internal static partial class PcworkSidecar
     {
         lock (FrameGate)
         {
+            // 客户端断开后会话仍在跑，但桌面停止渲染，PrintWindow 只会拿到白帧
+            if (RdpEventSink.Disconnected)
+            {
+                CaptureBlocked = "session_disconnected";
+                return false;
+            }
             // 窗口最小化、隐藏或控制台锁屏时抓到的只会是冻结帧，交给宿主换通道
             if (IsIconic(_hwnd) || !IsWindowVisible(_hwnd) || IsDesktopInactive())
             {
@@ -583,10 +589,13 @@ internal sealed class RdpEventSink : IMsTscAxEvents
     // 建会话失败时只有这个字段能说明 RDP 层为什么断开，诊断行要读它。
     internal static int LastDisconnectReason;
 
-    public void OnConnecting() { LastDisconnectReason = 0; Emit("RDP event OnConnecting"); }
-    public void OnConnected() { Emit("RDP event OnConnected"); }
+    // 控件报过断开后置位：子会话还在跑，但桌面停止渲染，抓帧只能拿到白帧。
+    internal static bool Disconnected;
+
+    public void OnConnecting() { LastDisconnectReason = 0; Disconnected = false; Emit("RDP event OnConnecting"); }
+    public void OnConnected() { Disconnected = false; Emit("RDP event OnConnected"); }
     public void OnLoginComplete() { Emit("RDP event OnLoginComplete"); }
-    public void OnDisconnected(int disconnectReason) { LastDisconnectReason = disconnectReason; Emit("RDP event OnDisconnected reason=" + disconnectReason); }
+    public void OnDisconnected(int disconnectReason) { LastDisconnectReason = disconnectReason; Disconnected = true; Emit("RDP event OnDisconnected reason=" + disconnectReason); }
     public void OnFatalError(int errorCode) { Emit("RDP event OnFatalError code=" + errorCode); }
     public void OnWarning(int warningCode) { Emit("RDP event OnWarning code=" + warningCode); }
     public void OnRemoteDesktopSizeChange(int width, int height) { Emit("RDP event size " + width + "x" + height); }

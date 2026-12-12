@@ -167,6 +167,7 @@ helper 的 `Shot` 在 BitBlt 前后调用 `SuspendForShot` 与 `ResumeAfterShot`
 
 - 侧车跑在控制台会话，`PrintWindow` 抓的是控制台合成结果。控制台锁屏后合成停止，画面冻结或直接抓不到；子会话也随之停止渲染，helper 的 BitBlt 报错。两条通道都要等画面恢复。
 - 侧车按窗口最小化、窗口不可见、输入桌面不是 `Default` 判断，命中就回 409 `desktop_hidden`，宿主原样交给用户。锁屏后输入桌面要十几秒才切到 `Winlogon`，这段时间抓到的仍是实时画面。
+- 客户端断开（`tsdiscon`、远程端主动断开）后子会话还活着，进程和窗口都在，但桌面停止渲染：helper 的 BitBlt 拿不到内容，侧车的 `PrintWindow` 只会回白帧。侧车按 RDP 事件 `OnDisconnected` 置位，命中就回 409 `session_disconnected`，不再交白图。
 - 不要把窗口移到合成区域外当作「不可见」的实现：离开合成区域后控制台不再绘制，抓到的全是陈旧帧。
 
 ## 空闲回收

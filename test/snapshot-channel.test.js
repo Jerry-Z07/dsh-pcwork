@@ -1,7 +1,7 @@
 // 快照取帧通道：子会话 helper 优先、失败回落侧车，以及两条通道各自的失败码。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureSessionShot } from '../lib/snapshot.js'
@@ -85,6 +85,19 @@ test('侧车回 409 时把 desktop_hidden 交给调用方', async (t) => {
     }),
     (error) => error.code === 'desktop_hidden' && /独立桌面当前不可见/.test(error.message),
   )
+})
+
+test('侧车回 409 session_disconnected 时不再落白图', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  await assert.rejects(
+    captureSessionShot({
+      sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
+      dir,
+      fetch: async () => new Response('session_disconnected', { status: 409 }),
+    }),
+    (error) => error.code === 'session_disconnected' && /独立桌面已经断开连接/.test(error.message),
+  )
+  assert.deepEqual(await readdir(dir), [])
 })
 
 test('预览令牌缺失时不发请求，回 preview_token_missing', async (t) => {
