@@ -287,6 +287,16 @@ if (releaseChecks) {
       if (published.status !== 0) throw new Error('缺少 refs/pcwork/published-public，镜像状态不完整')
       return `tag 打在 ${published.stdout.trim().slice(0, 8)}`
     })
+
+    await step('public 已推到公开仓库', async () => {
+      const local = git(['rev-parse', 'refs/heads/public']).trim()
+      const remote = git(['ls-remote', 'origin', 'refs/heads/main']).split(/\s+/)[0].trim()
+      if (remote === '') throw new Error('公开仓库还没有 main 分支，先跑 git push origin public:main')
+      if (remote !== local) {
+        throw new Error(`公开仓库 main 在 ${remote.slice(0, 8)}，本地 public 在 ${local.slice(0, 8)}，先跑 git push origin public:main`)
+      }
+      return `origin/main 在 ${local.slice(0, 8)}`
+    })
   }
 }
 
