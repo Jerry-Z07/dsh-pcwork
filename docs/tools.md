@@ -200,7 +200,7 @@ UIA 语义点击走元素引用，`click`、`dblclick`、`focus`、`select` 分�
 
 `get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value` 与 `patterns`；token 对不上回 `unresolved`，元素已失效回 `stale_ref`，两种都带 `detail` 与 `hint`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
 
-`pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表。
+`pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表；`record` 要带 `target` 与 `channel`，`target` 同时是配方键。
 
 <details>
 <summary>坐标动作</summary>
