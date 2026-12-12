@@ -100,7 +100,7 @@
     <line x1="660" y1="190" x2="714" y2="190" stroke="#5b8def" stroke-width="2.5" marker-end="url(#arrow)"/>
     <path d="M380 300 L 714 300" fill="none" stroke="#9bb4e8" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#arrowBoth)" marker-end="url(#arrowBoth)"/>
     <path d="M714 330 L 380 330" fill="none" stroke="#9bb4e8" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrowLight)"/>
-    <text x="466" y="286" font-size="11" fill="#8492b8">命名管道</text>
+    <text x="466" y="286" font-size="11" fill="#8492b8">本机 HTTP</text>
     <text x="532" y="318" font-size="11" fill="#8492b8">stream.ws / viewer.ws</text>
     <path d="M380 530 L 434 530" fill="none" stroke="#fed7aa" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrowLight)"/>
 

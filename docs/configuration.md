@@ -90,8 +90,8 @@
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `runValueName` | `PCWorkHelper` | `HKCU\…\Run` 下的值名 |
-| `helperPipePrefix` | `pcwork-helper` | 管道名前缀，每次打开追加随机后缀 |
-| `helperPipeFile` | `helper-pipe.txt` | 管道信息文件名，位于 `stateDir` 下，记录当前管道名 |
+| `helperEndpointFile` | `helper-endpoint.json` | helper 登记文件名，位于 `stateDir` 下，记录回环端口与访问令牌 |
+| `helperMediumEndpointFile` | `helper-endpoint-medium.json` | Medium helper 的登记文件名，位于 `stateDir` 下 |
 | `helperOpenWaitMs` | `20000` | `open` 里等桌面服务连上的窗口，超时不算失败，后续调用会惰性接取 |
 | `firstFrameWaitMs` | `4000` | 控件连上后等首帧的最长时间，避免面板先看到 0×0 |
 | `helperAdoptTimeoutMs` | `3000` | 每次工具调用尝试接上已在跑的桌面服务的最长等待 |
@@ -99,8 +99,8 @@
 | `helperIdleSeconds` | `1800` | 桌面服务空闲多久自行退出 |
 | `keepRunWhenClosed` | `false` | 关闭独立桌面时是否保留登录项（调试用） |
 | `useLogonTask` | `true` | 除 Run 项外再建一个登录计划任务注入桌面服务；`/TR` 指向状态目录里的包装脚本，绕开 schtasks 的 261 字符上限 |
-| `logonTaskPrefix` | `PCWorkHelper` | 登录任务名前缀，任务名 = 前缀 + 管道尾号（`PCWorkHelper-f702ccd39696`） |
-| `commandTimeoutMs` | `30000` | 单条管道命令超时 |
+| `logonTaskPrefix` | `PCWorkHelper` | 登录任务名前缀，任务名 = 前缀 + helper 短号（`PCWorkHelper-f702cc`） |
+| `commandTimeoutMs` | `30000` | 单条 helper 命令超时 |
 | `execTimeoutMs` | `120000` | `pcwork_exec` 单条命令上限；到点按 `execPromoteOnTimeout` 处理：转入后台，或结束进程树并返回 `timedOut: true` |
 | `execMaxBytes` | `65536` | stdout / stderr 各自保留的字节上限；超出部分继续读走以免管道堵塞，但不再进回包，返回 `truncated: true` |
 | `execPromoteOnTimeout` | `true` | 前台命令到 `execTimeoutMs` 仍在运行时转入后台任务；关掉则按进程树结束并回 `timedOut: true` |
@@ -131,7 +131,7 @@
 | `metricsEnabled` | `true` | 是否记录调用埋点 |
 | `metricsFile` | `metrics.jsonl` | 埋点文件；相对路径落在 `stateDir` 下 |
 | `metricsMaxBytes` | `4194304` | 埋点文件上限，超过滚成 `<文件名>.1`（只留一代） |
-| `exposeSessionTool` / `exposeSnapshotTool` / `exposeInputTool` / `exposeExecTool` / `exposeBrowserTool` / `exposeHandoffTool` / `exposeUiTool` / `exposeRouteTool` / `exposePreviewTool` / `exposeTaskTool` / `exposeGrantTool` | `true` | 逐个关闭工具；关掉 `exposeGrantTool` 之后子代理没有合法路径动主桌面 |
+| `exposeSessionTool` / `exposeSnapshotTool` / `exposeInputTool` / `exposeExecTool` / `exposeAppsTool` / `exposeBrowserTool` / `exposeHandoffTool` / `exposeUiTool` / `exposeRouteTool` / `exposePreviewTool` / `exposeTaskTool` / `exposeGrantTool` | `true` | 逐个关闭工具；关掉 `exposeGrantTool` 之后子代理没有合法路径动主桌面 |
 
 </details>
 
@@ -142,7 +142,7 @@
 | 端点 | 作用 |
 | --- | --- |
 | `GET /pcwork/api` | 端点清单 |
-| `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`pipeName`、`previewUrl`、`sidecar`、`stream`、`helper`，外加路由与平台字段 |
+| `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`helperId`、`previewUrl`、`sidecar`、`stream`、`helper`，外加路由与平台字段 |
 | `GET /pcwork/api/setup` | 重新预检凭据、会话服务、原生程序与子会话名额，返回 `setup` 状态 |
 | `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
 | `POST /pcwork/api/credential` | 弹密码框采集当前 Windows 账户凭据，返回 `setup` 状态 |
@@ -163,9 +163,9 @@
 
 1. `pcwork_session open`：建目录，取凭据，取桌面租约，预检名额，写 `HKCU\…\Run\PCWorkHelper` 与登录任务，起会话服务与 `pcwork-stream`。
 2. 会话服务通过 `ConnectToChildSession` 建子会话并等待登录。
-3. 子会话登录后，桌面服务通过 Run 项或 `ONLOGON` 任务连上命名管道。
-4. 工具调用走管道，预览走 `/pcwork/preview/stream.ws`。
-5. `pcwork_session close`：断管道，删登录项，停流进程，关会话服务，注销子会话，释放租约。
+3. 子会话登录后，Run 项或 `ONLOGON` 任务拉起 helper，它把回环端口与令牌写进 `stateDir/helper-endpoint.json`，宿主按这份登记连上。
+4. 工具调用走 `127.0.0.1` 上的 helper 接口，请求带登记文件里的令牌；预览走 `/pcwork/preview/stream.ws`。
+5. `pcwork_session close`：断开 helper，删登录项，停流进程，关会话服务，注销子会话，释放租约。
 6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 300 秒）内没有宿主活动就自动执行第 5 步。`pcwork_session renew` 可以把这条兜底的截止时间往后推，单次上限 `idleRenewMaxSeconds`；续期只推迟自动注销，不改变让位规则，也不会缩短之后的普通活动。
 
 全局只允许一个活跃子会话。只调用 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 agent 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
@@ -215,7 +215,7 @@ AMD 的 `*_amf` 走 AMF 直连（`amfrt64.dll` 随驱动安装），Intel 的 `*
 
 `auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC、Intel QSV 与 AMD AMF 走 GPU 直连，失败后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接手页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
 
-截取画面按需进行，`/shot.png` 与 `pcwork_snapshot` 每次先 `PrintWindow` 抓一帧原始像素、再编 PNG。2560×1440 下单次抓帧约 60 ms、PNG 编码约 15 ms，适合取证据读小字。预览画面走 WebSocket；WebRTC 与 WebCodecs 的取舍见[设置](#设置)一节的「预览传输」。
+截取画面按需进行。`pcwork_snapshot` 先让独立桌面的 helper 在子会话里 BitBlt 抓一帧，1920×1080 下单次约 30 ms；helper 没连上或抓不到时退回 `/shot.png`，由侧车在控制台会话 `PrintWindow` 抓一帧原始像素再编 PNG，2560×1440 下抓帧约 60 ms、PNG 编码约 15 ms。两条通道都适合取证据读小字，`channel` 字段说明这一帧走的是哪条。预览画面走 WebSocket；WebRTC 与 WebCodecs 的取舍见[设置](#设置)一节的「预览传输」。
 
 `POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。GPU 直连路径的分辨率缩放由 VideoProcessor 做，其它路径在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
 

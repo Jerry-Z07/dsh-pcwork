@@ -2,14 +2,13 @@
 // needs_high 是 JS 与 helper 之间的错误码，两边写错都会让输入静默失效，所以两边一起钉住。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import net from 'node:net'
+import http from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelperClient } from '../lib/helper.js'
 import { inputRelayDir, needsHighChannel } from '../lib/session.js'
 
 const BACKSLASH = String.fromCharCode(92)
-const NEWLINE = String.fromCharCode(10)
 
 test('只有 helper 的 needs_high 才换 High 通道', () => {
   assert.equal(needsHighChannel({ ok: false, error: 'needs_high' }), true)
@@ -23,21 +22,55 @@ test('只有 helper 的 needs_high 才换 High 通道', () => {
   assert.equal(needsHighChannel(undefined), false)
 })
 
-test('HelperClient 把 helper 的错误码带进异常', async () => {
-  const pipeName = 'pcwork-test-' + process.pid + '-' + Date.now()
-  const pipePath = BACKSLASH + BACKSLASH + '.' + BACKSLASH + 'pipe' + BACKSLASH + pipeName
-  const server = net.createServer((socket) => {
-    socket.setEncoding('utf8')
-    socket.on('data', (chunk) => {
-      const message = JSON.parse(chunk.trim())
-      socket.write(JSON.stringify({ id: message.id, ok: false, error: 'needs_high' }) + NEWLINE)
+test('HelperClient 带令牌走回环 HTTP，并把 helper 的错误码带进异常', async () => {
+  const token = 'test-token-' + process.pid
+  const seen = []
+  const server = http.createServer((request, response) => {
+    seen.push(request.headers.authorization)
+    if (request.headers.authorization !== 'Bearer ' + token) {
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ ok: false, error: 'unauthorized' }))
+      return
+    }
+    if (request.method === 'GET' && request.url === '/ping') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ ok: true, pid: process.pid, session: 7 }))
+      return
+    }
+    let body = ''
+    request.on('data', (chunk) => { body += chunk })
+    request.on('end', () => {
+      const message = JSON.parse(body)
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ id: message.id, ok: false, error: 'needs_high' }))
     })
   })
-  await new Promise((resolve) => server.listen(pipePath, resolve))
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
   const client = new HelperClient({ commandTimeoutMs: 1000, helperConnectTimeoutMs: 1000 })
   try {
-    await client.open(pipeName, 1000)
+    await client.open({ port, token }, 1000)
     await assert.rejects(client.request('click', {}), (error) => error.code === 'needs_high' && error.message === 'needs_high')
+    // 令牌每次请求都带：漏一次就等于把命令接口开给同机进程
+    assert.ok(seen.length >= 2)
+    assert.ok(seen.every((value) => value === 'Bearer ' + token))
+  } finally {
+    client.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('令牌不对时 HelperClient 连不上', async () => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(401, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: false, error: 'unauthorized' }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const client = new HelperClient({ commandTimeoutMs: 500, helperConnectTimeoutMs: 500 })
+  try {
+    await assert.rejects(client.open({ port, token: 'wrong' }, 500))
+    assert.equal(client.connected, false)
   } finally {
     client.close()
     await new Promise((resolve) => server.close(resolve))

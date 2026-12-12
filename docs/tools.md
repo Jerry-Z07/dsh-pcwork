@@ -1,14 +1,15 @@
 # 工具与通道
 
-PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的快速开始](../README.md#快速开始)。
+PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的快速开始](../README.md#快速开始)。
 
 | 工具 | 用途 |
 | --- | --- |
 | `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能打开、缺什么、下一步做什么。 |
-| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
-| `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
+| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸、`channel` 与 `observationId`；可只截一块或缩到长边上限。 |
+| `pcwork_input` | 发送真实键鼠输入、粘贴文本，或启动程序。 |
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
+| `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
 | `pcwork_browser` | 打开、关闭、查看浏览器，或交给用户接手。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
@@ -25,7 +26,7 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 插件向模型注册一个 `pcwork-desktop` 技能，说明什么时候值得打开独立桌面、打开前要确认什么。本次对话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试。技能没注册成功、或这次对话里没有 `skill` 工具时，这道检查自动关闭：拦下也没有可加载的条目。
 
-系统提示常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。
+系统提示常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_apps`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。
 
 装了官方 CUA 且它的 provider 注册成功时，用户自己的桌面归它：系统提示先让模型用 `cua_run_code`，PTC 会话在 `run_code` 里用 `cua`，只有 CUA 因为应用未授权、目标窗口提权或连接失败做不了时，才退回 `desktop: "main"`。判定只看 provider 是否注册，插件页开关打开但 provider 没起来时仍按没有 CUA 处理，主桌面通道照旧可用。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
 
@@ -54,9 +55,14 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `delivery` | 动作有没有发出去：`not_delivered`、`delivery_uncertain`、`delivered_unverified`、`delivered_verified`、`unknown`；读类命令不带 |
 | `retry` | 重试是否安全：`safe`、`unsafe`、`unknown`。只有 `not_delivered` 是 `safe` |
 | `effect` | 变更类动作后有没有可见变化：`changed`、`no_change`、`unknown`。空 diff 只说明没有可见变化，不改 `delivery` |
+| `escalation` | UI 动作没有可见变化或语义路径走不通时的下一步：`tree`、`pixel`、`foreground`、`input`、`readback`，并附 `reason` |
 | `surfaces` | 动作后新出现的顶层窗口：`hwnd`、`class`、`title`、`kind`（`menu` / `dialog` / `window`） |
 | `channel` / `app` | 通道与目标程序 |
 | `ms` | 本次工具调用耗时 |
+
+`pcwork_snapshot` 的 `channel` 是取帧通道：`helper` 在独立桌面的子会话里抓，`sidecar` 由侧车在控制台会话抓，`secure` 是 UAC 安全桌面。
+
+`pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，主桌面再按 `origin` 偏移。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
 
 | 原因码 | 处理 |
 | --- | --- |
@@ -73,6 +79,16 @@ PCWork 向 agent 注册 14 个 `pcwork_*` 工具。最小示例见 [README 的�
 独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
 
 企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或操作会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
+
+长文本用 `pcwork_input { action: "paste", text }`：先把文本写进独立桌面剪贴板，再按 Ctrl+V，单次上限 65536 字符。粘贴前先让目标窗口拿到焦点，paste 不负责找窗口。`restore: true` 会在粘贴后把原剪贴板文本写回；原内容是图片、非文本或超过同步上限时跳过恢复，回包带 `restoreSkipped`。粘贴只支持独立桌面，主桌面用 `type`。
+
+`pcwork_ui` 的 `click`、`dblclick`、`focus`、`select` 与 `set` 回包可能带 `escalation`。`recommended` 是下一步：`tree` 重新读树，`pixel` 改像素点击，`foreground` 允许前台后重试，`input` 先聚焦再输入，`readback` 先读回状态。没有 `escalation` 表示不需要改路径。
+
+## 应用发现
+
+`pcwork_apps { action: "list" }` 从开始菜单读应用，按名称排序，回包带 `name`、`appId` 与 `kind`（`exe`、`uwp`、`shell`）。`query` 按名称或 AppID 过滤，`limit` 默认 50、上限 200，清单缓存 60 秒，`refresh: true` 跳过缓存。
+
+`pcwork_apps { action: "launch", app: "记事本" }` 按 AppID、精确名称、子串的顺序找应用；命中多个不同 AppID 时回 `app_ambiguous` 和候选，改用 AppID 指定。启动只支持独立桌面；绝对路径的应用直接启动，其余走 `shell:AppsFolder`，失败时再试 AUMID。单实例程序同样要 `ackRisk`。
 
 ## 多步操作
 

@@ -65,6 +65,58 @@ internal static partial class HelperStub
         return true;
     }
 
+    // 粘贴的文本上限独立于观看端同步的 4K：长文本用粘贴比逐字 SendInput 快得多。
+    private const int MaxPasteChars = 65536;
+
+    /// <summary>
+    /// 写剪贴板后按 Ctrl+V；restore=true 时把原文本写回。
+    /// 原剪贴板不是文本或超过同步上限时不恢复，并在回包里说明。
+    /// </summary>
+    private static bool TryPaste(string line, out string body)
+    {
+        body = null;
+        string text = Json.Str(line, "text") ?? "";
+        if (text.Length == 0)
+        {
+            body = "\"error\":\"text_required\"";
+            return false;
+        }
+        if (text.Length > MaxPasteChars)
+        {
+            body = "\"error\":\"too_large\"";
+            return false;
+        }
+        bool restore = Json.Bool(line, "restore", false);
+        string previous = "";
+        int previousLength = 0;
+        bool previousRead = restore
+            && TryReadClipboard(out previous, out previousLength)
+            && previousLength > 0
+            && previous.Length > 0;
+        if (!TryWriteClipboard(text))
+        {
+            body = "\"error\":\"clipboard_busy\"";
+            return false;
+        }
+        bool ok = Chord(new int[] { 17 }, 86);
+        bool restored = false;
+        if (restore && previousRead)
+        {
+            Thread.Sleep(120);
+            restored = TryWriteClipboard(previous);
+        }
+        if (!ok)
+        {
+            body = "\"error\":\"paste_failed\"";
+            return false;
+        }
+        body = "\"chars\":" + text.Length
+            + ",\"restored\":" + (restored ? "true" : "false")
+            + ",\"restoreSkipped\":" + (restore && !previousRead ? "true" : "false")
+            + ",\"restoreFailed\":" + (restore && previousRead && !restored ? "true" : "false");
+        return true;
+    }
+
     private static bool TryClipboardWrite(string text, out string body)
     {
         body = null;

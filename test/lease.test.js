@@ -190,7 +190,7 @@ test('租约记得住是哪个对话开的，转手后跟着换', async (t) => {
   assert.equal(snapshot.holder.hostSessionId, 'conv-b')
 
   // 换状态与子会话号不能把这些字段洗掉
-  await a.promote({ token: held.token, sessionId: 7, pipeName: 'pcwork-7' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-7' })
   snapshot = await a.snapshot()
   assert.equal(snapshot.holder.hostSessionId, 'conv-b')
   assert.equal(snapshot.holder.sessionId, 7)
@@ -256,7 +256,7 @@ test('释放之后按 FIFO 交给队首，不靠谁先抢到锁', async (t) => {
   const b = lease(dir, hostIdOf('b'), { pollMs: 15 })
   const c = lease(dir, hostIdOf('c'), { pollMs: 15 })
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 7, pipeName: 'pipe-a' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'pipe-a' })
 
   const order = []
   const bWait = b.take({ owner: 'agent-b', waitMs: 3000 }).then((value) => {
@@ -276,7 +276,7 @@ test('释放之后按 FIFO 交给队首，不靠谁先抢到锁', async (t) => {
   const bGot = await bWait
   assert.deepEqual(order, ['b'])
   // 队首拿到之后立刻调 promote：名额查完、会话建好之前，桌面已经算有主
-  await b.promote({ token: bGot.token, sessionId: 8, pipeName: 'pipe-b' })
+  await b.promote({ token: bGot.token, sessionId: 8, helperId: 'pipe-b' })
   const projected = await b.snapshot()
   assert.equal(projected.holder.state, 'open')
   assert.equal(projected.holder.sessionId, 8)
@@ -315,7 +315,7 @@ test('持有者进程留下的空壳：管道没了就判成死进程，会话�
   const a = lease(dir, hostIdOf('a'), { staleMs: 50 })
   const b = lease(dir, hostIdOf('b'), { staleMs: 50 })
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 7, pipeName: 'p' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'p' })
   await ageHeartbeat(dir, 500)
   await a.close()
 
@@ -346,7 +346,7 @@ test('持有者的 pid 被别的进程复用时，管道判定它已经不在', 
   const dir = await workspace(t)
   const a = lease(dir, hostIdOf('a'), { staleMs: 50 })
   await a.take({ owner: 'agent-a' })
-  await a.promote({ token: (await a.snapshot()).holder.token, sessionId: 7, pipeName: 'p' })
+  await a.promote({ token: (await a.snapshot()).holder.token, sessionId: 7, helperId: 'p' })
   await ageHeartbeat(dir, 500)
   await a.close()
 
@@ -394,7 +394,7 @@ test('续租能把持有者改成认领它的 agent：别的宿主报 busy 时�
   const a = lease(dir, hostIdOf('a'))
   const b = lease(dir, hostIdOf('b'))
   const held = await a.take({ owner: HOST_OWNER })
-  await a.promote({ token: held.token, sessionId: 6, pipeName: 'p' })
+  await a.promote({ token: held.token, sessionId: 6, helperId: 'p' })
   await a.touch({ token: held.token, owner: 'agent-a' })
 
   const error = await b.take({ owner: 'agent-b' }).then(() => undefined, (err) => err)
@@ -413,7 +413,7 @@ test('续租时带上自动释放倒计时，排队的请求据此判断值不�
   const a = lease(dir, hostIdOf('a'))
   const b = lease(dir, hostIdOf('b'))
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 6, pipeName: 'p' })
+  await a.promote({ token: held.token, sessionId: 6, helperId: 'p' })
   await a.touch({ token: held.token, etaMs: 720000 })
 
   const busy = async () => b.take({ owner: 'agent-b' }).then(
@@ -456,7 +456,7 @@ test('放租约时留下生卒记录：接下来的持有者知道程序是被�
   const a = lease(dir, hostIdOf('a'))
   const b = lease(dir, hostIdOf('b'))
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 7, pipeName: 'pcwork-helper-7' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })
   await a.release({ token: held.token, closedBy: 'user' })
 
   const snapshot = await b.snapshot()
@@ -471,7 +471,7 @@ test('收尾理由写进租约：用户关的时候，门外的请求看得出�
   const a = lease(dir, hostIdOf('a'))
   const b = lease(dir, hostIdOf('b'))
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 3, pipeName: 'p', state: 'closing', reason: 'user' })
+  await a.promote({ token: held.token, sessionId: 3, helperId: 'p', state: 'closing', reason: 'user' })
 
   const error = await b.take({ owner: 'agent-b' }).then(
     () => undefined,

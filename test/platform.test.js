@@ -47,8 +47,9 @@ test('Windows 上照常注册全部工具', async () => {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-platform-win-'))
   const { tools, dispose } = await withPlatform('win32', () => collectTools(configFor(stateDir)))
   try {
-    assert.equal(tools.size, 14)
+    assert.equal(tools.size, 15)
     assert.equal(tools.has('pcwork_session'), true)
+    assert.equal(tools.has('pcwork_apps'), true)
     assert.equal(tools.has('pcwork_setup'), false)
   } finally {
     await dispose()

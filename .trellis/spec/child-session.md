@@ -51,7 +51,7 @@
    不能只看 pid：pid 会被同机的其他进程复用，`process.kill(pid, 0)` 对复用者照样成功，
    死进程就会被一直判成活的，名额再也回收不了。没有管道字段的是旧版租约，退回看 pid。
    `child-session.json` 只是旧版的第二份真相，`open` 读一次做迁移后删除，不再写。
-   关停期间 `holder.state` 是 `closing`：那时 helper 管道已断、流已停，`status` 看起来和崩溃残留一样，
+   关停期间 `holder.state` 是 `closing`：那时 helper 端点已经不可用、流已停，`status` 看起来和崩溃残留一样，
    状态字段就是用来分开这两件事的。
    独占必须自带让位：`desktop_busy` 里带持有者的自动释放倒计时（`etaMs`），持有者闲置超过
    `slotYieldIdleSeconds` 又有 agent 在排队时提前释放。没有这两条，「排队」就退化成「比谁的兜底先到」，
@@ -61,16 +61,20 @@
 
 8. **helper 单实例。**
    一次登录里 Run 项与 ONLOGON 登录任务可能各拉起一个 helper。`pcwork-helper.exe` 用
-   `Local\pcwork-helper-<pipeName>` 命名互斥占位，第二个实例写 `DUP-EXIT` 后以 5 退出，
+   `Local\pcwork-helper-<登记文件路径哈希>` 命名互斥占位，第二个实例写 `DUP-EXIT` 后以 5 退出，
    避免再挂一块收不到宿主推送、永远停在「正在连接宿主…」的状态牌。
 
+   helper 只绑 `127.0.0.1` 的临时端口，每次启动重生成令牌并写进登记文件；宿主读那份文件连，
+   请求带 `Authorization: Bearer`。管道名由宿主选定，等于把端点暴露成全局可猜的名字，
+   而管道 ACL 只按登录会话切分，同用户的其它进程照样能连。
+
 9. **后台命令的生命周期绑在桌面上。**
-   `exec` 在 helper 的工作线程里跑，不占管道槽：槽线程一旦被占住，同一管道上的 `hud`
+   `exec` 在 helper 的工作线程里跑，不占连接：一条连接被占住时，同一连接上的 `hud`
    与截取画面会一起排队，牌面就会误报「已断开」。延迟命令计数（`_deferred`）期间空闲检查
    也不得注销桌面，否则连接先断、子进程跟着被杀。
    `exec-detach` 只负责在子会话里起进程并立即回 `pid`，输出由 helper 写到
    `stateDir/exec/<id>/{out.log,err.log,status.json}`；进程结束由 waiter 线程写 `status.json`。
-   活跃命令期间空闲检查不得自动注销桌面；`closeSession` 必须先 `exec-kill` 收尾再断 helper 管道，
+   活跃命令期间空闲检查不得自动注销桌面；`closeSession` 必须先 `exec-kill` 收尾再断开 helper，
    否则进程会留在已经注销的会话里。宿主没有 `jobs` 服务时 `run_in_background` 退回前台执行，
    不能假装任务已经在后台。
 

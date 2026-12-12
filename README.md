@@ -102,15 +102,16 @@ pcwork_session { action: "close" }
 
 ## 工具
 
-PCWork 向 agent 注册 14 个 `pcwork_*` 工具。
+PCWork 向 agent 注册 15 个 `pcwork_*` 工具。
 
 | 工具 | 用途 |
 | --- | --- |
 | `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
-| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`。 |
-| `pcwork_input` | 发送真实键鼠输入，或启动程序。 |
+| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`；可只截一块或缩到长边上限。 |
+| `pcwork_input` | 发送真实键鼠输入、粘贴文本，或启动程序。 |
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令与等界面不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
+| `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
 | `pcwork_browser` | 打开、关闭、查看或交给用户操作。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |

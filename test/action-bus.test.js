@@ -186,3 +186,30 @@ test('只读命令不带投递语义', async () => {
   assert.equal(result.delivery, undefined)
   assert.equal(result.retry, undefined)
 })
+
+test('语义点击没有可见变化时给结构化下一步', async () => {
+  const virtual = fakeBackend({ run: async () => ({ ok: true, mode: 'click', effect: 'no_change' }) })
+  const result = await busFor({ virtual }).dispatch({ command: 'uiClick' })
+  assert.deepEqual(result.escalation, {
+    recommended: 'pixel',
+    reason: '语义动作已投递但界面没有可见变化，改用像素点击',
+  })
+})
+
+test('token 失效与元素不可见都先回读树', async () => {
+  for (const mode of ['stale_ref', 'offscreen']) {
+    const virtual = fakeBackend({ run: async () => ({ ok: true, mode }) })
+    const result = await busFor({ virtual }).dispatch({ command: 'uiClick' })
+    assert.equal(result.escalation.recommended, 'tree', mode)
+  }
+})
+
+test('写值遇到不支持的元素改用输入，成功后不塞 escalation', async () => {
+  const refused = fakeBackend({ run: async () => ({ ok: true, mode: 'unavailable' }) })
+  const result = await busFor({ virtual: refused }).dispatch({ command: 'uiSetValue' })
+  assert.equal(result.escalation.recommended, 'input')
+
+  const changed = fakeBackend({ run: async () => ({ ok: true, verified: true, effect: 'changed' }) })
+  const ok = await busFor({ virtual: changed }).dispatch({ command: 'uiSetValue' })
+  assert.equal('escalation' in ok, false)
+})

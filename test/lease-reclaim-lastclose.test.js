@@ -39,7 +39,7 @@ test('reclaim 清空持有者时写 lastClose，记下被收回的会话与 by: 
   })
 
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 7, pipeName: 'pcwork-helper-7' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })
 
   const outcome = await b.reclaim({ token: held.token })
   assert.equal(outcome.released, true)
@@ -63,7 +63,7 @@ test('reclaim 令牌不匹配时直接返回，不动租约也不写 lastClose',
   })
 
   const held = await a.take({ owner: 'agent-a' })
-  await a.promote({ token: held.token, sessionId: 7, pipeName: 'pcwork-helper-7' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })
 
   const outcome = await b.reclaim({ token: 'nope' })
   assert.equal(outcome.released, false)

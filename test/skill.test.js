@@ -105,7 +105,7 @@ test('正文把用户自己的桌面指给官方 CUA，并写明退回条件', (
 
 test('正文默认写全所有通道', () => {
   const content = contentOf({})
-  for (const name of ['pcwork_browser', 'pcwork_ui', 'pcwork_ui_steps', 'pcwork_route', 'pcwork_task', 'pcwork_handoff', 'pcwork_grant', 'ackRisk']) {
+  for (const name of ['pcwork_browser', 'pcwork_apps', 'pcwork_ui', 'pcwork_ui_steps', 'pcwork_route', 'pcwork_task', 'pcwork_handoff', 'pcwork_grant', 'ackRisk']) {
     assert.ok(content.includes(name), `正文缺 ${name}`)
   }
 })
@@ -113,20 +113,21 @@ test('正文默认写全所有通道', () => {
 test('关掉的工具不写进正文', () => {
   const content = contentOf({
     exposeBrowserTool: false,
+    exposeAppsTool: false,
     exposeRouteTool: false,
     exposeGrantTool: false,
     exposeHandoffTool: false,
     exposeTaskTool: false,
     exposeSessionTool: false,
   })
-  for (const name of ['pcwork_browser', 'pcwork_route', 'pcwork_grant', 'pcwork_handoff', 'pcwork_task', 'setup.state']) {
+  for (const name of ['pcwork_browser', 'pcwork_apps', 'pcwork_route', 'pcwork_grant', 'pcwork_handoff', 'pcwork_task', 'setup.state']) {
     assert.ok(!content.includes(name), `正文仍提到已关闭的 ${name}`)
   }
   assert.match(content, /pcwork_ui_steps/)
 })
 
-test('关掉输入通道时 ackRisk 与截取画面建议一起消失', () => {
-  const content = contentOf({ exposeInputTool: false })
+test('关掉输入与应用通道时 ackRisk 与截取画面建议一起消失', () => {
+  const content = contentOf({ exposeInputTool: false, exposeAppsTool: false })
   assert.ok(!content.includes('ackRisk'))
   assert.ok(!content.includes('截取画面配坐标点击'))
   assert.match(content, /pcwork_ui_steps/)

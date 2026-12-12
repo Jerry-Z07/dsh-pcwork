@@ -144,7 +144,7 @@ internal static partial class HelperStub
 
     private static bool InputCommand(string cmd)
     {
-        if (cmd == "move" || cmd == "moveRelative" || cmd == "type") return true;
+        if (cmd == "move" || cmd == "moveRelative" || cmd == "type" || cmd == "paste") return true;
         if (cmd == "key" || cmd == "keydown" || cmd == "keyup" || cmd == "chord") return true;
         if (cmd == "click" || cmd == "mousedown" || cmd == "mouseup") return true;
         return cmd == "wheel" || cmd == "drag" || cmd == "hold";
@@ -420,7 +420,7 @@ internal static partial class HelperStub
             {
                 int width = Math.Max(1, GetSystemMetrics(0));
                 int height = Math.Max(1, GetSystemMetrics(1));
-                using (Bitmap bmp = CaptureDesktopBitmap(width, height))
+                using (Bitmap bmp = CaptureScreen(0, 0, width, height))
                 {
                     string tmp = Path.Combine(sessionDir, "frame.tmp.jpg");
                     bmp.Save(tmp, ImageFormat.Jpeg);
@@ -466,31 +466,6 @@ internal static partial class HelperStub
         }
         Log("secure desktop stop");
         return 0;
-    }
-
-    private static Bitmap CaptureDesktopBitmap(int width, int height)
-    {
-        IntPtr screen = GetDC(IntPtr.Zero);
-        if (screen == IntPtr.Zero) throw new InvalidOperationException("GetDC failed " + Marshal.GetLastWin32Error());
-        IntPtr mem = IntPtr.Zero;
-        IntPtr dib = IntPtr.Zero;
-        IntPtr old = IntPtr.Zero;
-        try
-        {
-            mem = CreateCompatibleDC(screen);
-            dib = CreateCompatibleBitmap(screen, width, height);
-            old = SelectObject(mem, dib);
-            if (!BitBlt(mem, 0, 0, width, height, screen, 0, 0, 0x00CC0020))
-                throw new InvalidOperationException("BitBlt failed " + Marshal.GetLastWin32Error());
-            return Image.FromHbitmap(dib);
-        }
-        finally
-        {
-            if (old != IntPtr.Zero) SelectObject(mem, old);
-            if (dib != IntPtr.Zero) DeleteObject(dib);
-            if (mem != IntPtr.Zero) DeleteDC(mem);
-            ReleaseDC(IntPtr.Zero, screen);
-        }
     }
 
     private static void ProcessSecureInputs(string dir, string token)

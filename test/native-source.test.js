@@ -44,6 +44,15 @@ test('安全桌面循环每轮重新绑定当前输入桌面', () => {
   assert.match(source, /\\"desktop\\":/)
 })
 
+test('粘贴命令有分发、实现与提权判断', () => {
+  const main = readFileSync(join(native, 'helper', 'Helper.cs'), 'utf8')
+  assert.match(main, /cmd == "paste"/)
+  const clipboard = readFileSync(join(native, 'helper', 'Helper.Clipboard.cs'), 'utf8')
+  assert.match(clipboard, /TryPaste/)
+  const secure = readFileSync(join(native, 'helper', 'Helper.SecureDesktop.cs'), 'utf8')
+  assert.match(secure, /cmd == "paste"/)
+})
+
 test('安装参数的帧率开关一路传到安装器，卸载时还原', () => {
   const main = readFileSync(join(native, 'launch', 'Launch.cs'), 'utf8')
   assert.match(main, /"--install"\) >= 0\) return Install\(Array\.IndexOf\(args, "--frame-rate-boost"\) >= 0\)/)

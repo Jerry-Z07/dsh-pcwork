@@ -40,6 +40,14 @@ const samples = {
     ok: true, lane: 'main', replaySafe: false, degraded: false, observation: 'main-1-1-0',
     state: 'resumed', hwnd: 1, path: 'C:\\tmp\\shot.png', width: 800, height: 600,
   },
+  pcwork_apps: {
+    ok: true,
+    count: 1,
+    total: 1,
+    apps: [{ name: '记事本', appId: 'C:\\Windows\\notepad.exe', kind: 'exe' }],
+    truncated: false,
+    ms: 1,
+  },
   pcwork_exec: {
     exitCode: 0,
     timedOut: false,
@@ -170,6 +178,25 @@ test('pcwork_ui 的 UIA 动作与分页参数齐全', () => {
   for (const name of ['root', 'since']) assert.ok(treeStep[name], `pcwork_ui_steps 的步骤缺少参数 ${name}`)
 })
 
+test('pcwork_snapshot 支持图内裁剪与长边上限，pcwork_input 支持粘贴', () => {
+  const snapshot = tools.get('pcwork_snapshot')
+  assert.equal(snapshot.parameters.properties.rect.type, 'array')
+  assert.equal(snapshot.parameters.properties.maxDimension.type, 'number')
+  assert.ok(snapshot.output.schema.properties.imageScale)
+  const input = tools.get('pcwork_input')
+  assert.ok(input.parameters.properties.action.enum.includes('paste'))
+  assert.equal(input.parameters.properties.restore.type, 'boolean')
+})
+
+test('pcwork_apps 能列应用与按名称启动，启动只接虚拟桌面', () => {
+  const tool = tools.get('pcwork_apps')
+  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['launch', 'list'])
+  for (const name of ['query', 'limit', 'refresh', 'app', 'desktop', 'ackRisk']) {
+    assert.ok(tool.parameters.properties[name], `pcwork_apps 缺少参数 ${name}`)
+  }
+  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
+})
+
 test('pcwork_browser 的动作齐全，且能指定桌面', () => {
   const tool = tools.get('pcwork_browser')
   assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['close', 'handoff', 'open', 'resume', 'status'])
@@ -196,7 +223,7 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
   const lost = {
     open: true,
     sessionId: 3,
-    pipeName: 'pcwork-1234',
+    helperId: 'f702cc',
     desktop: { width: 1280, height: 800 },
     slot: {
       owner: 'host',
@@ -387,7 +414,7 @@ const envelopes = {
 }
 
 for (const [name, envelope] of Object.entries(envelopes)) {
-  for (const tool of ['pcwork_snapshot', 'pcwork_input', 'pcwork_ui', 'pcwork_wait', 'pcwork_browser', 'pcwork_ui_steps', 'pcwork_task', 'pcwork_handoff']) {
+  for (const tool of ['pcwork_snapshot', 'pcwork_input', 'pcwork_apps', 'pcwork_ui', 'pcwork_wait', 'pcwork_browser', 'pcwork_ui_steps', 'pcwork_task', 'pcwork_handoff']) {
     test(`${tool} 的 output.schema 接受 ${name} 信封`, () => {
       const violations = validateJsonSchemaValue(tools.get(tool).output.schema, envelope, 'value')
       assert.deepEqual(violations, [], `${tool} ${name}:\n${JSON.stringify(violations, null, 2)}`)
@@ -605,6 +632,15 @@ test('pcwork_ui 被拒时先说出原因，不装成探到了空桌面', () => {
 
   const [normal] = ui.output.render({ action: 'probe' }, { ok: true, count: 2, elapsedMs: 12, windows: [] })
   assert.match(normal.text, /2 个窗口/)
+
+  const [clicked] = ui.output.render({ action: 'click' }, {
+    ok: true,
+    mode: 'click',
+    effect: 'no_change',
+    escalation: { recommended: 'pixel', reason: '语义动作已投递但界面没有可见变化，改用像素点击' },
+    elapsedMs: 5,
+  })
+  assert.match(clicked.text, /下一步: pixel/)
 })
 
 // 语义失败（token 对不上、谓词写错）放在 mode/detail/hint 里，信封 ok 仍是 true。

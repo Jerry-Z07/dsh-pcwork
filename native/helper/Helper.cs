@@ -1,9 +1,9 @@
-﻿// PCWork 会话内 helper（spike 版）
-// 职责：运行在子会话内，通过命名管道接收命令并执行真实输入 / 抓帧。
+// PCWork 会话内 helper（spike 版）
+// 职责：运行在子会话内，通过本机回环 HTTP 接收命令并执行真实输入 / 抓帧。
 // 设计要点：
 //   1) 由子会话登录時の Run 项拉起，父进程是子会话自己的 explorer，因此天然拥有会话内权限；
 //   2) 启动即做会话守卫：只有当前进程会话 != console 会话时才继续，console 里启动直接退出；
-//   3) 协议为按行 JSON：请求 {"id":1,"cmd":"click","x":100,"y":200}，应答 {"id":1,"ok":true,...}。
+//   3) 协议为本机回环 HTTP：请求体是 JSON {"id":1,"cmd":"click","x":100,"y":200}，应答 JSON {"id":1,"ok":true,...}。
 // 编译：csc /nologo /out:helper_stub.exe helper_stub.cs /r:System.Drawing.dll
 
 using System;
@@ -250,7 +250,7 @@ internal static partial class HelperStub
     private static readonly Dictionary<int, ExecJob> _execJobs = new Dictionary<int, ExecJob>();
 
     // 牌子的开关、按钮与自注销都写同一份日志，不要各写一份。
-    // 两个管道槽会同时写：AppendAllText 各自开句柄，抢同一个文件时会整行丢掉
+    // 两个服务线程会同时写：AppendAllText 各自开句柄，抢同一个文件时会整行丢掉
     private static readonly object _logLock = new object();
 
     internal static void Log(string message)
@@ -270,13 +270,13 @@ internal static partial class HelperStub
 
     private static int Main(string[] args)
     {
-        string pipeName = Arg(args, "--pipe", null);
+        string endpointPath = Arg(args, "--endpoint", null);
+        string helperId = Arg(args, "--id", "helper");
         _logPath = Arg(args, "--log", null);
         _beaconPath = Arg(args, "--beacon", null);
         bool force = Has(args, "--force");
         bool badge = Arg(args, "--badge", "1") != "0";
         int idleSeconds = int.Parse(Arg(args, "--idle", "600"));
-        int instances = int.Parse(Arg(args, "--instances", "2"));
         _execTimeoutMs = int.Parse(Arg(args, "--exec-timeout-ms", "120000"));
         _execMaxBytes = int.Parse(Arg(args, "--exec-max-bytes", "65536"));
         _execLogMaxBytes = int.Parse(Arg(args, "--exec-log-max-bytes", "33554432"));
@@ -290,7 +290,7 @@ internal static partial class HelperStub
         // 安全桌面 helper：由启动器以 winlogon 令牌投递到 Winlogon 桌面，只抓帧和注入输入。
         string secureDesktop = Arg(args, "--secure-desktop", null);
         if (secureDesktop != null) return SecureDesktop(secureDesktop, Arg(args, "--secure-token", null));
-        if (string.IsNullOrEmpty(pipeName)) { Log("missing --pipe"); return 4; }
+        if (string.IsNullOrEmpty(endpointPath)) { Log("missing --endpoint"); return 4; }
 
         uint sessionId = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), out sessionId);
@@ -310,12 +310,12 @@ internal static partial class HelperStub
         }
 
         // 一次登录里可能有两条注入通道各拉起一个 helper（登录项与服务直投）。
-        // 第二个实例连不上已经建立的管道，只会再挂一块收不到推送的状态牌，牌面永远停在「正在连接宿主…」。
+        // 第二个实例绑不上同一个登记文件，只会再挂一块收不到推送的状态牌，牌面永远停在「正在连接宿主…」。
         bool fresh;
-        _singleInstance = new Mutex(true, @"Local\pcwork-helper-" + pipeName, out fresh);
+        _singleInstance = new Mutex(true, @"Local\pcwork-helper-" + StableId(endpointPath), out fresh);
         if (!fresh)
         {
-            Log("helper already running for " + pipeName + ", exit");
+            Log("helper already running for " + endpointPath + ", exit");
             Beacon("DUP-EXIT " + info);
             return 5;
         }
@@ -329,7 +329,7 @@ internal static partial class HelperStub
         }
 
         // 起一个线程做抓帧/输入服务，主线程保持存活
-        Thread worker = new Thread(delegate () { Serve(pipeName, idleSeconds, instances); });
+        Thread worker = new Thread(delegate () { ServeHttp(0, endpointPath, helperId, idleSeconds); });
         worker.IsBackground = false;
         worker.Start();
         worker.Join();
@@ -344,109 +344,6 @@ internal static partial class HelperStub
     private static volatile bool _stop;
     private static long _lastActivityTicks = DateTime.UtcNow.Ticks;
     private static int _served;
-
-    /// <summary>
-    /// 监听循环：起 <paramref name="instances"/> 个并发管道实例，各自阻塞在自己的线程上，
-    /// 所以面板、模型工具、外部测试脚本可以同时连。单实例时后来的连接会 ETIMEDOUT。
-    /// </summary>
-    private static void Serve(string pipeName, int idleSeconds, int instances)
-    {
-        Thread[] slots = new Thread[Math.Max(1, instances)];
-        for (int i = 0; i < slots.Length; i++)
-        {
-            int index = i;
-            Thread slot = new Thread(delegate () { PipeSlot(pipeName, index); });
-            slot.IsBackground = true;
-            slot.Name = "pipe-slot-" + i;
-            slot.Start();
-            slots[i] = slot;
-        }
-
-        while (!_stop)
-        {
-            Thread.Sleep(500);
-            if (Volatile.Read(ref _activeClients) > 0 || Volatile.Read(ref _deferred) > 0) continue;
-            DateTime last = new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc);
-            if ((DateTime.UtcNow - last).TotalSeconds < idleSeconds) continue;
-            _stop = true;
-            Log("idle timeout while waiting for client, requests served=" + Volatile.Read(ref _served));
-        }
-        Log("pipe server idle timeout");
-    }
-
-    /// <summary>一个管道实例的生命周期：建 server → 等连接 → 逐行服务 → 关掉，再重建。</summary>
-    private static void PipeSlot(string pipeName, int index)
-    {
-        while (!_stop)
-        {
-            NamedPipeServerStream server = null;
-            try
-            {
-                server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 4,
-                    PipeTransmissionMode.Byte, PipeOptions.None);
-                Log("pipe server waiting: " + pipeName + " slot=" + index);
-                server.WaitForConnection();
-                Interlocked.Increment(ref _activeClients);
-                Log("pipe client connected slot=" + index + " active=" + Volatile.Read(ref _activeClients));
-                using (StreamReader reader = new StreamReader(server, new UTF8Encoding(false)))
-                using (StreamWriter writer = new StreamWriter(server, new UTF8Encoding(false)))
-                {
-                    writer.AutoFlush = true;
-                    // 延迟命令的应答由工作线程写，和槽线程的应答共用同一个 writer
-                    object writeLock = new object();
-                    Action<string> send = delegate (string reply)
-                    {
-                        lock (writeLock)
-                        {
-                            try { if (server.IsConnected) writer.WriteLine(reply); } catch { }
-                        }
-                    };
-                    while (true)
-                    {
-                        string line = reader.ReadLine();
-                        if (line == null) { Log("pipe closed by client slot=" + index); break; }
-                        if (line.Length == 0) continue;
-                        // exec 可能跑几十秒：占着槽线程会让同一条管道上的 hud、截取画面一起排队
-                        if (Json.Str(line, "cmd") == "exec")
-                        {
-                            string captured = line;
-                            Thread work = new Thread(delegate ()
-                            {
-                                Interlocked.Increment(ref _deferred);
-                                try
-                                {
-                                    string deferred = Handle(captured);
-                                    if (deferred != null) send(deferred);
-                                    Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
-                                }
-                                finally { Interlocked.Decrement(ref _deferred); }
-                            });
-                            work.IsBackground = true;
-                            work.Name = "exec-slot-" + index;
-                            work.Start();
-                            continue;
-                        }
-                        string reply = Handle(line);
-                        if (reply == null) break;
-                        send(reply);
-                        Interlocked.Increment(ref _served);
-                        Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log("pipe error: " + ex.GetType().Name + ": " + ex.Message);
-            }
-            finally
-            {
-                try { if (server != null) { if (server.IsConnected) { } server.Dispose(); } } catch { }
-                if (server != null) Interlocked.Decrement(ref _activeClients);
-            }
-        }
-        Log("pipe slot stopping");
-    }
-
 
     private static string Handle(string line)
     {
@@ -466,6 +363,9 @@ internal static partial class HelperStub
             if (cmd == "info")
                 return Reply(id, true, InfoJson());
 
+            if (cmd == "shot")
+                return Reply(id, true, Shot(line));
+
             if (cmd == "clipboard")
             {
                 string body;
@@ -476,6 +376,12 @@ internal static partial class HelperStub
             {
                 string body;
                 return Reply(id, TryClipboardWrite(Json.Str(line, "text") ?? "", out body), body);
+            }
+
+            if (cmd == "paste")
+            {
+                string body;
+                return Reply(id, TryPaste(line, out body), body);
             }
 
             if (cmd == "hud")
@@ -684,7 +590,7 @@ internal static partial class HelperStub
                 return null;
             }
 
-            return Reply(id, false, "\"error\":\"unknown command " + (cmd ?? "null") + "\"");
+            return Reply(id, false, "\"error\":" + Str("unknown command " + (cmd ?? "null")));
         }
         catch (Exception ex)
         {

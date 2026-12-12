@@ -58,13 +58,14 @@ test('不给 proxy 时不写代理开关', () => {
 test('会话提示牌跟着 sessionHud 走：关掉就传 --badge 0，helper 不建牌', () => {
   const base = {
     helperPath: 'C:\\bin\\pcwork-helper.exe',
+    helperEndpointFile: 'C:\\state\\helper-endpoint.json',
     logDir: 'C:\\logs',
     helperIdleSeconds: 1800,
     execTimeoutMs: 120000,
     execMaxBytes: 65536,
   }
-  const on = helperArgv({ ...base, sessionHud: true }, 'pcwork-helper-x')
+  const on = helperArgv({ ...base, sessionHud: true }, 'ab12cd')
   assert.equal(on[on.indexOf('--badge') + 1], '1')
-  const off = helperArgv({ ...base, sessionHud: false }, 'pcwork-helper-x')
+  const off = helperArgv({ ...base, sessionHud: false }, 'ab12cd')
   assert.equal(off[off.indexOf('--badge') + 1], '0')
 })
