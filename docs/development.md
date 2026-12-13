@@ -60,7 +60,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 | `npm test` | 单元与契约测试：配置校验、15 个工具的 `output.schema`、WebSocket 握手与帧编解码、Annex-B 切分与 codec 字符串等 | 无 |
 | `npm run test:live` | 真实 `open → 工具链路 → close`，验证 Medium、名额回 0、无残留 | 真机桌面与唯一子会话名额；两次运行间隔 60 秒以上 |
 | `npm run test:remote` | 无头 Chrome 的接手链路：CDP 帧、点击、文本输入与完成后的页面探测 | Chrome 或 Edge |
-| `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
+| `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测；再起一次真的观看端窗口，确认出帧后进程还在 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
 | `npm run test:app` | 桌面端集成：把仓库 link 进独立 desktop profile，启动安装好的 DeepSeek Harness，打开 PCWork 面板与独立桌面 | `PCWORK_APP_E2E=1`，桌面端未运行，`native/out` 有 sidecar；用 `PCWORK_APP_EXE` 指定安装路径 |
 
 `test/session-keep-session.test.js` 用假侧车与预置租约覆盖 `keepSessionWhenClosed` 的 `close` 收尾和新实例的 `child_session_occupied`，不启动真实会话控制工具与侧车。真实断开子会话的状态，以及 `resetSession:false` 与 `_preexistingSessionId` 的重连路径，不在单元测试覆盖范围内，也没有 `test:live` 用例。

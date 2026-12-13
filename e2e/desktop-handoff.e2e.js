@@ -2,10 +2,14 @@
 // 归属门挡动作 → 用户点完成 → resume 换新观测」。接手页本身（HTML/WebCodecs）不在这里，
 // 它需要浏览器；这里验的是它背后的那一路帧与那一路输入。
 //
-// 这条用例要独占子会话，所以单独一个 script，固定 --test-concurrency=1。
+// 第二条用例起真的 pcwork-viewer.exe：窗口过程里的递归只有真窗口才碰得到，
+// 假观看端 socket 和桥协议的单元测试都看不见。
+//
+// 这两条用例都要独占子会话，所以单独一个 script，固定 --test-concurrency=1。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +36,28 @@ async function waitFor(predicate, timeoutMs, label) {
     await delay(200)
   }
   throw new Error(`等待超时：${label}`)
+}
+
+/** 进程还在：按 PID 查 tasklist，命中一行就算活着 */
+function pidAlive(pid) {
+  if (!(pid > 0)) return false
+  try {
+    const stdout = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    return stdout.includes(`"${pid}"`)
+  } catch {
+    return false
+  }
+}
+
+/** 宿主侧上下文：只有签发接手链接用到的 origin 和静默日志 */
+function createContext() {
+  return {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    get: (name) => (name === 'webServer' ? { getOrigin: () => 'http://127.0.0.1:1145' } : undefined),
+  }
 }
 
 /** 假的观看端 socket：RemoteSession 只认这六个成员 */
@@ -65,11 +91,7 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
     userName: process.env.USERNAME ?? 'e2e',
   }))
   // webServer 只在签发接手链接时用到：真宿主这里给的是 DSH 的 origin
-  const ctx = {
-    logger: { debug() {}, info() {}, warn() {}, error() {} },
-    get: (name) => (name === 'webServer' ? { getOrigin: () => 'http://127.0.0.1:1145' } : undefined),
-  }
-  const sessions = new SessionManager(ctx, options)
+  const sessions = new SessionManager(createContext(), options)
 
   let opened = false
   t.after(async () => {
@@ -148,6 +170,52 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   assert.notEqual(after.reason, 'awaiting_user')
   assert.equal(sessions.viewerSession(remote.ticket), undefined)
 
+  const closed = await sessions.closeSession('host')
+  opened = false
+  assert.equal(closed.open, false)
+})
+
+// 真观看端窗口：起 pcwork-viewer.exe，确认它连上输入桥、渲染出第一帧、几秒后仍然活着。
+// 窗口过程里任何回送消息的递归都会让进程栈溢出退出（IME 通知、重绘），
+// 这种崩溃在假观看端 socket 和桥协议的单元测试里完全看不见。
+test('真观看端窗口能开起来并持续出帧', { skip }, async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-e2e-viewer-'))
+  const options = resolveOptions(new Config({
+    nativeDir,
+    stateDir,
+    passwordMode: 'dpapi',
+    passwordBlobPath,
+    userName: process.env.USERNAME ?? 'e2e',
+  }))
+  const sessions = new SessionManager(createContext(), options)
+  let opened = false
+  t.after(async () => {
+    if (opened) await sessions.closeSession('host').catch(() => {})
+    await sessions.dispose?.().catch(() => {})
+    if (process.env.PCWORK_E2E_KEEP === '1') console.log(`[e2e] 保留现场：${stateDir}`)
+    else await rm(stateDir, { recursive: true, force: true }).catch(() => {})
+  })
+
+  await sessions.openSession({ owner: 'host' })
+  opened = true
+  const viewer = await sessions.openViewer({ userInitiated: true })
+  assert.equal(viewer.ok, true, `观看端没起来：${JSON.stringify(viewer)}`)
+
+  const logPath = join(stateDir, 'logs', 'viewer.log')
+  const log = () => (existsSync(logPath) ? readFileSync(logPath, 'utf8') : '')
+  await waitFor(() => log().includes('first frame'), 20_000, '观看端第一帧')
+  // openViewer 返回的是刚起进程那一刻的状态，桥要等窗口连上来才有
+  const status = await sessions.viewerStatus()
+  assert.equal(status.open, true, '观看端进程不在')
+  assert.equal(status.bridge?.connected, true, '观看端没有连上输入桥')
+
+  // 崩溃出现在窗口拿到焦点、桥回第一条光标行之后，所以出帧后再等几秒看进程还在不在
+  await delay(3_000)
+  const tail = log().split('\n').filter(Boolean).slice(-3).join(' | ')
+  assert.equal(pidAlive(status.pid), true, `观看端在出帧后退出：${tail}`)
+
+  const stopped = await sessions.closeViewer()
+  assert.equal(stopped.closed, true, `关窗失败：${JSON.stringify(stopped)}`)
   const closed = await sessions.closeSession('host')
   opened = false
   assert.equal(closed.open, false)

@@ -77,3 +77,10 @@ test('指针主题资源的画布尺寸与热点契约一致', () => {
     assert.deepEqual(pngSize(png), { width: size[0], height: size[1] }, name)
   }
 })
+
+test('观看端窗口过程不处理 WM_IME_NOTIFY', () => {
+  // ImmSetCompositionWindow 与 ImmSetCandidateWindow 会同步回送 WM_IME_NOTIFY，
+  // 在这个通知里再调 ApplyImePosition 就是无限递归，栈溢出直接打死进程。
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  assert.doesNotMatch(source, /case WM_IME_NOTIFY/, '这个通知由组合窗与候选窗的 Set 调用回送，不能在里面重新定位')
+})
