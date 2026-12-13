@@ -735,7 +735,10 @@ struct Viewer
         clipboardReady = true;
     }
 
-    /** 本机输入法的组合窗与候选窗摆到独立桌面光标旁；坐标按画面缩放换回客户区。 */
+    /**
+     * 本机输入法的组合窗与候选窗摆到独立桌面光标旁；坐标按画面缩放换回客户区。
+     * 这两个 Set 调用会同步回送 WM_IME_NOTIFY，窗口过程不能在这个通知里再调本函数。
+     */
     void ApplyImePosition()
     {
         if (!caretKnown || hwnd == nullptr) return;
@@ -1373,8 +1376,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     }
     case WM_IME_STARTCOMPOSITION:
     case WM_IME_COMPOSITION:
-    case WM_IME_NOTIFY:
-        // 组合刚开始或候选窗要出现时，把它摆到独立桌面光标旁
+        // 组合刚开始时把组合窗与候选窗摆到独立桌面光标旁
         g_viewer.ApplyImePosition();
         return DefWindowProc(hwnd, message, wparam, lparam);
     case WM_TIMER:
