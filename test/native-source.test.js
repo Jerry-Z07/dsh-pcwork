@@ -66,9 +66,11 @@ test('安装参数的帧率开关一路传到安装器，卸载时还原', () =>
 test('指针主题资源的画布尺寸与热点契约一致', () => {
   const expected = {
     'agent-idle.png': [256, 256],
+    'agent-idle-glow.png': [256, 256],
     'agent-drag.png': [256, 256],
     'agent-busy.png': [256, 256],
     'marker-idle.png': [384, 384],
+    'marker-idle-glow.png': [384, 384],
     'marker-drag.png': [384, 384],
     'marker-busy.png': [384, 384],
   }

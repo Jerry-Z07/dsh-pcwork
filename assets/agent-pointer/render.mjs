@@ -1,5 +1,6 @@
-// 渲染 PCWork agent 指针与操作标记：6 张 32 位透明 PNG（直通 alpha）和 2 个忙状态滚动动效 APNG。
-// 造型参数集中在 AGENT / MARKER 两组配置里，改完重跑：node render.mjs [输出目录]
+// 渲染 PCWork agent 指针与操作标记：8 张 32 位透明 PNG（直通 alpha，其中两张柔光层铺满覆盖层窗口）
+// 和 2 个忙状态滚动动效 APNG。
+// 造型参数集中在 AGENT / MARKER / GLOW 三组配置里，改完重跑：node render.mjs [输出目录]
 import { deflateSync } from 'node:zlib';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -69,6 +70,26 @@ export class Canvas {
         const py = y + 0.5;
         let a = alpha * (1 - smoothstep(-blur, blur, sdf(px - dx, py - dy)));
         if (mask) a *= mask(px, py);
+        if (a <= 0) continue;
+        const i = (y * n + x) * 4;
+        const k = 1 - a;
+        this.data[i] = (color[0] / 255) * a + this.data[i] * k;
+        this.data[i + 1] = (color[1] / 255) * a + this.data[i + 1] * k;
+        this.data[i + 2] = (color[2] / 255) * a + this.data[i + 2] * k;
+        this.data[i + 3] = a + this.data[i + 3] * k;
+      }
+    }
+  }
+
+  // 柔光：t = r / radius，alpha 从光心的峰值按 (1 - t²)² 衰减，radius 处恰好归零。
+  // 不用 shade 的边界羽化：那把 alpha 在半径一半以内都算峰值，画出来是一枚实心盘
+  glow(cx, cy, radius, color, alpha) {
+    const n = this.size;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const t = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / radius;
+        if (t >= 1) continue;
+        const a = alpha * (1 - t * t) ** 2;
         if (a <= 0) continue;
         const i = (y * n + x) * 4;
         const k = 1 - a;
@@ -382,10 +403,13 @@ const CENTER = 192;
 // marker 取 Aero 玻璃环的样式：上亮下深的蓝色玻璃、弯月高光、底部反光、外发光。
 // 忙状态换成不断开的扫光环，内缘比 idle 往里加粗 3px
 export const MARKER = {
-  idle: { inner: 120, outer: 136, rim: 5, outline: 4, glow: 0.34 },
+  idle: { inner: 120, outer: 136, rim: 5, outline: 4 },
   drag: { inner: 115, outer: 135, rim: 6, outline: 5 },
   busy: { inner: 117, outer: 136, rim: 5, outline: 4, glow: 0.34, sweep: { turn: 30, edge: 4, core: 10, tail: 250, power: 2.4, trackAlpha: 0.88 } },
 };
+
+// idle 的外发光单独成层：本体图不再烤进去，光晕图与本体图叠起来与拆之前一致
+const MARKER_GLOW = { blur: 12, alpha: 0.34, spread: 6 };
 
 export function renderMarker(state, phase = 0) {
   const spec = MARKER[state];
@@ -447,13 +471,45 @@ export function renderMarker(state, phase = 0) {
   return { rgba: c.toRgba8(), size: 384, hotspot: [CENTER, CENTER] };
 }
 
+// ---------- 柔光层 ----------
+// 柔光与本体分开出图，运行时才能对光晕单独做呼吸缩放和按下收紧。
+// 画布是整个覆盖层窗口，不是本体画布：agent 窗口 64 + 两侧各 40 = 144，光心在窗内 56；
+// marker 窗口 128 + 80 = 208，光心在正中 104。光心落在热点上，缩放才不会把光拖偏。
+const GLOW = {
+  centre: { agent: 56 / 144, marker: 0.5 },
+  // 峰值 0.32：(1 - t²)² 在 t = 0.5 处剩 0.56 倍、t = 0.8 处剩 0.13 倍，是柔光不是实心盘
+  alpha: 0.32,
+  color: mix(C.glow, C.blue, 0.35),
+};
+
+// 半径取光心到最近边界的距离，alpha 在该处归零，窗口四边与四角不会被切出硬边
+function drawGlow(c, centre) {
+  const cx = centre * c.size;
+  const cy = centre * c.size;
+  c.glow(cx, cy, Math.min(cx, cy, c.size - cx, c.size - cy), GLOW.color, GLOW.alpha);
+}
+
+export function renderAgentGlow() {
+  const c = new Canvas(256);
+  drawGlow(c, GLOW.centre.agent);
+  return { rgba: c.toRgba8(), size: 256, hotspot: HOT };
+}
+
+export function renderMarkerGlow() {
+  const c = new Canvas(384);
+  drawGlow(c, GLOW.centre.marker);
+  return { rgba: c.toRgba8(), size: 384, hotspot: [CENTER, CENTER] };
+}
+
 export const FILES = {
   'agent-idle.png': () => renderAgent('idle'),
   'agent-drag.png': () => renderAgent('drag'),
   'agent-busy.png': () => renderAgent('busy'),
+  'agent-idle-glow.png': () => renderAgentGlow(),
   'marker-idle.png': () => renderMarker('idle'),
   'marker-drag.png': () => renderMarker('drag'),
   'marker-busy.png': () => renderMarker('busy'),
+  'marker-idle-glow.png': () => renderMarkerGlow(),
 };
 
 // ---------- PNG 编码（8 位 RGBA，非隔行） ----------

@@ -101,11 +101,13 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 覆盖层只注册一个窗口类 `PcworkPointerOverlay`，样式是 `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，命中测试返回 `HTTRANSPARENT`，不抢焦点也不吃点击。`UpdateLayeredWindow` 每帧换位置和整体透明度，画面先画到 32 位 ARGB 位图，再预乘 alpha 拷进 DIB，避免半透明边缘发黑。
 
-主题资源按固定文件名从程序集资源读取：`pcwork.pointer.agent-idle.png`、`agent-drag.png`、`agent-busy.png`、`marker-idle.png`、`marker-drag.png`、`marker-busy.png`。`scripts/build-native.ps1` 会把 `assets/agent-pointer/` 下存在的同名 PNG 以 `/resource:` 嵌进 helper 与 desktop；目录为空时 `PointerTheme` 画占位图。`assets/agent-pointer/` 的 PNG 更新后 `scripts/check-native.mjs` 会要求重新编译。
+主题资源按固定文件名从程序集资源读取：`pcwork.pointer.agent-idle.png`、`agent-drag.png`、`agent-busy.png`、`marker-idle.png`、`marker-drag.png`、`marker-busy.png`，以及两张柔光层 `agent-idle-glow.png`、`marker-idle-glow.png`。覆盖层窗口比本体每边多 40 逻辑像素，柔光层的画布就是这个窗口，光心对准热点，边界处 alpha 为 0；覆盖层先画柔光再画本体，呼吸只缩放柔光层，运行时把柔光整体压到 50% 透明。`scripts/build-native.ps1` 会把 `assets/agent-pointer/` 下存在的同名 PNG 以 `/resource:` 嵌进 helper 与 desktop；目录为空时 `PointerTheme` 画占位图。`assets/agent-pointer/` 的 PNG 更新后 `scripts/check-native.mjs` 会要求重新编译。
 
 `render.mjs` 还会生成 `agent-busy.apng` 与 `marker-busy.apng`。helper 的 agent 忙状态保持静态；`scripts/pointer-frames.mjs` 从 `marker-busy.apng` 抽出 18 帧，构建时只嵌进 desktop，`PointerOverlay` 按 60ms 在主桌面标记上循环。预览流不播放忙状态动效，避免忙时持续出帧。
 
 状态只有 `idle`、`drag`、`busy`，优先级 `drag > busy > idle`。helper 的 `pointer` 命令接收 `control`，`hud` 命令接收 `control` 与 `busy`；宿主在控制权切换时立即发 `pointer`，并每 3 秒用 `hud` 兜底。`control=user` 时覆盖层冻结在 agent 最后的位置，按 1.2 秒整体淡出，不跟随用户光标；`control=agent` 时回到当前光标。主桌面 broker 在 `act` 带坐标时调用 `BeginAction`，前台档再用 `FollowCursor(true)`；真实键鼠钩子调用 `Release` 让标记就地淡出，租约与 `preempted` 判定不变。
+
+动效由覆盖层自己的定时器按经过时间算，不依赖动画帧资源：按下 75ms 收到 `0.84` 倍、松开 170ms 回弹并带一点过冲；点击涟漪 680ms 从热点扩散到 21 个逻辑像素（marker 画布更大，按 64 的比例放大）；agent 空闲时柔光层按 `±3.5%`、2.73 秒周期呼吸，20fps 刷新。动效只改绘制，不改位置和输入投递时机。
 
 helper 的 `Shot` 在 BitBlt 前后调用 `SuspendForShot` 与 `ResumeAfterShot`，避免某些抓屏路径把覆盖层带进 `pcwork_snapshot`。`sidecar` 的 `PrintWindow` 兜底路径没有同步收起，属于已知缺口。覆盖层是子会话里的普通窗口，WGC 显示器采集会把它带进预览流，不打开 `IsCursorCaptureEnabled`；因此不需要改 `stream.ws`、WebRTC、WebCodecs 或任何观看端。
 

@@ -3,6 +3,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -23,6 +24,13 @@ internal static class PointerOverlay
     private const int MARKER_BUSY_FRAME_MS = 60;
     private const int AGENT_LOGICAL_SIZE = 64;
     private const int MARKER_LOGICAL_SIZE = 96;
+    private const int PRESS_IN_MS = 75;
+    private const int PRESS_OUT_MS = 170;
+    private const int RIPPLE_MS = 680;
+    private const int BREATH_MS = 2730;
+    private const int BREATH_FRAME_MS = 50;
+    private const int EFFECT_MARGIN = 40;
+    private const float PRESS_SCALE = 0.84f;
     private static readonly IntPtr TimerId = new IntPtr(1);
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
 
@@ -51,6 +59,12 @@ internal static class PointerOverlay
     private static int _pixelSize;
     private static int _dpi = 96;
     private static int _markerFrames = -1;
+    private static long _pressAtMs;
+    private static long _releaseAtMs;
+    private static long _rippleAtMs;
+    private static float _renderedScale = 1f;
+    private static long _renderedRipple = -1;
+    private static int _renderedBreath = -1;
 
     private static IntPtr _hwnd;
     private static Thread _thread;
@@ -228,6 +242,17 @@ internal static class PointerOverlay
         {
             wake = _pressed != pressed;
             _pressed = pressed;
+            long now = NowMs();
+            if (pressed)
+            {
+                _pressAtMs = now;
+                _rippleAtMs = now;
+            }
+            else if (_pressAtMs != 0)
+            {
+                _releaseAtMs = now;
+                _pressAtMs = 0;
+            }
         }
         if (wake) Wake();
     }
@@ -272,6 +297,7 @@ internal static class PointerOverlay
             _followCursor = false;
             _lastAlpha = 255;
             _rendered = false;
+            _rippleAtMs = NowMs();
         }
         Wake();
     }
@@ -416,6 +442,9 @@ internal static class PointerOverlay
         int lastX;
         int lastY;
         long ghostStart;
+        long pressAt;
+        long releaseAt;
+        long rippleAt;
         lock (Sync)
         {
             if (_suspended) return;
@@ -449,6 +478,9 @@ internal static class PointerOverlay
             lastX = _lastX;
             lastY = _lastY;
             ghostStart = _ghostStartMs;
+            pressAt = _pressAtMs;
+            releaseAt = _releaseAtMs;
+            rippleAt = _rippleAtMs;
         }
         if (suspended || !visible)
         {
@@ -522,72 +554,166 @@ internal static class PointerOverlay
         if (pixelSize < 24) pixelSize = 24;
         if (pixelSize > 512) pixelSize = 512;
         PointerState state = pressed ? PointerState.Drag : busy ? PointerState.Busy : PointerState.Idle;
+        long now = NowMs();
         int busyFrame = -1;
         if (variant == PointerVariant.Marker && state == PointerState.Busy)
         {
             if (_markerFrames < 0) _markerFrames = PointerTheme.MarkerBusyFrameCount();
-            if (_markerFrames > 0) busyFrame = (int)((NowMs() / MARKER_BUSY_FRAME_MS) % _markerFrames);
+            if (_markerFrames > 0) busyFrame = (int)((now / MARKER_BUSY_FRAME_MS) % _markerFrames);
         }
+        int marginPx = (int)Math.Round(EFFECT_MARGIN * (dpi / 96.0));
+        bool breathing = variant == PointerVariant.Agent && state == PointerState.Idle && !ghost
+            && PointerTheme.HasGlow(variant);
+        float motionScale = MotionScale(pressed, pressAt, releaseAt, now);
+        long rippleAge = rippleAt > 0 && now - rippleAt < RIPPLE_MS ? now - rippleAt : -1;
+        int breathFrame = breathing ? (int)((now / BREATH_FRAME_MS) % (BREATH_MS / BREATH_FRAME_MS)) : -1;
+        bool motionChanged = Math.Abs(motionScale - _renderedScale) > 0.004f
+            || rippleAge != _renderedRipple || breathFrame != _renderedBreath;
         bool needRender = !_rendered || state != _renderedState || pixelSize != _pixelSize || dpi != _dpi
-            || (busyFrame >= 0 && busyFrame != _renderedFrame);
+            || (busyFrame >= 0 ? busyFrame != _renderedFrame : motionChanged);
         if (needRender)
         {
-            if (busyFrame >= 0) RenderBusyFrame(busyFrame, pixelSize);
-            else Render(state, pixelSize);
+            if (busyFrame >= 0) RenderBusyFrame(busyFrame, pixelSize, marginPx, rippleAge);
+            else RenderFrame(state, pixelSize, marginPx, motionScale, rippleAge, breathFrame);
             _dpi = dpi;
         }
 
         float ratio = variant == PointerVariant.Marker ? 0.5f : 0.25f;
-        int hotspot = (int)Math.Round(pixelSize * ratio);
+        int hotspot = marginPx + (int)Math.Round(pixelSize * ratio);
         int dstX = x - hotspot;
         int dstY = y - hotspot;
         if (needRender || dstX != _movedX || dstY != _movedY || alpha != _lastAlpha)
         {
-            Update(dstX, dstY, pixelSize, alpha);
+            Update(dstX, dstY, pixelSize + marginPx * 2, alpha);
             _movedX = dstX;
             _movedY = dstY;
             _lastAlpha = alpha;
         }
     }
 
-    private static void Render(PointerState state, int pixelSize)
+    // 按下收放：收缩 PRESS_IN_MS，松开后 PRESS_OUT_MS 回到原尺寸，带一点过冲
+    private static float MotionScale(bool pressed, long pressAt, long releaseAt, long now)
     {
-        if (_bitmap == null || _bitmap.Width != pixelSize)
+        if (pressed && pressAt > 0)
+        {
+            float u = Math.Min(1f, (now - pressAt) / (float)PRESS_IN_MS);
+            return 1f - (1f - PRESS_SCALE) * EaseOut(u);
+        }
+        if (!pressed && releaseAt > 0 && now - releaseAt < PRESS_OUT_MS)
+        {
+            float u = (now - releaseAt) / (float)PRESS_OUT_MS;
+            return PRESS_SCALE + (1f - PRESS_SCALE) * EaseOut(u) + 0.05f * (float)Math.Sin(Math.PI * u);
+        }
+        return 1f;
+    }
+
+    private static float EaseOut(float u)
+    {
+        float rest = 1f - u;
+        return 1f - rest * rest * (float)Math.Pow(rest, 0.2);
+    }
+
+    // 点击涟漪：680ms 内扩散到 21 个逻辑像素（marker 画布更大，按 64 的比例放大），外圈先亮后淡
+    private static void DrawRipple(Graphics g, float cx, float cy, int pixelSize, long age)
+    {
+        int logical = _variant == PointerVariant.Marker ? MARKER_LOGICAL_SIZE : AGENT_LOGICAL_SIZE;
+        float unit = pixelSize / (float)logical;
+        float peak = 21f * (logical / 64f) * unit;
+        float u = age / (float)RIPPLE_MS;
+        float radius = peak * (0.14f + 0.86f * (1f - (float)Math.Pow(1f - u, 3.2)));
+        float ring = u < 0.08f ? u / 0.08f : (float)Math.Pow(1f - (u - 0.08f) / 0.92f, 1.55);
+        float fill = (float)Math.Pow(Math.Max(0f, 1f - 1.45f * u), 1.8);
+        RectangleF rect = new RectangleF(cx - radius, cy - radius, radius * 2, radius * 2);
+        if (fill > 0.01f)
+        {
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                path.AddEllipse(rect);
+                using (PathGradientBrush brush = new PathGradientBrush(path))
+                {
+                    brush.CenterPoint = new PointF(cx, cy);
+                    brush.CenterColor = Color.FromArgb((int)(17 * fill), 106, 163, 233);
+                    brush.SurroundColors = new Color[] { Color.FromArgb(0, 78, 133, 211) };
+                    g.FillPath(brush, path);
+                }
+            }
+        }
+        using (Pen soft = new Pen(Color.FromArgb((int)(28 * ring), 142, 191, 248), Math.Max(1f, 3.4f * unit)))
+            g.DrawEllipse(soft, rect);
+        using (Pen crisp = new Pen(Color.FromArgb((int)(102 * ring), 78, 133, 211), Math.Max(1f, 1.2f * unit)))
+            g.DrawEllipse(crisp, rect);
+    }
+
+    private static void RenderFrame(PointerState state, int pixelSize, int marginPx, float scale, long rippleAge, int breathFrame)
+    {
+        int windowSize = pixelSize + marginPx * 2;
+        if (_bitmap == null || _bitmap.Width != windowSize)
         {
             if (_bitmap != null) _bitmap.Dispose();
-            _bitmap = new Bitmap(pixelSize, pixelSize, PixelFormat.Format32bppArgb);
-            EnsureSurface(pixelSize);
+            _bitmap = new Bitmap(windowSize, windowSize, PixelFormat.Format32bppArgb);
+            EnsureSurface(windowSize);
         }
+        float ratio = _variant == PointerVariant.Marker ? 0.5f : 0.25f;
+        float hotspotX = marginPx + pixelSize * ratio;
         using (Graphics g = Graphics.FromImage(_bitmap))
         {
             g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            if (rippleAge >= 0) DrawRipple(g, hotspotX, hotspotX, pixelSize, rippleAge);
+            float breath = breathFrame >= 0
+                ? 1f + 0.035f * (float)Math.Sin(2.0 * Math.PI * breathFrame * BREATH_FRAME_MS / BREATH_MS)
+                : 1f;
+            // 柔光画布就是整个窗口，光心在画布内跟着热点走，呼吸围绕光心缩放
+            PointerTheme.RenderGlow(g, new RectangleF(0, 0, windowSize, windowSize), hotspotX, hotspotX, breath, _variant);
+            GraphicsState saved = g.Save();
+            if (Math.Abs(scale - 1f) > 0.0001f)
+            {
+                g.TranslateTransform(hotspotX, hotspotX);
+                g.ScaleTransform(scale, scale);
+                g.TranslateTransform(-hotspotX, -hotspotX);
+            }
+            g.TranslateTransform(marginPx, marginPx);
             PointerTheme.Render(g, pixelSize, _variant, state);
+            g.Restore(saved);
         }
-        CopyToDib(pixelSize);
+        CopyToDib(windowSize);
         _rendered = true;
         _renderedState = state;
         _renderedFrame = -1;
         _pixelSize = pixelSize;
+        _renderedScale = scale;
+        _renderedRipple = rippleAge;
+        _renderedBreath = breathFrame;
     }
 
-    private static void RenderBusyFrame(int frame, int pixelSize)
+    private static void RenderBusyFrame(int frame, int pixelSize, int marginPx, long rippleAge)
     {
-        if (_bitmap == null || _bitmap.Width != pixelSize)
+        int windowSize = pixelSize + marginPx * 2;
+        if (_bitmap == null || _bitmap.Width != windowSize)
         {
             if (_bitmap != null) _bitmap.Dispose();
-            _bitmap = new Bitmap(pixelSize, pixelSize, PixelFormat.Format32bppArgb);
-            EnsureSurface(pixelSize);
+            _bitmap = new Bitmap(windowSize, windowSize, PixelFormat.Format32bppArgb);
+            EnsureSurface(windowSize);
         }
+        float hotspot = marginPx + pixelSize * 0.5f;
         using (Graphics g = Graphics.FromImage(_bitmap))
         {
             g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (rippleAge >= 0) DrawRipple(g, hotspot, hotspot, pixelSize, rippleAge);
+            g.TranslateTransform(marginPx, marginPx);
             PointerTheme.RenderMarkerBusy(g, pixelSize, frame);
         }
-        CopyToDib(pixelSize);
+        CopyToDib(windowSize);
         _rendered = true;
         _renderedState = PointerState.Busy;
         _renderedFrame = frame;
         _pixelSize = pixelSize;
+        _renderedScale = 1f;
+        _renderedRipple = rippleAge;
+        _renderedBreath = -1;
     }
 
     private static void EnsureSurface(int pixelSize)

@@ -99,7 +99,8 @@ $sessionCtl = Join-Path $OutDir "pcwork-session-ctl.exe"
 $desktop = Join-Path $OutDir "pcwork-desktop.exe"
 
 # 指针主题资源按固定文件名嵌入两个原生程序；目录为空时用代码里的占位图
-$pointerAssets = @("agent-idle", "agent-drag", "agent-busy", "marker-idle", "marker-drag", "marker-busy")
+$pointerAssets = @("agent-idle", "agent-drag", "agent-busy", "marker-idle", "marker-drag", "marker-busy",
+    "agent-idle-glow", "marker-idle-glow")
 $pointerResources = @()
 foreach ($name in $pointerAssets)
 {

@@ -48,11 +48,53 @@ internal static class PointerTheme
         DrawPlaceholder(g, size, variant, state);
     }
 
+    /// <summary>空闲柔光层是否随包发布；缺资源时覆盖层只画静态图。</summary>
+    internal static bool HasGlow(PointerVariant variant)
+    {
+        return LoadResource(GlowResourceName(variant)) != null;
+    }
+
+    /// <summary>柔光层的整体透明度：位图按满强度出，运行时压到官方那种"看得见但不抢眼"的力度。</summary>
+    private const float GLOW_OPACITY = 0.5f;
+
+    /// <summary>画空闲柔光层：dest 是柔光画布在窗口里的位置，缩放围绕热点，比例由覆盖层按时间给。</summary>
+    internal static void RenderGlow(Graphics g, RectangleF dest, float pivotX, float pivotY, float scale, PointerVariant variant)
+    {
+        Bitmap image = LoadResource(GlowResourceName(variant));
+        if (image == null) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        GraphicsState saved = g.Save();
+        g.TranslateTransform(pivotX, pivotY);
+        g.ScaleTransform(scale, scale);
+        g.TranslateTransform(-pivotX, -pivotY);
+        using (ImageAttributes attributes = new ImageAttributes())
+        {
+            ColorMatrix matrix = new ColorMatrix();
+            matrix.Matrix33 = GLOW_OPACITY;
+            attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+            PointF[] corners = new PointF[]
+            {
+                new PointF(dest.Left, dest.Top),
+                new PointF(dest.Right, dest.Top),
+                new PointF(dest.Left, dest.Bottom),
+            };
+            g.DrawImage(image, corners, new RectangleF(0f, 0f, image.Width, image.Height), GraphicsUnit.Pixel, attributes);
+        }
+        g.Restore(saved);
+    }
+
     private static string ResourceName(PointerVariant variant, PointerState state)
     {
         string prefix = variant == PointerVariant.Marker ? "marker" : "agent";
         string name = state == PointerState.Drag ? "drag" : state == PointerState.Busy ? "busy" : "idle";
         return "pcwork.pointer." + prefix + "-" + name + ".png";
+    }
+
+    private static string GlowResourceName(PointerVariant variant)
+    {
+        return "pcwork.pointer." + (variant == PointerVariant.Marker ? "marker" : "agent") + "-idle-glow.png";
     }
 
     private static string MarkerBusyFrameName(int frame)
