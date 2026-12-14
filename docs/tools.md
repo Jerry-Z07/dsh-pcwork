@@ -196,7 +196,8 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 
 基本规则：
 
-- 第一次键鼠操作要带 `allowTakeover: true`，之后一次连续操作在空闲 60 秒内有效。
+- 动键鼠要带 `allowTakeover: true`：用户点名了窗口就是同意，直接带；没有点名时先问一句。一次连续操作在空闲 60 秒内有效。
+- 用户正在用的窗口当只读。
 - 一次 `snapshot` 或 `lease` 换一段租约，绑 `hwnd` 与 `pid`，最多 12 个动作或 30 秒。用户动键鼠立即回 `preempted`。
 - 动作文本命中付款、登录、账户、系统四类词时回 `needs_confirmation`，不执行。
 - 高完整性窗口需要一次 UAC 提权，先询问用户，再带 `allowElevate: true` 重试。
