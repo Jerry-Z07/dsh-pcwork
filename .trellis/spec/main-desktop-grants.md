@@ -28,7 +28,8 @@
    ①先调它并 `if (guard.blocked !== undefined) return guard.blocked`；②动作结束后 `settle(guard.ticket, value)`。
 
 5. **前置闸门拦下的调用不烧次数。**
-   `stale` / `blocked` / `needs_confirmation` / `preempted` / `user_timeout` 走退款；
+   `stale` / `stale_snapshot` / `screenshot_required` / `blocked` / `needs_confirmation` / `preempted` /
+   `user_timeout` 走退款；
    真正执行过但失败的调用照常计数。
 
 6. **令牌不覆盖四类事。**

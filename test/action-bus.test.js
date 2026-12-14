@@ -213,3 +213,66 @@ test('写值遇到不支持的元素改用输入，成功后不塞 escalation', 
   const ok = await busFor({ virtual: changed }).dispatch({ command: 'uiSetValue' })
   assert.equal('escalation' in ok, false)
 })
+
+test('相对坐标按最近一次截取画面的区域换算后再投递', async () => {
+  const virtual = fakeBackend({
+    shot: () => ({ observation: 'obs-shot', region: { left: 100, top: 50, width: 1000, height: 500 } }),
+  })
+  const result = await busFor({ virtual }).dispatch({
+    command: 'click', params: { relative: true, x: 0, y: 999 },
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(virtual.calls, [{ command: 'click', params: { x: 100, y: 50 + 499 } }])
+})
+
+test('相对坐标没有画面时回 screenshot_required，且不投递', async () => {
+  const virtual = fakeBackend()
+  const result = await busFor({ virtual }).dispatch({ command: 'click', params: { relative: true, x: 1, y: 2 } })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, REASON.screenshot_required)
+  assert.equal(result.delivery, 'not_delivered')
+  assert.deepEqual(virtual.calls, [])
+})
+
+test('相对坐标配错观测时回 stale_snapshot，且不投递', async () => {
+  const virtual = fakeBackend({
+    shot: () => ({ observation: 'obs-shot', region: { left: 0, top: 0, width: 100, height: 100 } }),
+  })
+  const result = await busFor({ virtual }).dispatch({
+    command: 'click', params: { relative: true, x: 1, y: 1 }, observation: 'obs-other',
+  })
+  assert.equal(result.reason, REASON.stale_snapshot)
+  assert.deepEqual(virtual.calls, [])
+
+  const matched = await busFor({ virtual }).dispatch({
+    command: 'click', params: { relative: true, x: 1, y: 1 }, observation: 'obs-shot',
+  })
+  assert.equal(matched.ok, true)
+})
+
+test('相对坐标越界时不投递，回 blocked 带 detail', async () => {
+  const virtual = fakeBackend({
+    shot: () => ({ observation: 'obs-shot', region: { left: 0, top: 0, width: 100, height: 100 } }),
+  })
+  const result = await busFor({ virtual }).dispatch({ command: 'move', params: { relative: true, x: 1200, y: 0 } })
+  assert.equal(result.reason, REASON.blocked)
+  assert.match(result.detail, /超出 0 到 999/)
+  assert.deepEqual(virtual.calls, [])
+})
+
+test('不带 relative 的像素坐标不受影响', async () => {
+  const virtual = fakeBackend()
+  await busFor({ virtual }).dispatch({ command: 'click', params: { x: 7, y: 8 } })
+  assert.deepEqual(virtual.calls, [{ command: 'click', params: { x: 7, y: 8 } }])
+})
+
+test('相对坐标配当前观测时照常换算，不误判成过期', async () => {
+  const virtual = fakeBackend({
+    shot: () => ({ observation: 'obs-shot', region: { left: 0, top: 0, width: 100, height: 100 } }),
+  })
+  const result = await busFor({ virtual }).dispatch({
+    command: 'click', params: { relative: true, x: 999, y: 999 }, observation: 'obs-now',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(virtual.calls, [{ command: 'click', params: { x: 99, y: 99 } }])
+})

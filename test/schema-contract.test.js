@@ -678,3 +678,11 @@ test('pcwork_ui get/wait 的语义失败不装成读到了元素', () => {
   const [satisfied] = ui.output.render({ action: 'wait', token: 's1:2', predicate: 'value' }, { ok: true, mode: 'wait', token: 's1:2', predicate: 'value', satisfied: true, elapsedMs: 12 })
   assert.match(satisfied.text, /satisfied=true 12ms$/)
 })
+
+test('pcwork_input 与多步执行器都声明了 relative 坐标', () => {
+  const input = tools.get('pcwork_input')
+  assert.equal(input.parameters.properties.relative.type, 'boolean')
+  assert.match(input.description, /relative/)
+  const steps = tools.get('pcwork_ui_steps').parameters.properties.steps.items.properties
+  assert.equal(steps.relative.type, 'boolean')
+})

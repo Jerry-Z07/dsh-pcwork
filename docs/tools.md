@@ -64,9 +64,13 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 `pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，主桌面再按 `origin` 偏移。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
 
+传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
+
 | 原因码 | 处理 |
 | --- | --- |
 | `stale` | 重新截取画面或重新读取界面树 |
+| `stale_snapshot` | 相对坐标参照的画面已经换过：重新截取画面，或去掉 `observation` 按最近一次画面换算 |
+| `screenshot_required` | 相对坐标要一份画面当参照系：先调用 `pcwork_snapshot` |
 | `blocked` | 看 `detail`，换通道或重试 |
 | `desktop_hidden` | 控制台锁屏或窗口不可见，画面截不到：解锁或还原后再试 |
 | `session_disconnected` | 独立桌面已断开连接，画面不再渲染：重新打开独立桌面后再试 |

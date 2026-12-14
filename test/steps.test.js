@@ -99,3 +99,12 @@ test('步骤里的高危命令不进 helper，失败回包里带 exec_blocked', 
   assert.equal(output.reply.reason, 'exec_blocked')
   assert.equal(sessions.calls.length, 0)
 })
+
+test('步骤里的相对坐标原样带给总线，由总线换算', async () => {
+  const sessions = fakeSessions()
+  await runSteps(sessions, {
+    steps: [{ action: 'click', x: 10, y: 20, relative: true }, { action: 'move', x: 30, y: 40, relative: true }],
+  })
+  assert.deepEqual(sessions.calls[0].params, { x: 10, y: 20, relative: true })
+  assert.deepEqual(sessions.calls[1].params, { x: 30, y: 40, relative: true })
+})
