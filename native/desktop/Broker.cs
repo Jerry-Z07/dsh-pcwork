@@ -862,10 +862,14 @@ internal sealed class UserWatch
         Interlocked.Exchange(ref _suppressUntilMs, until);
     }
 
-    /// <summary>注入事件永远带 injected 标记，测试里没法伪造真实用户输入，所以留一个直接置位的口子。</summary>
+    /// <summary>
+    /// 注入事件永远带 injected 标记，测试里没法伪造真实用户输入，所以留一个直接置位的口子。
+    /// 置位与通知一起走，走的就是真实键鼠到达时那条路。
+    /// </summary>
     public void PretendUser()
     {
         Interlocked.Exchange(ref LastUserMs, Native.NowMs());
+        NotifyRealInput();
     }
 
     public void Reset()
