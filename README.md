@@ -5,8 +5,8 @@
   <p>
     <a href="https://github.com/Jerry-Z07/dsh-pcwork"><img src="https://img.shields.io/badge/GitHub-Jerry--Z07%2Fdsh--pcwork-181717?logo=github" alt="GitHub"></a>
     <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white" alt="Windows 10 或 11">
-    <img src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.1-5b8def" alt="DSH 0.2.2-rc.1 或更高">
-    <img src="https://img.shields.io/badge/Node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js ^22.19.0 或 >=24.0.0">
+    <img src="https://img.shields.io/badge/DSH-%5E0.3.0--rc.1-5b8def" alt="DSH ^0.3.0-rc.1">
+    <img src="https://img.shields.io/badge/Node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=nodedotjs&logoColor=white" alt="Node.js ^24.22.3 或 >=26.13.1">
     <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0">
     <a href="https://dsh-plugin.org/plugins/jerry-z07/dsh-pcwork"><img src="https://dsh-plugin.org/badges/listed.svg" alt="Listed on dsh-plugin.org"></a>
   </p>
@@ -50,8 +50,8 @@ PCWork 是一个 DSH 插件，为 agent 提供独立的 Windows 桌面。独立�
 | 项目 | 要求 |
 | --- | --- |
 | 系统 | Windows 10 或 Windows 11 |
-| DSH | `>=0.2.2-rc.1 <0.2.3-0` |
-| Node.js | `^22.19.0` 或 `>=24.0.0` |
+| DSH | `^0.3.0-rc.1` |
+| Node.js | `^24.22.3` 或 `>=26.13.1` |
 | 首次安装 | 一次 UAC，一次当前 Windows 账户的密码输入 |
 
 ### 可选依赖

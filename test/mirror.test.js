@@ -35,14 +35,14 @@ function startHost() {
   })
 }
 
-/** 起一个镜像，返回地址；连接服务用固定 token 换 cookie */
+/** 起一个镜像，返回地址；宿主入口地址里带固定 launch token */
 function startMirror(origin) {
   return new Promise((resolve) => {
     const mirror = createPreviewMirror({
       origin,
       route: ROUTE,
       previewKey: () => KEY,
-      connection: { authenticatedUrl: (base) => `${base}?token=secret` },
+      entryUrl: () => 'http://127.0.0.1:1/?token=secret',
       onListen: (url) => { resolve({ mirror, url }) },
     })
   })

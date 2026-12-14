@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { externalOpenUrl, isDesktopHost } from '../lib/external-open.js'
+import { hostEntryUrl, registerHostEntry } from '../lib/host-entry.js'
 
 /** Desktop 的 Host 进程是 Electron 的 Node 模式；测试进程是普通 Node，临时补上字段 */
 function asDesktop(run) {
@@ -14,14 +15,28 @@ function asDesktop(run) {
   }
 }
 
-function fakeContext({ origin = 'http://127.0.0.1:4321', connection } = {}) {
+function fakeContext({ origin = 'http://127.0.0.1:4321' } = {}) {
   return {
     get(name) {
-      if (name === 'connection') return connection
       if (name === 'webServer') return { getOrigin: () => origin }
       return undefined
     },
   }
+}
+
+/** 广播一次宿主入口地址事件，entries 原样交给订阅方 */
+function announce(baseUrl, entries) {
+  registerHostEntry({
+    on(event, handler) {
+      assert.equal(event, 'webserver/entry-url')
+      handler(baseUrl, entries)
+    },
+  })
+}
+
+/** 记录一条与 baseUrl 同源的入口地址 */
+function announceEntry(baseUrl, token = 'launch') {
+  announce(baseUrl, [{ label: 'dsh web', url: `${baseUrl.replace(/\/$/, '')}/?token=${token}`, open: true }])
 }
 
 test('isDesktopHost 只看 Electron 版本字段', () => {
@@ -30,22 +45,25 @@ test('isDesktopHost 只看 Electron 版本字段', () => {
   assert.equal(isDesktopHost(undefined), false)
 })
 
+test('入口地址按 origin 记录，其它 origin 与坏地址都取不到', () => {
+  announceEntry('http://127.0.0.1:4321')
+  assert.equal(hostEntryUrl('http://127.0.0.1:4321'), 'http://127.0.0.1:4321/?token=launch')
+  assert.equal(hostEntryUrl('http://127.0.0.1:9999'), '')
+  announce('http://127.0.0.1:4321', [{ label: 'dsh web', url: 'http://127.0.0.1:4321/', open: true }])
+  assert.equal(hostEntryUrl('http://127.0.0.1:4321'), 'http://127.0.0.1:4321/')
+  announce('not a url', [{ label: 'dsh web', url: 'http://127.0.0.1:4321/?token=launch', open: true }])
+  assert.equal(hostEntryUrl('http://127.0.0.1:4321'), 'http://127.0.0.1:4321/')
+})
+
 test('Web 宿主原样返回绝对预览地址', () => {
   const url = 'http://127.0.0.1:4321/pcwork/preview/'
   assert.equal(externalOpenUrl(fakeContext(), url), url)
 })
 
 test('Desktop 宿主把同源预览地址包成 launch token 入口', () => {
-  const calls = []
-  const connection = {
-    authenticatedUrl(base) {
-      calls.push(base)
-      return `${base}?token=launch`
-    },
-  }
+  announceEntry('http://127.0.0.1:4321')
   const url = 'http://127.0.0.1:4321/pcwork/preview/'
-  const wrapped = asDesktop(() => externalOpenUrl(fakeContext({ connection }), url))
-  assert.deepEqual(calls, ['http://127.0.0.1:4321/'])
+  const wrapped = asDesktop(() => externalOpenUrl(fakeContext(), url))
   assert.equal(
     wrapped,
     'http://127.0.0.1:4321/?token=launch#pcwork-open=' + encodeURIComponent(url),
@@ -53,9 +71,9 @@ test('Desktop 宿主把同源预览地址包成 launch token 入口', () => {
 })
 
 test('Desktop 宿主接受相对地址与 originOverride', () => {
-  const connection = { authenticatedUrl: (base) => `${base}?token=launch` }
+  announceEntry('http://127.0.0.1:4321')
   const wrapped = asDesktop(() => externalOpenUrl(
-    fakeContext({ origin: 'http://127.0.0.1:4321', connection }),
+    fakeContext(),
     '/pcwork/preview/viewer/?ticket=t',
     'http://127.0.0.1:4321',
   ))
@@ -66,12 +84,12 @@ test('Desktop 宿主接受相对地址与 originOverride', () => {
   )
 })
 
-test('Desktop 宿主不包装跨源地址或缺少认证服务', () => {
-  const connection = { authenticatedUrl: () => 'http://127.0.0.1:4321/?token=launch' }
+test('Desktop 宿主不包装跨源地址，入口地址缺失时也不包装', () => {
+  announceEntry('http://127.0.0.1:4321')
   const cross = 'http://evil.test/pcwork/preview/'
-  assert.equal(asDesktop(() => externalOpenUrl(fakeContext({ connection }), cross)), cross)
+  assert.equal(asDesktop(() => externalOpenUrl(fakeContext(), cross)), cross)
   assert.equal(
-    asDesktop(() => externalOpenUrl(fakeContext({ connection: undefined }), 'http://127.0.0.1:4321/pcwork/preview/')),
-    'http://127.0.0.1:4321/pcwork/preview/',
+    asDesktop(() => externalOpenUrl(fakeContext({ origin: 'http://127.0.0.1:9999' }), 'http://127.0.0.1:9999/pcwork/preview/')),
+    'http://127.0.0.1:9999/pcwork/preview/',
   )
 })

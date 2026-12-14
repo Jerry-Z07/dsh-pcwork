@@ -281,11 +281,14 @@ test('选了「本会话内始终允许」：同一范围再要就不询问用�
     assert.equal(first.ok, true)
     assert.equal(first.remembered, true)
 
-    // 卡片得是 DSH 认的批准形状：三个动作、detail 非空、单问题、不带 wait
+    // 卡片得是 DSH 认的批准形状：允许 / 拒绝两条常选项、加上「记住」后的两条、detail 非空、单问题、不带 wait
     const card = asked[0].questions[0]
     assert.equal(asked[0].questions.length, 1)
     assert.equal(card.intent.kind, 'approval')
-    assert.deepEqual(card.options.map((option) => option.label), [card.intent.approve, card.intent.always, card.intent.reject])
+    assert.deepEqual(card.options.map((option) => option.label), [
+      card.intent.approve, card.intent.reject, card.intent.remember.approve, card.intent.remember.reject,
+    ])
+    assert.equal(new Set(card.options.map((option) => option.label)).size, card.options.length)
     assert.equal(card.multiSelect, false)
     assert.equal(asked[0].wait, undefined)
     assert.ok(card.detail.length > 0)
@@ -305,6 +308,34 @@ test('选了「本会话内始终允许」：同一范围再要就不询问用�
     await tool.execute({ action: 'revoke', token: first.token }, lead)
     await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'], maxActions: 4 }, lead)
     assert.equal(asked.length, 3)
+  } finally {
+    await dispose()
+  }
+})
+
+test('选了「本会话内始终拒绝」：同一范围不再询问，直接回拒绝', async () => {
+  const asked = []
+  const { tool, dispose } = await grantTool({
+    subagents: { listDescendants: async () => [childRow('s-1')] },
+    userQuestions: {
+      ask: async (request) => {
+        asked.push(request)
+        return { answers: [{ id: 'grant', selected: ['本会话内始终拒绝'] }] }
+      },
+    },
+  })
+  try {
+    const first = await tool.execute({ action: 'mint', target: 's-1', actions: ['click'] }, lead)
+    assert.equal(first.reason, 'consent_denied')
+
+    const again = await tool.execute({ action: 'mint', target: 's-1', actions: ['click'] }, lead)
+    assert.equal(again.reason, 'consent_denied')
+    assert.equal(asked.length, 1)
+    assert.deepEqual((await tool.execute({ action: 'list' }, lead)).remembered.map((entry) => entry.denied), [true])
+
+    // 多要一个动作就不算同一个范围，仍然得问
+    await tool.execute({ action: 'mint', target: 's-1', actions: ['click', 'uiClick'] }, lead)
+    assert.equal(asked.length, 2)
   } finally {
     await dispose()
   }

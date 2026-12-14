@@ -190,7 +190,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
 - 动作带坐标时，同一块桌面上会出现一圈操作标记，围绕动作点或真实光标。动作执行较久时标记会缓慢转动，结束后淡出；用户动键鼠后标记在原位淡出，抢占规则和动作链不变。标记不替换系统光标，UIA 动作没有坐标时不显示。
 - `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作额度。用户点「继续」后重新截取画面换新的 `observationId`，旧 token 与坐标全部作废。它只把桌面交给用户：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有状态牌在等用户、又没写 `reason` 的调用会被拒。
-- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 agent → 主 agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 agent 把 token 发回子代理。卡上还有「本会话内始终允许」，范围按当时那张卡封顶，记录只在内存里。
+- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 agent → 主 agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 agent 把 token 发回子代理。卡上还有「记住」勾选项，勾了才出现「本会话内始终允许」与「本会话内始终拒绝」；范围按当时那张卡封顶，记录只在内存里，选过「始终拒绝」的范围不再询问，直接回 `consent_denied`。
 - `mint` 只给主 agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。
 - 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
 - 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在主桌面里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。

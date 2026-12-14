@@ -24,7 +24,7 @@
 
 10. **客户端一律用宿主注入的绝对 ws 地址。** 宿主的 `isSameAuthorityOrigin` 只认 http/https，`dsh-app://app` 这类自定义 Origin 过不了闸门；桌面外壳只对主窗口里目标是宿主 origin 的 `ws://127.0.0.1/*` 改写 `Origin` 并补 cookie。所以地址由 `__DSH_TRANSPORT__.streamBaseUrl` 拼成绝对地址，不用 `location.origin`。
 
-11. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。
+11. **桌面端预览页与接手页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。launch token 只从宿主 `webserver/entry-url` 事件取（`lib/host-entry.js`），0.3 起连接服务不再提供 `authenticatedUrl`；事件在 `dsh web` 默认配置下发一次，拿不到入口地址时镜像与桌面端「在浏览器中打开」退回不带凭据的普通地址。
 
 12. **没有观看端 30 秒就收掉编码进程，等用户连再拉起。** 面板播 WebRTC 时不经过 `StreamBridge`，观看端计数要同时看 `stream.subscribers` 与 `webRtc.viewers`；原生观看端直连原帧端口，也要在进程活着时算一路。漏掉任何一路都会在用户看着的时候把流收掉，表现为画面停住、输入看不出效果。空闲收流后 `/watch` 的补流逻辑要跳过，等 `/stream` 升级或真实的观看请求再拉起；用户主动停流不算空闲收流。
 

@@ -6,11 +6,13 @@
 ## 硬规则
 
 1. **令牌只能由主 agent 在用户应答的卡片上签发。**
-   `pcwork_grant action:"mint"` 内部调 `ctx.userQuestions.ask`，用户点「允许一次」或「本会话内始终允许」才 mint。
+   `pcwork_grant action:"mint"` 内部调 `ctx.userQuestions.ask`，用户点「允许一次」或勾「记住」后选「本会话内始终允许」才 mint。
    不能改成「调用方不是子代理就签发」：那是把子代理自报换成主 agent 自报，凭据还是自己开的。
-   「总是允许」只在这一个进程里记得住：范围是签发时的子会话、桌面、动作集、窗口，次数与 TTL 取当时卡上的数
+   「本会话内始终允许」只在这一个进程里记得住：范围是签发时的子会话、桌面、动作集、窗口，次数与 TTL 取当时卡上的数
    （之后来要更大的额度，按当时那张卡封顶）。子会话收工或同范围令牌被撤销时一并清掉，进程重启即失效；
    不接受落盘、不跨会话。
+   「本会话内始终拒绝」记在同一处，命中后直接回 `consent_denied`，不再问用户。
+   DSH 0.3 起卡片用 `intent.remember = { approve, reject }` 承载这两条，旧的 `intent.always` 会让 `ask()` 抛 `BAD_INTENT`。
 
 2. **签发前核对目标是本会话的子孙。**
    `ctx.subagents.listDescendants(leadSessionId)` 里找不到 `kind:"child"` 的行就回 `target_unknown`。
@@ -49,5 +51,5 @@
 | `token_rejected` | 不认识的令牌 / 签给别的子会话 / 桌面或窗口不符 | 重新申请；不要换着令牌试 |
 | `token_expired` | 到 TTL | 重新 mint，顺便缩短动作集 |
 | `token_exhausted` | 次数用完 | 重新 mint；如果次数涨得快，说明这张授权开得太宽 |
-| `consent_denied` | 用户点了拒绝 | 停手，别重试；改成主 agent 自己做 |
+| `consent_denied` | 用户点了拒绝，或本会话里拒绝过这个范围 | 停手，别重试；改成主 agent 自己做 |
 | `consent_unavailable` | 宿主没有可问用户的界面 | 主 agent 自己做 |

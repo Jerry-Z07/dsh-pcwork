@@ -101,7 +101,6 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
   const handler = createApiHandler({
     sessions,
     options,
-    connection: { requestRejection: () => undefined },
     logger: undefined,
     platform,
     previewOpenUrl,
@@ -490,7 +489,6 @@ test('关别的对话的桌面时回 409，不落到 500', async () => {
       },
     },
     options,
-    connection: { requestRejection: () => undefined },
     logger: undefined,
     platform: 'win32',
   })
