@@ -176,7 +176,7 @@
 以下内容只作为技术标识出现，不翻译、不改成中文：
 
 - 工具名：`pcwork_session`、`pcwork_snapshot`、`pcwork_input`、`pcwork_wait`、`pcwork_exec`、`pcwork_browser`、`pcwork_handoff`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_task`、`pcwork_grant`、`pcwork_route`、`pcwork_preview`
-- 工具参数与枚举：`desktop: "virtual"`、`desktop: "main"`、`action`、`observation`、`observationId`、`grantToken`、`hwnd`、`lane`、`allowTakeover`、`allowElevate`
+- 工具参数与枚举：`desktop: "virtual"`、`desktop: "main"`、`action`、`observation`、`observationId`、`grantToken`、`hwnd`、`lane`、`allowTakeover`、`allowElevate`、`keydown`、`keyup`、`mousedown`、`mouseup`、`held`
 - 原因码：见第 5 节
 - 配置键：`streamCodec`、`streamFps`、`streamWidth`、`streamHeight`、`desktopWidth`、`desktopHeight` 等
 - 内部程序名：`helper`、`sidecar`、`broker`、`launcher`、`pcwork-helper.exe`、`pcwork-sidecar.exe`

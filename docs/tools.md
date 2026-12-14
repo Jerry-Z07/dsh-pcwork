@@ -59,6 +59,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `surfaces` | 动作后新出现的顶层窗口：`hwnd`、`class`、`title`、`kind`（`menu` / `dialog` / `window`） |
 | `channel` / `app` | 通道与目标程序 |
 | `ms` | 本次工具调用耗时 |
+| `held` | 还按着的键与鼠标键，只在有按住时出现：`kind: "key"` 带 `vk`，`kind: "mouse"` 带 `button`，按按下的先后排序 |
 
 `pcwork_snapshot` 的 `channel` 是取帧通道：`helper` 在独立桌面的子会话里抓，`sidecar` 由侧车在控制台会话抓，`secure` 是 UAC 安全桌面。
 
@@ -67,6 +68,8 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
 
 用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接手独立桌面，回 `awaiting_user`。
+
+`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接手（接手页、面板预览或观看窗口）、会话关闭或侧车退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
 
 | 原因码 | 处理 |
 | --- | --- |
