@@ -308,7 +308,7 @@ test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {
     stderr: '',
     stdoutBytes: 0,
     stderrBytes: 0,
-    channel: 'powershell',
+    channel: 'pwsh',
     kind: 'promoted',
     jobId: 'job-7f3a',
     stdoutLogPath: 'C:\\\\tmp\\\\exec\\\\exec-1\\\\out.log',

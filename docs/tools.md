@@ -106,9 +106,9 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ## 命令行
 
-`pcwork_exec` 在独立桌面里起一个进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "powershell"` 改用 `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
+`pcwork_exec` 在独立桌面里起一个进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "pwsh"` 改用 `pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入，需要独立桌面里装了 PowerShell 7，缺了不会退回 5.1。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
 
-本机的 `powershell -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "powershell"` 走 stdin，不要改用 `-EncodedCommand`。
+本机的 `pwsh -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "pwsh"` 走 stdin，不要改用 `-EncodedCommand`。
 
 `launch` 对可直接执行的文件（`.exe` / `.cmd` / `.bat`）走 `CreateProcess`，只有 `shell:AppsFolder\…` 这类 shell 目标才走 `ShellExecute`。子会话里没有可用的 shell 时 `ShellExecute` 会一直等下去。
 

@@ -110,7 +110,7 @@ test('PCWork 真机端到端（含宿主 output.schema 校验）', { skip }, asy
   assert.equal(cmd.exitCode, 0)
   assert.match(cmd.stdout, /e2e-ok/)
 
-  const ps = await call('pcwork_exec', { command: 'Write-Output ps-ok', shell: 'powershell' })
+  const ps = await call('pcwork_exec', { command: 'Write-Output ps-ok', shell: 'pwsh' })
   assert.equal(ps.exitCode, 0)
   assert.match(ps.stdout, /ps-ok/)
 

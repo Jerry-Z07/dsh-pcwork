@@ -124,13 +124,13 @@ test('execEnvelope 按流给截断标记，缺 spill 路径时不写这个键', 
     exitCode: 1, timedOut: false, truncated: true, stdoutTruncated: true, stderrTruncated: false,
     stdout: 'head', stderr: '', stdoutBytes: 99, stderrBytes: 0, durationMs: 9,
     stdoutSpillPath: 'C:\\tmp\\a.out.spill',
-  }, 'powershell')
+  }, 'pwsh')
   assert.equal(clipped.truncated, true)
   assert.equal(clipped.stdoutTruncated, true)
   assert.equal(clipped.stderrTruncated, false)
   assert.equal(clipped.stdoutSpillPath, 'C:\\tmp\\a.out.spill')
   assert.equal('stderrSpillPath' in clipped, false)
-  assert.equal(clipped.channel, 'powershell')
+  assert.equal(clipped.channel, 'pwsh')
 })
 
 test('execOutcome 用退出码与取消状态结算 job', () => {
