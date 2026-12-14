@@ -135,3 +135,38 @@ test('DesktopBackend.idleMs 读 broker 的空闲时间，钩子没装回 undefin
   assert.equal(await backend.idleMs(), undefined)
   assert.equal(replies.filter((command) => command === 'idle').length, 2)
 })
+
+test('静默期等完、派发前再核一次许可：等的时候被撤销就不派发', async (t) => {
+  const { sessions } = await makeSessions(t, { inputQuietMs: 300, inputQuietMaxWaitMs: 2000 })
+  sessions.registerViewer(desktopViewer({ holder: 'agent', epoch: 1, lastInputAt: Date.now() }))
+  let revoked = false
+  setTimeout(() => { revoked = true }, 50)
+  const started = Date.now()
+  const result = await sessions.act({
+    desktop: 'virtual',
+    command: 'click',
+    params: { x: 1, y: 1 },
+    permit: () => (revoked
+      ? { ok: false, reason: 'token_revoked', detail: '令牌已经被撤销：这次动作没有发出；等主 agent 重新签发', lane: 'main', delivery: 'not_delivered', retry: 'safe', replaySafe: false, degraded: false, observation: null }
+      : undefined),
+  })
+  assert.ok(Date.now() - started >= 250, '应当先等完静默期再核许可')
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'token_revoked')
+  assert.equal(result.delivery, 'not_delivered')
+  assert.equal(result.retry, 'safe')
+})
+
+test('许可还有效：照常派发', async (t) => {
+  const { sessions } = await makeSessions(t, { inputQuietMs: 0, inputQuietMaxWaitMs: 500 })
+  sessions.registerViewer(desktopViewer({ holder: 'agent', epoch: 1, lastInputAt: Date.now() }))
+  let checked = 0
+  const result = await sessions.act({
+    desktop: 'virtual',
+    command: 'click',
+    params: { x: 1, y: 1 },
+    permit: () => { checked += 1; return undefined },
+  })
+  assert.equal(checked, 1)
+  assert.notEqual(result.reason, 'token_revoked')
+})

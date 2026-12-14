@@ -23,13 +23,15 @@
    子会话 id、桌面、窗口 hwnd、动作集、次数上限、TTL。不做宽松匹配：窗口不符就回 `token_rejected`，
    不接受「反正坐标也点得到」。唯一例外是坐标动作不带 hwnd（`move`/`click`/`drag`），此时窗口归租约管。
 
-4. **守卫只有一处。**
-   `lib/index.js` 的 `guardMain(request, exec)` 产出 `{ blocked?, ticket? }`；新增接主桌面的工具必须
-   ①先调它并 `if (guard.blocked !== undefined) return guard.blocked`；②动作结束后 `settle(guard.ticket, value)`。
+4. **守卫只有一处，派发前再核一次。**
+   `lib/tool-runtime.js` 的 `guardMain(request, exec)` 产出 `{ blocked?, ticket? }`；新增接主桌面的工具必须
+   ①先调它并 `if (guard.blocked !== undefined) return guard.blocked`；②把 `permitOf(guard.ticket)` 交给
+   `sessions.act`（单步）或 `runSteps` 的 `context.permit`（多步）；③动作结束后 `settle(guard.ticket, value)`。
+   `act` 在静默期等完之后、真正派发之前调 `permit()`：等待期间令牌被撤销或过期就不派发。
 
 5. **前置闸门拦下的调用不烧次数。**
    `stale` / `stale_snapshot` / `screenshot_required` / `blocked` / `needs_confirmation` / `preempted` /
-   `user_timeout` 走退款；
+   `user_timeout` / `token_revoked` / `token_expired` 走退款；
    真正执行过但失败的调用照常计数。
 
 6. **令牌不覆盖四类事。**
@@ -44,12 +46,18 @@
 8. **令牌只在内存，进程重启即全部失效。**
    不落盘、不做签名。令牌串会经过两个模型的上下文，所以保护来自「绑死 + 短 TTL + 次数上限」，不是保密。
 
+9. **撤销可以按令牌，也可以按子代理。**
+   `pcwork_grant action:"revoke"` 带 `token` 撤一张；带 `target` 撤这个子代理名下的全部令牌，并收回它
+   「记住」的表态。`action:"forget"` 只收回「记住」的表态，令牌不动。被撤销的令牌串记在账上，
+   再来用它回 `token_revoked`，与不认识的 `token_rejected` 分开。
+
 ## 判读
 
 | 回包 | 含义 | 下一步 |
 | --- | --- | --- |
 | `desktop_unsupported` + `consent` | 没有令牌 | 子代理把 `consent` 发给 lead；lead 调 `mint` |
 | `token_rejected` | 不认识的令牌 / 签给别的子会话 / 桌面或窗口不符 | 重新申请；不要换着令牌试 |
+| `token_revoked` | 令牌被主 agent 撤销了 | 停手，等主 agent 重新签发 |
 | `token_expired` | 到 TTL | 重新 mint，顺便缩短动作集 |
 | `token_exhausted` | 次数用完 | 重新 mint；如果次数涨得快，说明这张授权开得太宽 |
 | `consent_denied` | 用户点了拒绝，或本会话里拒绝过这个范围 | 停手，别重试；改成主 agent 自己做 |

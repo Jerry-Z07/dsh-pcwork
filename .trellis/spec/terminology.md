@@ -67,7 +67,8 @@
 | 任务级委托 | task delegation | `pcwork_task` | 把一段多轮桌面操作交给任务级委托管理。 | 委托任务、任务模式、任务代理 |
 | 签发主桌面授权 | mint grant | `pcwork_grant mint` | 询问用户并签发一张主桌面授权。 | 生成令牌、申请授权 |
 | 查看主桌面授权 | list grants | `pcwork_grant list` | 列出当前有效的授权与常允许范围。 | 查看令牌 |
-| 撤销主桌面授权 | revoke grant | `pcwork_grant revoke` | 立即作废一张主桌面授权。 | 取消授权、删除令牌 |
+| 撤销主桌面授权 | revoke grant | `pcwork_grant revoke` | 立即作废一张主桌面授权，或撤掉某个子代理名下的全部授权。 | 取消授权、删除令牌 |
+| 收回「记住」的表态 | forget grant | `pcwork_grant forget` | 收回某个子代理「记住」的表态，已签发的令牌不动。 | 清空记住、删除常允许 |
 | 通道建议 | channel recommendation | `pcwork_route` | 给出完成任务可用的操作通道及推荐顺序。 | 路由建议、方案建议 |
 | 预览 | preview | `pcwork_preview` | 返回只读实时预览地址。 | 监控、直播、投屏 |
 
@@ -176,7 +177,7 @@
 以下内容只作为技术标识出现，不翻译、不改成中文：
 
 - 工具名：`pcwork_session`、`pcwork_snapshot`、`pcwork_input`、`pcwork_wait`、`pcwork_exec`、`pcwork_browser`、`pcwork_handoff`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_task`、`pcwork_grant`、`pcwork_route`、`pcwork_preview`
-- 工具参数与枚举：`desktop: "virtual"`、`desktop: "main"`、`action`、`observation`、`observationId`、`grantToken`、`hwnd`、`lane`、`allowTakeover`、`allowElevate`、`keydown`、`keyup`、`mousedown`、`mouseup`、`held`
+- 工具参数与枚举：`desktop: "virtual"`、`desktop: "main"`、`action`、`observation`、`observationId`、`grantToken`、`forget`、`hwnd`、`lane`、`allowTakeover`、`allowElevate`、`keydown`、`keyup`、`mousedown`、`mouseup`、`held`
 - 原因码：见第 5 节
 - 配置键：`streamCodec`、`streamFps`、`streamWidth`、`streamHeight`、`desktopWidth`、`desktopHeight` 等
 - 内部程序名：`helper`、`sidecar`、`broker`、`launcher`、`pcwork-helper.exe`、`pcwork-sidecar.exe`

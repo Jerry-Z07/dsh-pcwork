@@ -202,7 +202,54 @@ test('revoke 与 revokeFor 能把令牌立刻收回', () => {
   assert.equal(grants.size, 0)
 
   const gone = grants.authorize({ token: three.id, header: subagent('s-2'), desktop: 'main', needs: [need('snapshot')] })
-  assert.equal(gone.code, 'token_rejected')
+  assert.equal(gone.code, 'token_revoked')
+})
+
+test('撤销后的令牌回 token_revoked，与不认识的令牌分开', () => {
+  const { grants } = book()
+  const grant = grants.mint({ target: 's-1', actions: ['snapshot'] })
+  grants.revoke(grant.id)
+  const gone = grants.authorize({ token: grant.id, header: subagent('s-1'), desktop: 'main', needs: [need('snapshot')] })
+  assert.equal(gone.code, 'token_revoked')
+  assert.match(gone.detail, /撤销/)
+})
+
+test('派发前核对票根：还有效放行，被撤销回 token_revoked，过期回 token_expired', () => {
+  const { grants, tick } = book()
+  const grant = grants.mint({ target: 's-1', actions: ['snapshot', 'click'], maxActions: 2 })
+  const first = grants.authorize({ token: grant.id, header: subagent('s-1'), desktop: 'main', needs: [need('snapshot')] })
+  assert.deepEqual(grants.recheck(first.ticket), { ok: true })
+  assert.deepEqual(grants.recheck(undefined), { ok: true })
+
+  grants.revoke(grant.id)
+  const revoked = grants.recheck(first.ticket)
+  assert.equal(revoked.ok, false)
+  assert.equal(revoked.code, 'token_revoked')
+  // 派发前被拦下的照样退次数
+  grants.settle(first.ticket, { ok: false, reason: revoked.code })
+  assert.equal(grant.used, 0)
+
+  const second = grants.mint({ target: 's-1', actions: ['snapshot'], ttlMs: 1000 })
+  const ticket = grants.authorize({ token: second.id, header: subagent('s-1'), desktop: 'main', needs: [need('snapshot')] }).ticket
+  tick(1000)
+  assert.equal(grants.recheck(ticket).code, 'token_expired')
+})
+
+test('permitOf 把派发前的拒绝折成回执信封；没有票根就没有许可回调', async () => {
+  const { createToolRuntime } = await import('../lib/tool-runtime.js')
+  const runtime = createToolRuntime({ ctx: { get: () => undefined, sessions: undefined }, skillGate: undefined })
+  assert.equal(runtime.permitOf(undefined), undefined)
+  const grant = runtime.grants.mint({ target: 's-1', actions: ['snapshot'] })
+  const verdict = runtime.grants.authorize({ token: grant.id, header: subagent('s-1'), desktop: 'main', needs: [need('snapshot')] })
+  const permit = runtime.permitOf(verdict.ticket)
+  assert.equal(permit(), undefined)
+  runtime.grants.revoke(grant.id)
+  const refused = permit()
+  assert.equal(refused.ok, false)
+  assert.equal(refused.reason, 'token_revoked')
+  assert.equal(refused.lane, 'main')
+  assert.equal(refused.delivery, 'not_delivered')
+  assert.equal(refused.retry, 'safe')
 })
 
 test('labelOf 只翻译登记过的动作', () => {
@@ -259,6 +306,78 @@ test('mint 在用户点允许之后签出令牌，list 看得到', async () => {
     const revoked = await tool.execute({ action: 'revoke', token: minted.token }, lead)
     assert.equal(revoked.revoked, true)
     assert.equal((await tool.execute({ action: 'list' }, lead)).count, 0)
+  } finally {
+    await dispose()
+  }
+})
+
+test('revoke 给 target 撤掉这个子代理名下的全部令牌，并收回它的「记住」', async () => {
+  const asked = []
+  const { tool, dispose } = await grantTool({
+    subagents: { listDescendants: async () => [childRow('s-1'), childRow('s-2')] },
+    userQuestions: {
+      ask: async (request) => {
+        asked.push(request)
+        return { answers: [{ id: 'grant', selected: ['本会话内始终允许'] }] }
+      },
+    },
+  })
+  try {
+    const first = await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, lead)
+    // 同一范围借「记住」不再询问，再签一张
+    const second = await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, lead)
+    assert.equal(asked.length, 1)
+    const other = await tool.execute({ action: 'mint', target: 's-2', actions: ['snapshot'] }, lead)
+    assert.equal(asked.length, 2)
+
+    const revoked = await tool.execute({ action: 'revoke', target: 's-1' }, lead)
+    assert.equal(revoked.ok, true)
+    assert.equal(revoked.removed, 2)
+    assert.equal(revoked.forgotten, 1)
+    assert.equal(revoked.count, 1)
+    const listed = await tool.execute({ action: 'list' }, lead)
+    assert.deepEqual(listed.grants.map((grant) => grant.id), [other.token])
+    assert.deepEqual(listed.remembered.map((entry) => entry.target), ['s-2'])
+
+    // 「记住」也一并收回：同一个范围要重新询问用户
+    await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, lead)
+    assert.equal(asked.length, 3)
+    const again = await tool.execute({ action: 'revoke', target: 's-1' }, lead)
+    assert.equal(again.ok, true)
+    assert.equal(again.removed, 1)
+    assert.equal((await tool.execute({ action: 'revoke', target: 's-1' }, lead)).reason, 'token_not_found')
+    assert.equal((await tool.execute({ action: 'revoke' }, lead)).reason, 'token_required')
+    assert.equal(first.token === second.token, false)
+  } finally {
+    await dispose()
+  }
+})
+
+test('forget 单独收回「记住」的允许：令牌还在，同一范围重新询问用户', async () => {
+  const asked = []
+  const { tool, dispose } = await grantTool({
+    subagents: { listDescendants: async () => [childRow('s-1')] },
+    userQuestions: {
+      ask: async (request) => {
+        asked.push(request)
+        return { answers: [{ id: 'grant', selected: ['本会话内始终允许'] }] }
+      },
+    },
+  })
+  try {
+    await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, lead)
+    assert.equal((await tool.execute({ action: 'list' }, lead)).remembered.length, 1)
+    const forgotten = await tool.execute({ action: 'forget', target: 's-1' }, lead)
+    assert.equal(forgotten.ok, true)
+    assert.equal(forgotten.forgotten, 1)
+    const listed = await tool.execute({ action: 'list' }, lead)
+    assert.equal(listed.remembered.length, 0)
+    // 收回「记住」不动令牌本身
+    assert.equal(listed.count, 1)
+    await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, lead)
+    assert.equal(asked.length, 2)
+    assert.equal((await tool.execute({ action: 'forget' }, lead)).forgotten, 1)
+    assert.equal((await tool.execute({ action: 'forget', target: 's-1' }, lead)).forgotten, 0)
   } finally {
     await dispose()
   }

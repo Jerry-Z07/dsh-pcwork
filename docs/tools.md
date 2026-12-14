@@ -15,7 +15,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
 | `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
-| `pcwork_grant` | 签发、查看或撤销主桌面授权，供子代理使用主桌面时携带。 |
+| `pcwork_grant` | 签发、查看、撤销主桌面授权，或收回「记住」的表态。 |
 | `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
 | `pcwork_preview` | 返回实时预览地址。 |
 | `pcwork_viewer` | 在主桌面打开原生观看端窗口，画面直连独立桌面；输入经插件投递。 |
@@ -84,7 +84,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `awaiting_user` | 用户正在画面里操作，等用户脱离或交还后再执行 |
 | `preempted` | 用户接手了桌面，重新观测 |
 | `user_timeout` | 用户没有回来，继续等待或取消 |
-| `token_rejected` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、过期或次数用尽，重新签发 |
+| `token_rejected` / `token_revoked` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、被撤销、过期或次数用尽，重新签发 |
 
 独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
 
@@ -215,6 +215,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作额度。用户点「继续」后重新截取画面换新的 `observationId`，旧 token 与坐标全部作废。它只把桌面交给用户：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有状态牌在等用户、又没写 `reason` 的调用会被拒。
 - 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 agent → 主 agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 agent 把 token 发回子代理。卡上还有「记住」勾选项，勾了才出现「本会话内始终允许」与「本会话内始终拒绝」；范围按当时那张卡封顶，记录只在内存里，选过「始终拒绝」的范围不再询问，直接回 `consent_denied`。
 - `mint` 只给主 agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。
+- `pcwork_grant { action: "revoke", token }` 撤一张令牌；带 `target` 时撤这个子代理名下的全部令牌，并收回它「记住」的表态。`action: "forget"` 只收回「记住」的表态，令牌不动。被撤销的令牌再用回 `token_revoked`。撤销或过期落在静默期等待里时，动作在派发前被拦下，不发出，次数退回。
 - 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
 - 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在主桌面里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。
 
