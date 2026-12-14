@@ -110,6 +110,20 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 本机的 `pwsh -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "pwsh"` 走 stdin，不要改用 `-EncodedCommand`。
 
+### 高危命令预筛
+
+`pcwork_exec` 在投递前判一次命令，命中就回 `exec_blocked`，命令不进 helper：
+
+- 结束 DSH 宿主：按当前 `process.pid` 与映像名比对，`/IM node*` 这类通配符也算命中。
+- 结束 PCWork 自己的进程：`pcwork-sidecar`、`pcwork-session-ctl`、`pcwork-helper`、`pcwork-stream`、`pcwork-viewer`、`pcwork-desktop`、`pcwork-launch`。它们的 pid 插件拿不到，只按映像名比对。
+- 关机与系统关键进程：`shutdown` 的关机类开关、`logoff`、`Restart-Computer`、`Stop-Computer`，以及结束 `winlogon`、`csrss`、`lsass`、`services`、`smss`、`wininit`、`dwm`，这些会让 Windows 注销、重启或蓝屏。
+
+回包带 `ok: false`、`category`、`detail`、命中的 `matched`，以及生效的 `protected` 清单：宿主那一项带 pid，其余只有映像名。`cmd /c`、`powershell -Command`、`call` 这类包装会先剥开再判；`pcwork_ui_steps` 里的 exec 步骤走同一道判定，命中时这一步失败，后面的步骤按 `stopOnError` 处理。
+
+它不是安全边界：编码后的脚本、自己下载的工具、`Get-Process | Stop-Process` 这类写法都绕得过去。挡的是顺手结束宿主或关机这类事故。
+
+降权不是替代方案：低完整性令牌下构建与安装写不了目标目录，exec 一直在会话自己的令牌下跑。
+
 `launch` 对可直接执行的文件（`.exe` / `.cmd` / `.bat`）走 `CreateProcess`，只有 `shell:AppsFolder\…` 这类 shell 目标才走 `ShellExecute`。子会话里没有可用的 shell 时 `ShellExecute` 会一直等下去。
 
 ### 提权执行

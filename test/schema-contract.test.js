@@ -296,7 +296,7 @@ test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {
   const tool = tools.get('pcwork_exec')
   assert.equal(tool.parameters.properties.run_in_background.type, 'boolean')
   assert.equal(tool.parameters.properties.elevated.type, 'boolean')
-  assert.deepEqual([...tool.output.schema.properties.kind.enum].sort(), ['background', 'promoted', 'terminal'])
+      assert.deepEqual([...tool.output.schema.properties.kind.enum].sort(), ['background', 'blocked', 'promoted', 'terminal'])
   const promoted = {
     exitCode: -1,
     timedOut: false,
@@ -314,8 +314,20 @@ test('pcwork_exec 能转后台，回包形状按 kind 区分', () => {
     stdoutLogPath: 'C:\\\\tmp\\\\exec\\\\exec-1\\\\out.log',
     stderrLogPath: 'C:\\\\tmp\\\\exec\\\\exec-1\\\\err.log',
   }
-  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, promoted, 'value'), [])
-})
+      assert.deepEqual(validateJsonSchemaValue(tool.output.schema, promoted, 'value'), [])
+    })
+
+    test('pcwork_exec 挡下会结束宿主的命令，回包仍是同一种形状', async () => {
+      const tool = tools.get('pcwork_exec')
+      const value = await tool.execute({ command: 'taskkill /IM node.exe /F', desktop: 'virtual' }, undefined)
+      assert.equal(value.ok, false)
+      assert.equal(value.reason, 'exec_blocked')
+      assert.equal(value.kind, 'blocked')
+      assert.equal(value.exitCode, -1)
+      assert.equal(value.matched[0].pid, process.pid)
+      assert.deepEqual(validateJsonSchemaValue(tool.output.schema, value, 'value'), [])
+      assert.match(tool.output.render({}, value)[0].text, /没有执行/)
+    })
 
 test('serviceDelivery 只接受 auto 与 launch', () => {
   assert.doesNotThrow(() => new Config({ serviceDelivery: 'auto' }))

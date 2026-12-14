@@ -87,3 +87,15 @@ test('虚拟桌面照旧能跑 exec', async () => {
   assert.equal(sessions.calls[0].command, 'exec')
   assert.match(output.steps[0].summary, /exit=0/)
 })
+
+test('步骤里的高危命令不进 helper，失败回包里带 exec_blocked', async () => {
+  const sessions = fakeSessions()
+  const output = await runSteps(sessions, {
+    steps: [{ action: 'exec', command: 'taskkill /IM node.exe' }, { action: 'probe' }],
+  })
+  assert.equal(output.ok, false)
+  assert.equal(output.failedIndex, 0)
+  assert.match(output.error, /DSH 宿主/)
+  assert.equal(output.reply.reason, 'exec_blocked')
+  assert.equal(sessions.calls.length, 0)
+})

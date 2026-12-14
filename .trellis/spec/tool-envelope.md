@@ -21,6 +21,7 @@
    被拒与失败的信封里没有 `windows` / `nodes` / `path` 这些成功字段；直接读字段会把失败渲染成
    「0 个窗口 0ms」这类假成功，把 `reason` / `detail` 一起吞掉。失败分支统一成
    `pcwork_<tool> <action> 失败：<reason> <detail>`。
+   `pcwork_exec` 被护栏挡下时写 `pcwork_exec 没有执行：<detail>`：命令没有跑，写成失败会被读成跑过。
 
 3. **失败信封同样要过自己的 `output.schema`。**
    测试里用真实形状的失败回包跑一遍 `validateJsonSchemaValue`，别只测成功路径。
