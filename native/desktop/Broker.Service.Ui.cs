@@ -103,6 +103,8 @@ internal sealed partial class Service
         if (_user.LastUserMs > _lease.StartedMs && _lease.StartedMs > 0)
         {
             _lease.Release();
+            // 这次回包已经说明了抢占，下一轮不用再提醒一遍
+            ClearUserActivity();
             // 抢占就直接把「继续 / 收工」摆出来：模型调 wait 也只是接着轮询，用户可以先点。
             if (_options.Hud) Hud.WaitForUser(hwnd);
             if (_options.Hud) PointerOverlay.Release();

@@ -197,7 +197,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 基本规则：
 
 - 动键鼠要带 `allowTakeover: true`：用户点名了窗口就是同意，直接带；没有点名时先问一句。一次连续操作在空闲 60 秒内有效。
-- 用户正在用的窗口当只读。
+- 用户正在用的窗口当只读。用户在这块桌面上动过键鼠时，下一轮输入之前会收到一条提醒，停下问用户是否继续。
 - 一次 `snapshot` 或 `lease` 换一段租约，绑 `hwnd` 与 `pid`，最多 12 个动作或 30 秒。用户动键鼠立即回 `preempted`。
 - 动作文本命中付款、登录、账户、系统四类词时回 `needs_confirmation`，不执行。
 - 高完整性窗口需要一次 UAC 提权，先询问用户，再带 `allowElevate: true` 重试。
@@ -210,7 +210,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - `pcwork_ui probe` 找窗口，拿到 `hwnd` 后用 `pcwork_snapshot { desktop: "main", hwnd }` 只截取这个窗口。默认走 WGC，被遮挡也能截取；失败退 PrintWindow 并把 `degraded` 置真。回包带 `origin`、`clientOrigin`、`clientSize` 与 `dpiScale`，像素换算按这三个值算，不要假定 100%。
 - `pcwork_ui tree/click/dblclick/focus/select/set/get/wait` 走 UIA 语义档：`click` 依次试 `Invoke`、`Toggle`、`SelectionItem`，`focus` 与 `select` 只走对应模式，不碰前台。元素自己没有模式时才退回矩形中心像素点击。
 - `pcwork_input` 的坐标档支持 `lane: auto | automation | pen | message | foreground`。`pen` 会把后台窗口提到前台，默认拒绝，要显式给 `allowForeground: true`；`message` 只在目标已是前台时可用。文字输入默认走 `foreground`：`message` 把 `WM_CHAR` 直接投给顶层窗口，Chromium 与 Electron 收到后会按当前键盘布局重新翻译，非 ASCII 变成乱码，WinUI 控件则直接丢弃。
-- 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
+- 租约期间用户动键鼠，下一次动作回 `preempted`，租约同时作废。用户动过键鼠这件事还会在下一轮模型输入之前作为一条提醒出现，带当时租着的窗口号；提醒取一次就清空，交接或收工时一并丢掉。窗口关闭、换进程或租约过期回 `stale`。看到 `closing: true` 时等它收尾，不要当残留重开。
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
 - 动作带坐标时，同一块桌面上会出现一圈操作标记，围绕动作点或真实光标。动作执行较久时标记会缓慢转动，结束后淡出；用户动键鼠后标记在原位淡出，抢占规则和动作链不变。标记不替换系统光标，UIA 动作没有坐标时不显示。
 - `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作额度。用户点「继续」后重新截取画面换新的 `observationId`，旧 token 与坐标全部作废。它只把桌面交给用户：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有状态牌在等用户、又没写 `reason` 的调用会被拒。

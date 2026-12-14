@@ -336,6 +336,17 @@ internal sealed partial class Service
     private readonly PenLane _pen = new PenLane();
     private readonly D3D11Capture _capture = new D3D11Capture(IntPtr.Zero);
     private long _lastActivityMs;
+    // 用户在这块桌面上动过键鼠的记录：每段租约最多一条，取走即清空
+    private readonly List<UserActivity> _userActivity = new List<UserActivity>();
+    private readonly object _userActivityGate = new object();
+    private string _userActivityLease;
+
+    /// <summary>用户动过键鼠的一条记录：agent 当时租着的窗口，以及动的那一刻。</summary>
+    private sealed class UserActivity
+    {
+        public long Hwnd;
+        public long AtMs;
+    }
 
     public Service(Options options, Log log)
     {
@@ -343,8 +354,13 @@ internal sealed partial class Service
         _log = log;
         _lease = new Lease(options.LeaseActions, options.LeaseTtlMs);
         _user = new UserWatch(log);
-        // 用户真实动键鼠时标记冻结淡出；输入链本身仍按「人永远赢」在下一个动作前撤租约
-        if (_options.Hud) _user.RealInput = delegate { PointerOverlay.Release(); };
+        // 用户真实动键鼠时标记冻结淡出，并记下这件事供下一轮模型输入前提醒；
+        // 输入链本身仍按「人永远赢」在下一个动作前撤租约
+        _user.RealInput = delegate
+        {
+            if (_options.Hud) PointerOverlay.Release();
+            NoteUserActivity();
+        };
         // 从进程起来那一刻算空闲，否则第一轮检查会把开机时长当成空闲时长
         _lastActivityMs = Native.NowMs();
     }
@@ -450,6 +466,7 @@ internal sealed partial class Service
             if (cmd == "ping") return Ping(id);
             if (cmd == "info") return Info(id);
             if (cmd == "idle") return Idle(id);
+            if (cmd == "activity") return Activity(id);
             if (cmd == "windows") return Windows(id, line);
             if (cmd == "tree") return Tree(id, line);
             if (cmd == "capture") return Capture(id, line);
@@ -466,6 +483,7 @@ internal sealed partial class Service
             if (cmd == "release")
             {
                 _lease.Release();
+                ClearUserActivity();
                 if (_options.Hud) Hud.Leave(false, "交接或收工，桌面还给你");
                 if (_options.Hud) PointerOverlay.Release();
                 return new Out(id, true).End();
@@ -532,6 +550,53 @@ internal sealed partial class Service
             .B("hooks", _user.Installed)
             .N("idleMs", last <= 0 ? -1 : Native.NowMs() - last)
             .End();
+    }
+
+    /// <summary>
+    /// 用户真实键鼠到达时记下 agent 正租着的窗口，供下一轮模型输入前提醒。
+    /// 每段租约只记一条：用户连着点几下不该提醒几次。
+    /// </summary>
+    private void NoteUserActivity()
+    {
+        long hwnd = _lease.Hwnd.ToInt64();
+        if (hwnd == 0) return;
+        string lease = _lease.Id;
+        lock (_userActivityGate)
+        {
+            if (lease != null && lease == _userActivityLease) return;
+            _userActivityLease = lease;
+            _userActivity.Add(new UserActivity { Hwnd = hwnd, AtMs = Native.NowMs() });
+        }
+    }
+
+    /// <summary>桌面已经交还或 agent 已经知道被抢占：留着这条只会重复提醒。</summary>
+    private void ClearUserActivity()
+    {
+        lock (_userActivityGate)
+        {
+            _userActivity.Clear();
+            _userActivityLease = null;
+        }
+    }
+
+    /// <summary>取走用户活动记录：取一次就清空，同一次提醒不进两轮输入。</summary>
+    private string Activity(string id)
+    {
+        List<UserActivity> rows;
+        lock (_userActivityGate)
+        {
+            rows = new List<UserActivity>(_userActivity);
+            _userActivity.Clear();
+            _userActivityLease = null;
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append("{\"hwnd\":").Append(rows[i].Hwnd).Append(",\"at\":").Append(rows[i].AtMs).Append('}');
+        }
+        sb.Append(']');
+        return new Out(id, true).Raw("rows", sb.ToString()).N("count", rows.Count).End();
     }
 
     private string Windows(string id, string line)
@@ -625,6 +690,7 @@ internal sealed class Lease
 
     /// <summary>租约还在寿命内：过期的那份不该拦住空闲退出。</summary>
     public bool Active { get { return _hwnd != IntPtr.Zero && Native.NowMs() < _deadlineMs; } }
+    public IntPtr Hwnd { get { return _hwnd; } }
     public string LastReason { get; private set; }
     public string Id { get; private set; }
 
