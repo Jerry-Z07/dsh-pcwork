@@ -34,7 +34,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: '24.22.3'
           cache: npm
 
       - name: 确认 npm 支持 Trusted Publishing

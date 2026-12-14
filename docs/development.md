@@ -69,7 +69,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 
 ## 持续集成
 
-公开仓库跑 `.github/workflows/ci.yml`，分两段：`windows-2022` 上并行跑 Node 22 与 Node 24 的 `npm test`；同一镜像上构建原生程序，再跑 `npm run release:check`。镜像自带 VS 2022、Windows SDK 与 .NET Framework 4.7.2 目标包，构建前只做一次存在性检查。
+公开仓库跑 `.github/workflows/ci.yml`，分两段：`windows-2022` 上并行跑 `engines.node` 两条支持线的 `npm test`，即 24.22.3 与最新的 26；同一镜像上构建原生程序，再跑 `npm run release:check`。镜像自带 VS 2022、Windows SDK 与 .NET Framework 4.7.2 目标包，构建前只做一次存在性检查。
 
 CI 把 registry 换成 npmjs，由 `replace-registry-host=always` 改写 lockfile 里的镜像地址，本机装包仍走华为云。
 

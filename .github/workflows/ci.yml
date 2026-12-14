@@ -25,7 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['22', '24']
+        # 两条支持线取 engines.node 的范围：24 线取声明下界，26 线取最新
+        node: ['24.22.3', '26']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -43,7 +44,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: '24.22.3'
           cache: npm
       - name: 补齐 .NET Framework 4.7.2 目标包
         shell: pwsh
