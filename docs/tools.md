@@ -66,6 +66,8 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
 
+用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接手独立桌面，回 `awaiting_user`。
+
 | 原因码 | 处理 |
 | --- | --- |
 | `stale` | 重新截取画面或重新读取界面树 |

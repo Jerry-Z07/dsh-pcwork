@@ -20,6 +20,7 @@
 13. **桌面接手的指针形状由桌面给。** 观看页每 100 毫秒发 `{type:'cursor'}`，`RemoteSession` 用 `cursorShape` provider 问 helper 的 `cursor` 命令，回 `{type:'cursor',hash,hotspotX,hotspotY,width,height,image}`（PNG base64）；`hash` 与上一次相同不重发，桌面把光标藏起来或查询失败时不回，页面保留上一个形状。页面按热点对齐指针位置本地绘制，指针位置也由页面本地累加，不等帧回显。浏览器接手没有形状来源，用内置箭头。
 12. **两套接手按 `target.kind` 分表。** `#viewerFor(desktop, kind)` 同时比桌面与类别：同一个虚拟桌面上可以并存一个浏览器接手与一个桌面接手，`resume` 只认自己那个，`busy` 只对自己那个成立。`#viewers` 按 ticket 存，不是按桌面存。
 14. **原生观看窗口也是一条控制面，与网页接手互斥。** 窗口控制权在 agent 与 user 之间切换，经输入桥的 `begin` / `release` 同步：用户第一次在画面里点击、滚轮或按键自动转 user，窗口右下角按钮在「继续操作」与「交还桌面」之间切换；窗口关闭或输入桥断开等于交还 agent。窗口保留本机输入法组合，按独立桌面的光标位置摆放组合窗与候选窗：窗口每 200ms 向输入桥要一次 helper 的 `caret`（Win32 光标优先，UIA 文本选区兜底，桌面屏幕像素），换算成客户区坐标后调用 `ImmSetCompositionWindow` / `ImmSetCandidateWindow`。user 持有时 `act` 的非只读动作回 `awaiting_user`，动作执行期间控制权变了回 `preempted`。鼠标按钮两端统一为 `0=左、1=右、2=中`。
+15. **用户刚动过键鼠时，非只读输入等桌面安静再派发。** `SessionManager.act` 在归属门之后、派发之前按 `inputQuietMs`（默认 500）等桌面空闲，最多等 `inputQuietMaxWaitMs`（默认 1000），超时照常派发。主桌面的空闲时间来自 broker 的低层钩子（`idle` 命令；钩子没装或 broker 没连上就没有空闲时间，不等）；独立桌面取观看端记下的最后输入时间，网页接手与原生观看窗口的输入都算。只读动作不等；等待期间用户接手独立桌面，回 `awaiting_user`。
 
 ## 症状 → 判读
 

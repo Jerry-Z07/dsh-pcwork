@@ -123,6 +123,8 @@
 | `mainDesktopElevate` | `true` | 遇到高完整性窗口（任务管理器、管理员程序）时用 UAC 起一个提权代理；`false` 关掉，这类窗口直接回 `blocked` |
 | `uiTimeoutMs` | `10000` | `pcwork_ui` 单条命令超时（一棵大树可能要走几百毫秒） |
 | `probeCacheTtlMs` | `30000` | `pcwork_ui probe` 结果的复用窗口；`0` 关掉缓存 |
+| `inputQuietMs` | `500` | 用户刚在桌面上动过键鼠时，非只读输入等桌面安静这么久再派发；`0` 关掉 |
+| `inputQuietMaxWaitMs` | `1000` | 静默期最多等这么久，用户一直在动就照常派发 |
 
 ### 埋点与工具开关
 

@@ -9,7 +9,7 @@
 //   4. 高风险闸门不在这里：需要用户确认的判定在 lib/action-bus.js，这里只如实报告用了哪一档、降级没有。
 //
 // 协议：命名管道，一行一条 JSON 请求 {"id":"1","cmd":"act",...}，回 {"id":"1","ok":true,...}。
-// 命令：ping | info | windows | tree | capture | lease | release | act | hooks | debug | elevate | shutdown | selftest
+// 命令：ping | info | idle | windows | tree | capture | lease | release | act | hooks | debug | elevate | shutdown | selftest
 //
 // 两个 broker 跑的是同一份代码：Medium 的由插件直接起，High 的是撞到更高完整性级别的窗口时
 // 由 Medium 走一次 UAC 起（命令 elevate），再从固定管道接客。低级钩子两边都装，但租约与提示牌
@@ -449,6 +449,7 @@ internal sealed partial class Service
         {
             if (cmd == "ping") return Ping(id);
             if (cmd == "info") return Info(id);
+            if (cmd == "idle") return Idle(id);
             if (cmd == "windows") return Windows(id, line);
             if (cmd == "tree") return Tree(id, line);
             if (cmd == "capture") return Capture(id, line);
@@ -520,6 +521,16 @@ internal sealed partial class Service
             .Raw("pointer", PointerOverlay.InfoJson())
             .N("dpiAware", Native.DpiAwareness())
             .N("dpiX", (int)Hud.DpiX())
+            .End();
+    }
+
+    /// <summary>距用户最后一次真实键鼠输入过了多久：静默期按它判断人是不是刚动过。</summary>
+    private string Idle(string id)
+    {
+        long last = _user.LastUserMs;
+        return new Out(id, true)
+            .B("hooks", _user.Installed)
+            .N("idleMs", last <= 0 ? -1 : Native.NowMs() - last)
             .End();
     }
 
