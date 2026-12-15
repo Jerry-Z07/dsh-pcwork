@@ -1,6 +1,6 @@
 // 子会话控制台：给宿主（Node）一个不依赖侧车进程的查询/注销入口。
 //
-// 侧车正常退出时会自己注销子会话（见 Sidecar.cs ShutdownSession），这个工具只做兜底：
+// 侧车正常退出时会自己注销子会话（见 Sidecar.cs ShutdownSession），这个工具仅作后备：
 //   1) 侧车被强杀或崩溃时，子会话会留在 Disc 状态，占掉「全局唯一一个子会话」的名额；
 //   2) open 之前先问一句名额是不是被别的程序（远程控制软件等）占着，避免把它顶掉。
 // 只碰两个 WTS 调用：读 WTSGetChildSessionId、按会话号 WTSLogoffSession。
@@ -39,7 +39,7 @@ internal static class SessionCtl
     private const int WTSConnectState = 8;
 
     // 令牌完整性级别：宿主用它决定「本地直起」还是「服务投递」。
-    // 实测只有 Medium(0x2000) 的侧车能建出子会话：Low 拿不到传输，High 也拿不到。
+    // 实测只有 Medium(0x2000) 的侧车能建出子会话：Low 无法获取传输，High 也无法获取。
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
@@ -374,7 +374,7 @@ internal static class SessionCtl
         return Token.Integrity();
     }
 
-    /** 令牌里强制标签的原始 SID，例如 S-1-16-8192；拿不到就是 ? */
+    /** 令牌里强制标签的原始 SID，例如 S-1-16-8192；无法获取就是 ? */
     private static string IntegritySid()
     {
         IntPtr token;

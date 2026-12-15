@@ -14,10 +14,10 @@
 | --- | --- | --- | --- | --- |
 | PCWork | PCWork | `pcwork`、`dsh-pcwork` | 产品名。 | PC Work、PCWORK、pcwork 插件 |
 | 用户 | user | `user` | 使用 PCWork 的用户。叙述写「用户」，直接界面可写「你」。以「人」作主语时写「用户」；「人机验证」「人机接力」「本人」是固定词，不改。 | 使用者、操作者 |
-| agent | agent | `agent` | 调用工具、执行任务的模型实例，不翻译。 | AI、模型、机器人、智能体 |
-| 子代理 | subagent | `subagent` | 主 agent 派生的下级 agent。 | 子 agent、子智能体、子代理程序 |
-| 主 agent | lead agent | `lead` | 负责派发子任务、签发主桌面授权的 agent。 | 主代理、主智能体 |
-| 当前 agent | current agent | `this.#owner` | 正持有或操作这块独立桌面的 agent。 | 你（在可能指代不清的叙述里） |
+| Agent | agent | `agent` | 调用工具、执行任务的模型实例，不翻译，正文统一写 Agent。 | AI、模型、机器人、智能体 |
+| 子代理 | subagent | `subagent` | 主 Agent 派生的下级 Agent。 | 子 Agent、子智能体、子代理程序 |
+| 主 Agent | lead agent | `lead` | 负责派发子任务、签发主桌面授权的 Agent。 | 主代理、主智能体 |
+| 当前 Agent | current agent | `this.#owner` | 正持有或操作这块独立桌面的 Agent。 | 你（在可能指代不清的叙述里） |
 
 ## 2. 桌面与资源
 
@@ -26,23 +26,23 @@
 | 独立桌面 | dedicated desktop | `desktop: "virtual"` | PCWork 启动的 Windows 子会话及其桌面环境，包含独立剪贴板与独立浏览器。 | 虚拟桌面、子桌面、沙箱桌面、云桌面 |
 | 主桌面 | main desktop | `desktop: "main"` | 用户自己登录并正在使用的 Windows 桌面。 | 用户桌面、本机桌面、主屏 |
 | Windows 子会话 | Windows child session | `child session` | 支撑独立桌面的 Windows 会话对象。技术文档首次出现写全称，后文可写「会话」。 | 子桌面、虚拟会话 |
-| 会话 | session | `session` | Windows 子会话的简称，也是 `pcwork_session` 管理的对象。agent 与用户的对话写「对话」，不要写「会话」。 | 对话（指桌面会话时） |
+| 会话 | session | `session` | Windows 子会话的简称，也是 `pcwork_session` 管理的对象。Agent 与用户的对话写「对话」，不要写「会话」。 | 对话（指桌面会话时） |
 | 桌面服务 | desktop service | `helper`、`pcwork-helper.exe` | 运行在独立桌面里的常驻程序，负责截取画面、输入和启动进程。用户界面写「桌面服务」，技术文档可写 `helper`。 | helper、助手、服务端 |
 | 启动器服务 | launcher service | `launcher`、`pcwork-launch.exe` | 装在本机的 Windows 服务，负责把进程投递进 Windows 子会话。用户界面写「启动器服务」，安装与更新的按钮写「安装并开启」「更新启动器」。 | 侧车、launcher（面向用户时） |
 | 会话服务 | session service | `sidecar`、`pcwork-sidecar.exe` | 创建并维持 Windows 子会话的宿主侧程序。只在技术文档使用。 | 侧车、sidecar（面向用户时） |
 | 宿主 | host | `host` | 运行 DSH 与 PCWork 插件的本机进程和机器。面向用户写 PCWork，技术文档写宿主。 | 服务端、主机 |
 | 状态牌 | status badge | `Badge.cs`、`PcworkBadgeWindow` | 独立桌面右上角的常驻状态牌，显示归属、已开时长、自动关闭倒计时、等待用户数和关闭入口。 | 徽章、角标、状态窗、悬浮窗 |
-| 操作提示 | action overlay | `Hud.cs`、`PcworkHudWindow` | agent 操作主桌面时显示的置顶提示层，包含动作计数和「继续」「收工」按钮。 | HUD、浮动条、操作牌 |
-| agent 指针 | agent pointer | `PointerOverlay.cs`、`PcworkPointerOverlay` | 独立桌面预览里显示 agent 鼠标位置的覆盖层，用户接手时冻结淡出。 | 代理光标、虚拟鼠标、第二鼠标 |
+| 操作提示 | action overlay | `Hud.cs`、`PcworkHudWindow` | Agent 操作主桌面时显示的置顶提示层，包含动作计数和「继续」「收工」按钮。 | HUD、浮动条、操作牌 |
+| Agent 指针 | agent pointer | `PointerOverlay.cs`、`PcworkPointerOverlay` | 独立桌面预览里显示 Agent 鼠标位置的覆盖层，用户接管时冻结淡出。 | 代理光标、虚拟鼠标、第二鼠标 |
 | 操作标记 | action marker | `PointerVariant.Marker` | 主桌面操作时围绕真实光标或动作点的环形标记，只做展示，不替换系统光标。 | 代理鼠标、第二光标、鼠标皮肤 |
-| 指针主题 | pointer theme | `PointerTheme.cs`、`assets/agent-pointer` | agent 指针与操作标记使用的图形资源，包含 idle、drag、busy 三态。 | 鼠标皮肤、光标皮肤、光标包 |
+| 指针主题 | pointer theme | `PointerTheme.cs`、`assets/agent-pointer` | Agent 指针与操作标记使用的图形资源，包含 idle、drag、busy 三态。 | 鼠标皮肤、光标皮肤、光标包 |
 | 名额 | slot | `slot*` 配置与状态字段 | 一个 Windows 子会话的独占名额，全局同时只有一个。 | 槽位、位置、配额 |
-| 租约 | lease | `lease` | 某个 agent 对一块桌面的独占使用权。 | 授权、锁、占用权 |
+| 租约 | lease | `lease` | 某个 Agent 对一块桌面的独占使用权。 | 授权、锁、占用权 |
 | 主桌面授权 | main desktop grant | `pcwork_grant`、`grantToken` | 用户允许子代理在主桌面上执行一组动作的临时许可。面向用户写「主桌面授权」。 | 主桌面租约、令牌（面向用户时） |
-| 令牌 | token | `grantToken` | 主桌面授权的技术凭证。只用于 agent 提示、工具参数和技术文档。 | 授权码、密钥 |
+| 令牌 | token | `grantToken` | 主桌面授权的技术凭证。只用于 Agent 提示、工具参数和技术文档。 | 授权码、密钥 |
 | 等待队列 | queue | `queue` | 等待使用独立桌面的会话列表。界面字段写「等待队列」，句中可用「排队」。 | 队列（界面字段） |
-| 接手 | takeover | `handoff` | 用户接手浏览器或整块独立桌面的输入。 | 接管、接管页、转人工 |
-| 交还 | hand back | `resume` | 用户结束接手，把控制权还给 agent。 | 归还、释放 |
+| 接管 | takeover | `handoff` | 用户接管浏览器或整块独立桌面的输入。 | 接手、接手页、转人工 |
+| 交还 | hand back | `resume` | 用户结束接管，把控制权还给 Agent。 | 归还、释放 |
 
 ## 3. 动作与工具
 
@@ -54,11 +54,11 @@
 | 调整桌面尺寸 | resize | `pcwork_session resize` | 修改独立桌面的分辨率。 | 改分辨率、缩放桌面 |
 | 截取画面 | capture screen | `pcwork_snapshot` | 保存当前画面，返回文件位置、尺寸和观测 ID。按钮写「截取画面」，进行中写「截取中…」。 | 抓快照、截图、截屏 |
 | 键鼠输入 | input | `pcwork_input` | 在独立桌面里移动、点击、拖动、输入文本或按键。 | 操作、模拟操作 |
-| 等待用户 | wait for user | `pcwork_wait` | 把主桌面交回用户，等待用户点「继续」或「收工」。 | 等人、等待接管 |
+| 等待用户 | wait for user | `pcwork_wait` | 把主桌面交回用户，等待用户点「继续」或「收工」。 | 等人、等待接手 |
 | 执行命令 | run command | `pcwork_exec` | 在独立桌面里执行一条命令行。 | 运行脚本、exec（面向用户时） |
 | 打开浏览器 | open browser | `pcwork_browser open` | 在指定桌面启动独立 Chromium。 | 起浏览器、开浏览器 |
-| 请用户接手 | hand off | `pcwork_browser handoff`、`pcwork_handoff` | 把控制权交给用户，返回接手页链接。 | 转人工、人工接手、交给人操作 |
-| 用户交还后继续 | resume | `resume` | 用户完成接手后，agent 重新观测并继续。 | 恢复、继续执行（含义不清时） |
+| 请用户接管 | hand off | `pcwork_browser handoff`、`pcwork_handoff` | 把控制权交给用户，返回接管页链接。 | 转人工、交给人操作 |
+| 用户交还后继续 | resume | `resume` | 用户完成接管后，Agent 重新观测并继续。 | 恢复、继续执行（含义不清时） |
 | 扫描窗口 | probe | `pcwork_ui probe` | 枚举顶层窗口，返回每个窗口的能力摘要。 | 探测、探针 |
 | 读取界面树 | read UI tree | `pcwork_ui tree` | 读取指定窗口的元素树和元素 token。 | 抓树、读树 |
 | 点击元素 | click element | `pcwork_ui click` | 按元素 token 点击。 | 点按钮、点击控件 |
@@ -103,7 +103,7 @@
 | 状态字段：当前窗口 | 当前窗口 | 前台窗口、焦点窗口 |
 | 授权卡：标题 | 主桌面授权 | 主桌面授权卡 |
 | 授权卡：问题 | 允许子代理 {名称} 使用主桌面吗？ | 允许子代理使用主桌面吗（无名称） |
-| 授权卡：按钮 | 允许一次、拒绝、本会话内始终允许、本会话内始终拒绝（后两条勾「记住」时用；本会话指 agent 与用户的对话） | 允许一次租约、本次会话内总是允许、拒绝 |
+| 授权卡：按钮 | 允许一次、拒绝、本会话内始终允许、本会话内始终拒绝（后两条勾「记住」时用；本会话指 Agent 与用户的对话） | 允许一次租约、本次会话内总是允许、拒绝 |
 | 设置页：画面编码 | 画面编码 | 出流编码、编码器 |
 | 设置页：预览传输 | 预览传输 | 传输方式、连接方式 |
 | 设置页：帧率 | 帧率 | 出流帧率、FPS |
@@ -115,7 +115,7 @@
 | 设置页：自动 | 自动 | 自动选择（选项里只写「自动」） |
 | 设置页：原始尺寸 | 原始尺寸 | 原生、不缩放 |
 | 设置页：跟随主显示器 | 跟随主显示器 | 跟随控制台 |
-| 设置页：桌面模式 | 桌面模式 / 窗口模式 / 网页模式 | 观看方式、接手方式、观看模式 |
+| 设置页：桌面模式 | 桌面模式 / 窗口模式 / 网页模式 | 观看方式、接管方式、观看模式 |
 | 设置页：基础分组 | 画面 / 观看 / 桌面 / 会话时长 | 常用设置、基础设置 |
 | 设置页：画中画 | 画中画 / 自动 / 手动 | 画中画模式、浮窗 |
 | 设置页：空闲自动关闭 | 空闲自动关闭（秒） | 空闲超时、自动注销 |
@@ -127,12 +127,12 @@
 | 画中画：按钮 | 展开、收起、弹出、关闭 | 打开、收起窗口 |
 | 画中画：对话标签 | 对话： | 会话： |
 | 侧栏面板：显示画中画 | 显示画中画 | 打开画中画、显示预览 |
-| 侧栏面板：打开接手窗口 | 打开接手窗口 | 打开观看端、打开客户端 |
+| 侧栏面板：打开接管窗口 | 打开接管窗口 | 打开观看端、打开客户端 |
 | 原生观看端窗口 | 观看端窗口、窗口 | 客户端窗口、播放器 |
-| 接手页标题 | 接手浏览器 / 接手独立桌面；页面标题可写 PCWork · 接手浏览器 | 观看页、远程页 |
-| 接手页：状态 | 连接中…、已连接、操作中、已连接，等待画面 | 连接成功、运行中 |
-| 接手页：结束 | 已交还浏览器，可以关闭这个页面。 / 已交还独立桌面，可以关闭这个页面。 | 已结束、可以走了 |
-| 接手页：按钮 | 刷新画面、粘贴、完成 | 刷新、提交 |
+| 接管页标题 | 接管浏览器 / 接管独立桌面；页面标题可写 PCWork · 接管浏览器 | 观看页、远程页 |
+| 接管页：状态 | 连接中…、已连接、操作中、已连接，等待画面 | 连接成功、运行中 |
+| 接管页：结束 | 已交还浏览器，可以关闭这个页面。 / 已交还独立桌面，可以关闭这个页面。 | 已结束、可以走了 |
+| 接管页：按钮 | 刷新画面、粘贴、完成 | 刷新、提交 |
 | 状态牌标题 | PCWork 独立桌面 | PCWork 虚拟桌面 |
 | 状态牌：连接 | 正在连接 PCWork…、PCWork 已断开 | 正在连接宿主…、宿主离线 |
 | 状态牌：关闭提示 | 可以点「关闭」关闭这块独立桌面 | 可以点「关闭」注销这块桌面 |
@@ -140,7 +140,7 @@
 | 状态牌：等待用户数 | N 个用户等待 | N 人等 |
 | 操作提示标题 | PCWork 正在操作这块桌面 | PCWork 正在操作桌面 |
 | 操作提示：动作额度 | 动作 N 次以内；操作鼠标或键盘就会交还给你 | 动作 N 次以内；动一下鼠标或键盘就还给你 |
-| 操作提示：等待 | PCWork 请你接手 / PCWork 停手，等你接手 | 等待人工、请接管 |
+| 操作提示：等待 | PCWork 请你接管 / PCWork 停手，等你接管 | 等待人工、请接手 |
 | 操作提示：按钮 | 继续、收工 | 恢复、结束 |
 
 ## 5. 状态与原因码
@@ -161,15 +161,15 @@
 | `blocked` | 操作被阻止 |
 | `needs_confirmation` | 需要用户确认 |
 | `desktop_unsupported` | 当前桌面不支持这个操作 |
-| `preempted` | 用户已接手 |
+| `preempted` | 用户已接管 |
 | `user_timeout` | 等待用户超时 |
 | `token_rejected` | 主桌面授权无效 |
 | `token_expired` | 主桌面授权已过期 |
 | `token_exhausted` | 主桌面授权次数已用完 |
-| `awaiting_user` | 等待用户接手 |
-| `pending` | 等待用户打开接手页 |
-| `handoff_cancelled` | 用户关闭了接手页 |
-| `handoff_transport` | 接手连接断开 |
+| `awaiting_user` | 等待用户接管 |
+| `pending` | 等待用户打开接管页 |
+| `handoff_cancelled` | 用户关闭了接管页 |
+| `handoff_transport` | 接管连接断开 |
 | `platform_unsupported` | 当前系统不支持 |
 
 ## 6. 必须保留的代码标识

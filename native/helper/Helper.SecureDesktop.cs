@@ -180,7 +180,7 @@ internal static partial class HelperStub
     }
 
     /// <summary>
-    /// 当前系统光标的位图与热点：接手页按这个在本地绘制，位置即时、形状与桌面一致。
+    /// 当前系统光标的位图与热点：接管页按这个在本地绘制，位置即时、形状与桌面一致。
     /// 光标被隐藏（全屏播放之类）时只回 visible:false。
     /// </summary>
     private static string CursorJson()
@@ -332,7 +332,7 @@ internal static partial class HelperStub
 
     /// <summary>
     /// Winlogon 桌面上的 SendInput 需要 DESKTOP_JOURNALPLAYBACK，否则鼠标事件被静默丢弃。
-    /// 启动器把进程投到该桌面时 UAC 可能还没切换完，OpenInputDesktop 会先拿到 Default；
+    /// 启动器把进程投到该桌面时 UAC 可能还没切换完，OpenInputDesktop 会先获取到 Default；
     /// 之后同意窗口出现，输入桌面才变成 Winlogon。这里每轮重新取输入桌面并在变化时切换线程，
     /// 否则会一直抓 Default、把键鼠发到普通桌面。绑定结果落盘，安全桌面上没有控制台，只能这样取证。
     /// </summary>

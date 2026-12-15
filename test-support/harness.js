@@ -19,7 +19,7 @@ export function collectTools(config, extra = {}) {
     },
     set() {},
     inject() {},
-    // 用例注入的服务从这里取：插件用 ctx.get('userQuestions') 这类方式拿宿主能力
+    // 用例注入的服务从这里取：插件用 ctx.get('userQuestions') 这类方式使用宿主能力
     get(name) { return extra[name] },
     tools: {
       register(tool) {

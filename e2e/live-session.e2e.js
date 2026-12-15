@@ -68,7 +68,7 @@ test('PCWork 真机端到端（含宿主 output.schema 校验）', { skip }, asy
     userName: process.env.USERNAME ?? 'e2e',
   })
   const { tools, dispose } = collectTools(config, { jobs: jobsStub })
-  // apply() 里的 sessions.init() 是 fire-and-forget：等它清完上次残留的 Run/登录任务再动手
+  // apply() 里的 sessions.init() 是 fire-and-forget：等它清完上次残留的 Run/登录任务再执行操作
   await delay(1500)
 
   const ctl = new ChildSessionCtl({ sessionCtlPath: join(nativeDir, 'pcwork-session-ctl.exe'), commandTimeoutMs: 30_000 })

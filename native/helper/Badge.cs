@@ -1,11 +1,11 @@
 // 独立桌面状态牌：常驻在子会话右上角，写清这块桌面归谁、开了多久、什么时候自动关闭，
-// 并且让用户当场把它关掉（两步确认）。
+// 并且让用户立即将其关闭（两步确认）。
 //
 // 与主桌面那块牌（native/desktop/Hud.cs）的取舍不同，这里记两条底线：
 //   1. 用户在子会话里，牌子必须看得见、点得着：牌体命中穿透，只有按钮窗口吃点击。
-//      代价是 agent 的合成点击也能落到按钮上。helper 每次合成输入都记时间戳，
+//      代价是 Agent 的合成点击也能落到按钮上。helper 每次合成输入都记时间戳，
 //      1 秒内到达按钮的点击一律丢弃，且关掉还要再过一步确认。
-//   2. 宿主可能先走：确认之后 6 秒没等到宿主接手，自己注销会话，把全局名额还回去。
+//   2. 宿主可能先走：确认之后 6 秒没等到宿主接管，自己注销会话，把全局名额还回去。
 //
 // 宿主每 3 秒推一次状态（helper 的 hud 命令），牌面按秒自己走表；宿主离线时牌子上写明。
 using System;
@@ -53,7 +53,7 @@ internal static class SessionBadge
     private const int FirstPushGraceMs = 10000;
     // 让用户看清「这是关掉整块桌面」的时间，过时自动回到常态
     private const int ConfirmWindowMs = 10000;
-    // 确认后等宿主接手的宽限：宿主 3 秒内能看到请求，再留一次完整收尾的时间
+    // 确认后等宿主接管的宽限：宿主 3 秒内能看到请求，再留一次完整收尾的时间
     private const int SelfCloseGraceMs = 6000;
     // 宿主已经回话说它在关：给它整个 sessionLogoffWaitMs 再多一点
     private const int HostCloseGraceMs = 20000;
@@ -102,7 +102,7 @@ internal static class SessionBadge
     private static RECT _rectFirst;
     private static RECT _rectSecond;
 
-    /// <summary>确认关闭后由牌子自己注销会话。宿主先接手的话不会走到这里。</summary>
+    /// <summary>确认关闭后由牌子自己注销会话。宿主先接管的话不会走到这里。</summary>
     internal static Action SelfClose;
 
 
@@ -171,7 +171,7 @@ internal static class SessionBadge
         }
 
         // 按钮条单独一个窗口：牌体必须保持穿透，只有这块小条吃点击，
-        // 而且要能拿到鼠标消息，所以不能带 WS_EX_TRANSPARENT。
+        // 而且要能获取到鼠标消息，所以不能带 WS_EX_TRANSPARENT。
         _btnProc = ButtonProc;
         if (!OverlayWindow.Register("PcworkBadgeButtons", _btnProc, out error)) _lastError = error;
         int btnExStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -504,7 +504,7 @@ internal static class SessionBadge
         {
             int hit = HitButton(lParam);
             if (hit < 0) return IntPtr.Zero;
-            // agent 的合成点击也在同一块桌面上：刚有合成输入就一律不认，两步确认才轮到用户
+            // Agent 的合成点击也在同一块桌面上：刚有合成输入就一律不认，两步确认才轮到用户
             if (SyntheticRecently(1000))
             {
                 HelperStub.Log("badge: 忽略合成点击 " + hit);
@@ -615,7 +615,7 @@ internal static class SessionBadge
             _lastPushTicks = now;
             if (closing)
             {
-                // 宿主接手了：撤掉请求，把自注销的截止往后放，避免和它抢着注销
+                // 宿主接管了：撤掉请求，把自注销的截止往后放，避免和它抢着注销
                 _closeRequested = false;
                 if (_mode != Mode.Closing)
                 {

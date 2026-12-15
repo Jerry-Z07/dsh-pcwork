@@ -1,5 +1,5 @@
-// agent 指针覆盖层：置顶、点击穿透、按光标位置绘制 PointerTheme。
-// 只做展示，不注入输入；用户接手或抢占时冻结原位并整体淡出。
+// Agent 指针覆盖层：置顶、点击穿透、按光标位置绘制 PointerTheme。
+// 只做展示，不注入输入；用户接管或抢占时冻结原位并整体淡出。
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -191,7 +191,7 @@ internal static class PointerOverlay
         if (hwnd != IntPtr.Zero) OverlayNative.PostMessage(hwnd, (uint)WM_APP_SYNC, IntPtr.Zero, IntPtr.Zero);
     }
 
-    /// <summary>用户接手：停在最后位置并整体淡出，不跟随用户光标。</summary>
+    /// <summary>用户接管：停在最后位置并整体淡出，不跟随用户光标。</summary>
     internal static void SetControl(string control)
     {
         if (control == "user")
@@ -257,7 +257,7 @@ internal static class PointerOverlay
         if (wake) Wake();
     }
 
-    /// <summary>agent 第一次有指针动作时出现，之后停在最后位置。</summary>
+    /// <summary>Agent 第一次有指针动作时出现，之后停在最后位置。</summary>
     internal static void NotePointerInput()
     {
         lock (Sync)
@@ -342,7 +342,7 @@ internal static class PointerOverlay
         Wake();
     }
 
-    /// <summary>抓帧期间同步收起；避免某些抓屏路径把覆盖层带进 agent 的快照。</summary>
+    /// <summary>抓帧期间同步收起；避免某些抓屏路径把覆盖层带进 Agent 的快照。</summary>
     internal static void SuspendForShot()
     {
         lock (Sync) { _suspended = true; }

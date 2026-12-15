@@ -1,4 +1,4 @@
-// 输入静默期：用户刚动过键鼠时 agent 的注入让路，安静够了立刻派发，等的时候用户接手就让开。
+// 输入静默期：用户刚动过键鼠时 Agent 的注入让路，安静够了立刻派发，等的时候用户接管就让开。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
@@ -66,7 +66,7 @@ test('用户很久没动：立刻派发', async (t) => {
   assert.ok(Date.now() - started < 250, '没有用户输入时不该等')
 })
 
-test('等的过程里用户接手：回 awaiting_user', async (t) => {
+test('等的过程里用户接管：回 awaiting_user', async (t) => {
   const { sessions } = await makeSessions(t, { inputQuietMs: 300, inputQuietMaxWaitMs: 2000 })
   const control = { holder: 'agent', epoch: 1, lastInputAt: Date.now() }
   sessions.registerViewer(desktopViewer(control))
@@ -147,7 +147,7 @@ test('静默期等完、派发前再核一次许可：等的时候被撤销就�
     command: 'click',
     params: { x: 1, y: 1 },
     permit: () => (revoked
-      ? { ok: false, reason: 'token_revoked', detail: '令牌已经被撤销：这次动作没有发出；等主 agent 重新签发', lane: 'main', delivery: 'not_delivered', retry: 'safe', replaySafe: false, degraded: false, observation: null }
+      ? { ok: false, reason: 'token_revoked', detail: '令牌已经被撤销：这次动作没有发出；等主 Agent 重新签发', lane: 'main', delivery: 'not_delivered', retry: 'safe', replaySafe: false, degraded: false, observation: null }
       : undefined),
   })
   assert.ok(Date.now() - started >= 250, '应当先等完静默期再核许可')

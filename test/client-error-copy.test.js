@@ -1,4 +1,4 @@
-// 面板把错误翻成用户说法：认得的错误码给一句能照做的，认不得的给通用兜底，原始报错不上界面。
+// 面板把错误翻成用户说法：可识别的错误码给出可照做的说明，不可识别的给出通用后备说明，原始报错不上界面。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createClientLoader } from '../test-support/client-loader.js'

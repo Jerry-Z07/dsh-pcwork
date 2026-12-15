@@ -1,4 +1,4 @@
-// 按住不放的键与鼠标键：跨调用记着，离开独立桌面、用户接手或会话关闭时按相反顺序松开。
+// 按住不放的键与鼠标键：跨调用记着，离开独立桌面、用户接管或会话关闭时按相反顺序松开。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
@@ -120,7 +120,7 @@ test('没发出去的按下不进按住表', async (t) => {
   assert.equal('held' in result, false)
 })
 
-test('用户接手：先松开按着的键再回 awaiting_user', async (t) => {
+test('用户接管：先松开按着的键再回 awaiting_user', async (t) => {
   const { sessions } = await makeSessions(t, { inputQuietMs: 0 })
   const control = { holder: 'agent', epoch: 1, lastInputAt: 0 }
   sessions.registerViewer(desktopViewer(control))
@@ -156,7 +156,7 @@ test('会话关闭：按相反顺序松开按着的键', async (t) => {
   assert.deepEqual(calls, [['keyup', { vk: 65 }], ['keyup', { vk: 17 }]])
 })
 
-test('动作期间用户接手：回 preempted，并按相反顺序松开', async (t) => {
+test('动作期间用户接管：回 preempted，并按相反顺序松开', async (t) => {
   const { sessions } = await makeSessions(t, { inputQuietMs: 0 })
   const control = { holder: 'agent', epoch: 1, lastInputAt: 0 }
   sessions.registerViewer(desktopViewer(control))
@@ -176,7 +176,7 @@ test('动作期间用户接手：回 preempted，并按相反顺序松开', asyn
   assert.deepEqual(calls.map(([command]) => command), ['keydown', 'click', 'keyup'])
 })
 
-test('静默期里用户接手：松开按着的键并回 awaiting_user', async (t) => {
+test('静默期里用户接管：松开按着的键并回 awaiting_user', async (t) => {
   const { sessions } = await makeSessions(t, { inputQuietMs: 300, inputQuietMaxWaitMs: 1000 })
   const control = { holder: 'agent', epoch: 1, lastInputAt: Date.now() }
   sessions.registerViewer(desktopViewer(control))

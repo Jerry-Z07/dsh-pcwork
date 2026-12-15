@@ -606,7 +606,7 @@ const envelopes = {
   },
   unsupported: {
     ok: false, lane: 'main', replaySafe: true, degraded: false, observation: null,
-    reason: 'desktop_unsupported', detail: '主桌面只给主 agent 用；子代理在独立桌面里做事',
+    reason: 'desktop_unsupported', detail: '主桌面只给主 Agent 用；子代理在独立桌面里做事',
   },
 }
 
@@ -619,13 +619,13 @@ for (const [name, envelope] of Object.entries(envelopes)) {
   }
 }
 
-test('子代理碰不到主桌面：浏览器与多步执行器同样被拒，主 agent 放行', async () => {
+test('子代理碰不到主桌面：浏览器与多步执行器同样被拒，主 Agent 放行', async () => {
   const subagent = { agent: { session: { header: { origin: 'subagent' } } } }
   const browser = tools.get('pcwork_browser')
   const denied = await browser.execute({ action: 'status', desktop: 'main' }, subagent)
   assert.equal(denied.ok, false)
   assert.equal(denied.reason, 'desktop_unsupported')
-  // 主 agent（取不到会话头）照旧能用
+  // 主 Agent（取不到会话头）照旧能用
   const allowed = await browser.execute({ action: 'status', desktop: 'main' }, undefined)
   assert.equal(allowed.ok, true)
 
@@ -775,7 +775,7 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
   assert.equal(options.streamTransport, 'webcodecs')
 })
 
-test('pcwork_grant 只给主 agent 用，问不到用户就不发令牌', async () => {
+test('pcwork_grant 只给主 Agent 用，问不到用户就不发令牌', async () => {
   const tool = tools.get('pcwork_grant')
   const subagent = { agent: { session: { header: { origin: 'subagent' } } } }
 
@@ -811,20 +811,20 @@ test('pcwork_grant 只给主 agent 用，问不到用户就不发令牌', async 
 })
 
 // 被拒的 envelope 里没有 windows/nodes：render 只读 count 就会把回包写成「0 个窗口」，
-// 看起来像探到了一块空桌面，实际原因是子代理没拿 grantToken
+// 看起来像探到了一块空桌面，实际原因是子代理未获取 grantToken
 test('pcwork_ui 被拒时先说出原因，不装成探到了空桌面', () => {
   const ui = tools.get('pcwork_ui')
   const blocked = {
     ok: false,
     lane: 'main',
     reason: 'desktop_unsupported',
-    detail: '主桌面只给主 agent 用；子代理在独立桌面里做事',
+    detail: '主桌面只给主 Agent 用；子代理在独立桌面里做事',
   }
 
   for (const action of ['probe', 'tree', 'click', 'set']) {
     const [line] = ui.output.render({ action }, blocked)
     assert.match(line.text, new RegExp(`^pcwork_ui ${action} 失败：desktop_unsupported`), `action=${action}`)
-    assert.match(line.text, /主桌面只给主 agent 用/)
+    assert.match(line.text, /主桌面只给主 Agent 用/)
   }
 
   const [normal] = ui.output.render({ action: 'probe' }, { ok: true, count: 2, elapsedMs: 12, windows: [] })

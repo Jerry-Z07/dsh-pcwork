@@ -180,7 +180,7 @@ internal static partial class PcworkSidecar
             uint sid;
             if (WTSGetChildSessionId(out sid) && sid != 0)
             {
-                // 只有「这次新建出来的会话」才算就绪。若拿到的正是建连前就存在的那个 id，
+                // 只有「这次新建出来的会话」才算就绪。若获取到的正是建连前就存在的那个 id，
                 // 它可能是上一次运行残留、或正在注销途中的会话。宿主会收到 ready 却驱动不了它。
                 // 这种复用场景必须等控件自己连上（OnConnected 已 latch），否则继续等。
                 if (sid != _preexistingSessionId || _preexistingSessionId == 0 || SawConnected())

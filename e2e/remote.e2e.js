@@ -60,9 +60,9 @@ function fakeViewer() {
 }
 
 const exe = detectBrowserExe(undefined)
-const skip = exe === undefined ? '没找到 Chrome/Edge，跳过真机接手页测试' : false
+const skip = exe === undefined ? '没找到 Chrome/Edge，跳过真机接管页测试' : false
 
-test('接手页链路：CDP 帧、点击、输入、完成探测', { skip }, async (t) => {
+test('接管页链路：CDP 帧、点击、输入、完成探测', { skip }, async (t) => {
   const profile = await mkdtemp(join(tmpdir(), 'pcwork-remote-e2e-'))
   const pagePath = join(profile, 'remote-e2e.html')
   await writeFile(pagePath, `<!doctype html>

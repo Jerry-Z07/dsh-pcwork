@@ -28,7 +28,7 @@ function startHelper() {
   })
 }
 
-// 关掉的 socket 要先从 agent 的空闲池里摘掉；真实调用间隔远大于一个 tick
+// 关掉的 socket 要先从 Agent 的空闲池里摘掉；真实调用间隔远大于一个 tick
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
 
 test('单次连接重置不判 helper 死亡，成功应答后计数归零', async () => {

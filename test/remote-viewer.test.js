@@ -1,4 +1,4 @@
-// 接手页脚本是模板字符串，这里只锁定重连状态机的关键分支；页面行为由实例验证覆盖。
+// 接管页脚本是模板字符串，这里只锁定重连状态机的关键分支；页面行为由实例验证覆盖。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { remoteViewerPage } from '../lib/remote-viewer.js'
@@ -7,10 +7,10 @@ import { VIEWER_CSP } from '../lib/session.js'
 test('同一张票在别的窗口打开时，旧页面停止重连', () => {
   const html = remoteViewerPage({ secureKey: 'test-key' })
   assert.match(html, /event\.code === 4001/)
-  assert.match(html, /接手页已在另一个窗口打开。/)
+  assert.match(html, /接管页已在另一个窗口打开。/)
 })
 
-test('传输偏好选 WebCodecs 时接手页不试 WebRTC', () => {
+test('传输偏好选 WebCodecs 时接管页不试 WebRTC', () => {
   const html = remoteViewerPage({ transport: 'webcodecs' })
   assert.match(html, /var transportPreference = 'webcodecs';/)
   assert.match(html, /if \(isVideo && transportPreference !== 'webcodecs'\) connectWebRtc\(\);/)
@@ -35,7 +35,7 @@ test('指针锁定被拒时改用绝对坐标接管，状态栏说明指针可�
   assert.match(html, /if \(!captured\) fallbackUnlock\(\)/)
   assert.match(html, /if \(!captured \|\| unlocked\) return pointInDesktop\(event\)/)
   assert.doesNotMatch(html, /cursor:\s*crosshair/)
-  assert.match(html, /已接手鼠标键盘（浏览器禁用了指针锁定，鼠标指针保持可见）/)
+  assert.match(html, /已接管鼠标键盘（浏览器禁用了指针锁定，鼠标指针保持可见）/)
 })
 
 test('指针锁定保留系统鼠标加速，手感与主桌面一致', () => {
@@ -81,7 +81,7 @@ test('没接管时鼠标划过画布不发移动，滚轮也不转发', () => {
   assert.match(html, /canvas\.addEventListener\('wheel', function \(event\) \{\n    if \(!captured\) return;/)
 })
 
-test('接手页的 CSP 放行光标位图，其余资源仍然只认自己', () => {
+test('接管页的 CSP 放行光标位图，其余资源仍然只认自己', () => {
   assert.match(VIEWER_CSP, /img-src data:;/)
   assert.match(VIEWER_CSP, /default-src 'none';/)
   assert.match(VIEWER_CSP, /connect-src 'self'/)
@@ -104,7 +104,7 @@ test('安全桌面出现时冻结主画面接管状态，退出后交回点击�
   assert.match(html, /var secureActive = false;/)
   assert.match(html, /setSecureMode\(data\.active === true\)/)
   assert.match(html, /captureHint\.textContent = '安全桌面操作中'/)
-  assert.match(html, /captureHint\.textContent = '已脱离 · 点击画面重新接手'/)
+  assert.match(html, /captureHint\.textContent = '已脱离 · 点击画面重新接管'/)
   // 不允许再由安全消息直接改 captured，否则状态栏和按钮锁会互相打架
   assert.doesNotMatch(html, /if \(data\.active\) \{\s*captured = false;/)
 })

@@ -11,7 +11,7 @@ test('会话里还没有可借令牌的进程：当成暂时的，等登录完�
 
 test('CreateProcessAsUser 回 367：登录没完，继续等', () => {
   assert.equal(spawnTransient(2, new Error('pcwork-launch: CreateProcessAsUser=367')), true)
-  // 3670 不是 367，别把别的错误当成登录没完
+  // 3670 不是 367，不要将其他错误误判为登录未完成
   assert.equal(spawnTransient(2, new Error('pcwork-launch: CreateProcessAsUser=3670')), false)
 })
 

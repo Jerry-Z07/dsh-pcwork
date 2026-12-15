@@ -1,4 +1,4 @@
-// agent 指针主题：按固定文件名读取嵌入资源，缺资源时画中性占位图。
+// Agent 指针主题：按固定文件名读取嵌入资源，缺资源时画中性占位图。
 // 资源只有 idle / drag / busy 三态，淡出由覆盖层改整体透明度，不另做资源。
 using System;
 using System.Collections.Generic;

@@ -1,4 +1,4 @@
-// 主桌面上的用户活动：记录只发给刚在这块桌面上工作的 agent，取一次就清空。
+// 主桌面上的用户活动：记录只发给刚在这块桌面上工作的 Agent，取一次就清空。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
@@ -109,7 +109,7 @@ async function makeSessions(t, client) {
 test('记录只交给最后在主桌面上动手的那个 agent', async (t) => {
   const sessions = await makeSessions(t, fakeBroker([{ hwnd: 42 }]))
   await sessions.act({ desktop: 'main', command: 'uiProbe', params: { hwnd: 777 } }, 'agent-1')
-  assert.deepEqual(await sessions.mainActivityNotice('agent-2'), [], '别的 agent 不该拿到这条提醒')
+  assert.deepEqual(await sessions.mainActivityNotice('agent-2'), [], '别的 Agent 不该拿到这条提醒')
   assert.deepEqual(await sessions.mainActivityNotice('agent-1'), [{ hwnd: 42 }])
   assert.deepEqual(await sessions.mainActivityNotice('agent-1'), [])
 })

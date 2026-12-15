@@ -139,7 +139,7 @@ test('encodersForCodec 固定编码族时只试该族，auto 才走升级阶梯'
   assert.deepEqual(encodersForCodec('hevc'), ['hevc_nvenc', 'hevc_qsv', 'hevc_amf', 'libx265'])
   assert.equal(encodersForCodec('auto')[0], 'av1_nvenc')
   assert.equal(encodersForCodec('auto').at(-1), 'libx264')
-  // 未知编码名按 auto 兜底，不返回空数组让流永远起不来
+  // 未知编码名按 auto 处理，不返回空数组而阻塞流启动
   assert.deepEqual(encodersForCodec('vp9'), encodersForCodec('auto'))
 })
 
@@ -241,7 +241,7 @@ async function openFakeStream(extra = {}) {
   const server = createServer((socket) => {
     peer = socket
     socket.on('data', (chunk) => { commands.push(...chunk) })
-    // 先送一帧关键帧，让 open() 立刻拿到首帧与 codec 串；此时还没有订阅者
+    // 先送一帧关键帧，让 open() 立刻获取到首帧与 codec 串；此时还没有订阅者
     socket.write(framed(0x01, AU_KEY))
     peerReady()
   })
@@ -282,7 +282,7 @@ test('发给浏览器的帧带采集时刻，载荷从第 9 字节开始', async
     const live = messages[1]
     assert.equal(Number(live.readBigUInt64BE(1)), CAPTURED_AT + 33)
     assert.equal(live.subarray(9).toString('binary'), AU_DELTA.toString('binary'))
-    // WebRTC 发送端拿到的也是同一份采集时刻
+    // WebRTC 发送端获取到的也是同一份采集时刻
     assert.deepEqual(seen.at(-1), [0x00, CAPTURED_AT + 33])
     off()
   } finally {
@@ -476,7 +476,7 @@ test('慢订阅者积压超限后只保关键帧，快订阅者不受影响', as
     await tick(40)
     fake.write(0x01, AU_KEY)
     await tick(40)
-    // 两位订阅者加入时都先拿到补发的关键帧
+    // 两位订阅者加入时都先获取到补发的关键帧
     assert.deepEqual(fast, [0x01, 0x01, 0x00, 0x01])
     // 积压的那位跳过 delta 后 needKey 置真，再对齐到下一个关键帧
     assert.deepEqual(slow, [0x01, 0x01, 0x01])

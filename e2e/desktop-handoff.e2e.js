@@ -1,5 +1,5 @@
 // 真机端到端：真子会话 + 真预览流 + 假观看者，走完「交出整块桌面 → 收到画面 → 发指针 →
-// 归属门挡动作 → 用户点完成 → resume 换新观测」。接手页本身（HTML/WebCodecs）不在这里，
+// 归属门挡动作 → 用户点完成 → resume 换新观测」。接管页本身（HTML/WebCodecs）不在这里，
 // 它需要浏览器；这里验的是它背后的那一路帧与那一路输入。
 //
 // 第二条用例起真的 pcwork-viewer.exe：窗口过程里的递归只有真窗口才碰得到，
@@ -52,7 +52,7 @@ function pidAlive(pid) {
   }
 }
 
-/** 宿主侧上下文：只有签发接手链接用到的 origin 和静默日志 */
+/** 宿主侧上下文：只有签发接管链接用到的 origin 和静默日志 */
 function createContext() {
   return {
     logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -90,7 +90,7 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
     passwordBlobPath,
     userName: process.env.USERNAME ?? 'e2e',
   }))
-  // webServer 只在签发接手链接时用到：真宿主这里给的是 DSH 的 origin
+  // webServer 只在签发接管链接时用到：真宿主这里给的是 DSH 的 origin
   const sessions = new SessionManager(createContext(), options)
 
   let opened = false
@@ -123,7 +123,7 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   const messages = viewer.messages()
   const hello = messages.find((message) => message.type === 'hello')
   assert.ok(hello, '没收到 hello')
-  assert.notEqual(hello.codec, 'jpeg', `桌面接手应是视频编码：${hello.codec}`)
+  assert.notEqual(hello.codec, 'jpeg', `桌面接管应是视频编码：${hello.codec}`)
   assert.equal(hello.target.kind, 'desktop')
   const meta = messages.find((message) => message.type === 'meta')
   assert.ok(meta, '没收到 meta')
@@ -131,7 +131,7 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   // meta 用会话的原生尺寸，不是编码流的输出尺寸
   assert.equal(meta.width, status.desktop.width)
   assert.equal(meta.height, status.desktop.height)
-  // config 是二进制信封（kind=1 + JSON 文本），与接手页 onBinary 的分发一致
+  // config 是二进制信封（kind=1 + JSON 文本），与接管页 onBinary 的分发一致
   const configFrame = viewer.frames().find((frame) => frame[0] === 1)
   assert.ok(configFrame, '没收到 config 信封')
   const config = JSON.parse(configFrame.subarray(1).toString('utf8'))
@@ -140,14 +140,14 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   const keyFrame = viewer.frames().find((frame) => frame[0] === 2 || frame[0] === 3)
   assert.ok(keyFrame, '没收到帧信封')
 
-  // 刷新接手页会带同一张票重连：旧连接以 4001 收尾，新连接接管当前这条预览流
+  // 刷新接管页会带同一张票重连：旧连接以 4001 收尾，新连接接管当前这条预览流
   const fresh = fakeViewer()
   remote.attachViewer(fresh)
   fresh.deliver({ type: 'ready' })
   assert.deepEqual(viewer.closed, { code: 4001, reason: '查看页已在新的连接中打开' })
   await waitFor(() => fresh.texts().length >= 2 && fresh.frames().length > 0, 15_000, '重连后的第一帧')
 
-  // 交接期间 agent 不抢桌面，但观测照常
+  // 交接期间 Agent 不抢桌面，但观测照常
   const blocked = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 10, y: 10 } })
   assert.equal(blocked.reason, 'awaiting_user')
   const shot = await sessions.act({ desktop: 'virtual', command: 'snapshot' })
@@ -158,7 +158,7 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   fresh.deliver({ type: 'release' })
   await waitFor(() => remote.inputCount.pointer === 1, 5_000, '指针落到输入汇')
 
-  // 用户点「完成」：先 release 再 done，与接手页一致
+  // 用户点「完成」：先 release 再 done，与接管页一致
   fresh.deliver({ type: 'release' })
   fresh.deliver({ type: 'done' })
   const resumed = await sessions.resumeHandoff({ desktop: 'virtual', timeoutMs: 15_000 })
@@ -209,7 +209,7 @@ test('真观看端窗口能开起来并持续出帧', { skip }, async (t) => {
   assert.equal(status.open, true, '观看端进程不在')
   assert.equal(status.bridge?.connected, true, '观看端没有连上输入桥')
 
-  // 崩溃出现在窗口拿到焦点、桥回第一条光标行之后，所以出帧后再等几秒看进程还在不在
+  // 崩溃出现在窗口获取到焦点、桥回第一条光标行之后，所以出帧后再等几秒看进程还在不在
   await delay(3_000)
   const tail = log().split('\n').filter(Boolean).slice(-3).join(' | ')
   assert.equal(pidAlive(status.pid), true, `观看端在出帧后退出：${tail}`)

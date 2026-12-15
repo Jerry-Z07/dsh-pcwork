@@ -103,7 +103,7 @@ internal static partial class PcworkSidecar
     // 连线前已经存在的子会话号：名额被别的程序占着时，收尾不能去注销它
     private static uint _preexistingSessionId;
     private static int _actualPort;
-    // 预览 HTTP 的访问令牌：只经 ready 事件交给宿主，本机其他进程拿不到
+    // 预览 HTTP 的访问令牌：只经 ready 事件交给宿主，本机其他进程无法获取
     private static string _previewToken;
     private static volatile bool _closing;
 
@@ -151,7 +151,7 @@ internal static partial class PcworkSidecar
     private static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName,
         uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
 
-    // 分层窗口 + 常量 alpha：alpha=0 时 DWM 照常合成，PrintWindow(PW_RENDERFULLCONTENT) 仍能拿到
+    // 分层窗口 + 常量 alpha：alpha=0 时 DWM 照常合成，PrintWindow(PW_RENDERFULLCONTENT) 仍能获取到
     // 控件内容，但屏幕上完全不可见。停泊压边那条线也就不必让用户看到。
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetLayeredWindowAttributes(IntPtr hWnd, int colorKey, byte alpha, int flags);
@@ -365,7 +365,7 @@ internal static partial class PcworkSidecar
 
         LoadPassword();
 
-        // 命令通道在建会话之前就开：宿主等会话的过程中需要发 diag 要原因、发 close 提前收手，
+        // 命令通道在建会话之前就开：宿主等会话的过程中需要发 diag 要原因、发 close 提前停止，
         // 这些命令以前只在会话建好之后才读得到，等于在最需要的时候没有通道。
         StartCommands();
         DiagMemory("startup");
@@ -691,7 +691,7 @@ internal static partial class PcworkSidecar
 
     private static string StatusJson()
     {
-        // 首帧还没抓过就顺手抓一次：宽高和 frames 只能由这里或快照请求产生。
+        // 首帧尚未截取时同时截取一次：宽高和 frames 只能由这里或快照请求产生。
         // 抓过之后不再补抓，否则空闲释放掉的缓冲会被每一次状态查询重新分配回来。
         if (_frameCount == 0 && !_closing) CaptureOnce();
         lock (FrameGate)

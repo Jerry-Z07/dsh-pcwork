@@ -55,7 +55,7 @@ test('没有占用者时 slot 只报排队，mine 与 ownedByMe 为 false', asyn
   assert.deepEqual(status.slot, { mine: false, ownedByMe: false, waiting: 0, waitingFor: [] })
 })
 
-test('同一个宿主的其他 agent 占着时 mine 为 true，只有持有方 ownedByMe 为 true', async (t) => {
+test('同一个宿主的其他 Agent 占着时 mine 为 true，只有持有方 ownedByMe 为 true', async (t) => {
   const { sessions, options } = await makeSessions(t, ['conv-b'])
   const holder = new DesktopLease({ dir: options.leaseDir })
   await holder.take({ owner: 'reviewer', hostSessionId: 'conv-b' })
@@ -74,7 +74,7 @@ test('同一个宿主的其他 agent 占着时 mine 为 true，只有持有方 o
   assert.equal(anonymous.slot.ownedByMe, true)
 })
 
-test('面板开的桌面第一个 agent 可认领，ownedByMe 为 true', async (t) => {
+test('面板开的桌面第一个 Agent 可认领，ownedByMe 为 true', async (t) => {
   const { sessions, options } = await makeSessions(t, ['conv-a'])
   const holder = new DesktopLease({ dir: options.leaseDir })
   await holder.take({ owner: 'host', hostSessionId: 'conv-a' })
@@ -118,7 +118,7 @@ test('桌面没开时画中画没有可看目标，mode 跟着设置走', async 
   assert.deepEqual(watch.targets, [])
 })
 
-test('桌面模式设成网页模式后，agent 开窗被拒，画中画不再自动出现', async (t) => {
+test('桌面模式设成网页模式后，Agent 开窗被拒，画中画不再自动出现', async (t) => {
   const { sessions } = await makeSessions(t)
   assert.equal(sessions.previewMode, 'client')
   // 网页模式下这道门禁不生效，回的是桌面没开
@@ -136,7 +136,7 @@ test('桌面模式设成网页模式后，agent 开窗被拒，画中画不再�
 
 test('同一个宿主的另一个对话开着时，slot 说得对是哪个对话', async (t) => {
   const { sessions, options } = await makeSessions(t, ['conv-a'])
-  // 同进程的第二个租约对象拿到的是同一个 hostId，正是「一个宿主、两个对话」的形状
+  // 同进程的第二个租约对象获取到的是同一个 hostId，正是「一个宿主、两个对话」的形状
   const holder = new DesktopLease({ dir: options.leaseDir })
   await holder.take({ owner: 'host', hostSessionId: 'conv-a' })
 
@@ -175,7 +175,7 @@ test('桌面没开时也回生效码率：按配置的桌面尺寸推算，填�
   assert.equal((await sessions.status({ touch: false })).stream.settings.bitrate, 20_000_000)
 })
 
-test('窗口模式下 agent 开观看端会留下面板能读到的请求', async (t) => {
+test('窗口模式下 Agent 开观看端会留下面板能读到的请求', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-request-'))
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
@@ -201,7 +201,7 @@ test('窗口模式下 agent 开观看端会留下面板能读到的请求', asyn
   assert.ok(status.viewerRequest.at > 0)
 })
 
-test('接手请求做成答题卡时不再留下面板提示', async (t) => {
+test('接管请求做成答题卡时不再留下面板提示', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-prompt-'))
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
@@ -594,7 +594,7 @@ test('openSession 侧车启动超时后回滚并释放租约', async (t) => {
       sessionId: 0,
       onExit: () => () => {},
       async start() {
-        // 超时后侧车才报出会话号：回滚必须拿它去注销
+        // 超时后侧车才报出会话号：回滚必须用它注销
         this.sessionId = 10
         throw new Error('侧车未在 60000ms 内就绪')
       },

@@ -1,4 +1,4 @@
-// 在 RDP 子会话内测试 DXGI Desktop Duplication 能否拿到画面。
+// 在 RDP 子会话内测试 DXGI Desktop Duplication 能否获取到画面。
 // 用途：屏幕捕获是「捕获 → H.264 → WebCodecs」链路的输入端，先确认会话里有可用后端。
 // 输出：stdout 与 --out 指定的日志文件，格式为 key=value 行。
 #define WIN32_LEAN_AND_MEAN

@@ -55,10 +55,10 @@
    关停期间 `holder.state` 是 `closing`：那时 helper 端点已经不可用、流已停，`status` 看起来和崩溃残留一样，
    状态字段就是用来分开这两件事的。
    独占必须自带让位：`desktop_busy` 里带持有者的自动释放倒计时（`etaMs`），持有者闲置超过
-   `slotYieldIdleSeconds` 又有 agent 在排队时提前释放。没有这两条，「排队」就退化成「比谁的兜底先到」，
-   排队的 agent 只会原地重试。
-   面板点开的桌面没有 agent 身份（`holder.owner` 是 `host`）：第一个动手的 agent 认领它，租约里的
-   owner 一并改掉；已经有 agent 的桌面不转手，后来者拿 `desktop_not_owner`。
+   `slotYieldIdleSeconds` 又有 Agent 在排队时提前释放。没有这两条，「排队」就退化成「比谁的兜底先到」，
+   排队的 Agent 只会原地重试。
+   面板点开的桌面没有 Agent 身份（`holder.owner` 是 `host`）：第一个动手的 Agent 认领它，租约里的
+   owner 一并改掉；已经有 Agent 的桌面不转手，后来者拿 `desktop_not_owner`。
 
 8. **helper 单实例。**
    一次登录里 Run 项与 ONLOGON 登录任务可能各拉起一个 helper。`pcwork-helper.exe` 用
@@ -101,7 +101,7 @@
    `pcwork_session renew` 把自动注销的截止时间往后推，单次上限 `idleRenewMaxSeconds`，
    缺省等于 `idleCloseSeconds`。截止时间存绝对时刻、只往后推：普通活动不会把续期缩短，
    续期也不会被普通活动抹掉。续期不改变让位规则（`slotYieldIdleSeconds`）与 `close` 语义，
-   agent 用完仍然立刻 `close`。续期只对已打开的桌面有效，别的对话的桌面不能续。
+   Agent 用完仍然立刻 `close`。续期只对已打开的桌面有效，别的对话的桌面不能续。
    `idleCloseSeconds` 与 `idleRenewMaxSeconds` 可在设置页改，改动对当前会话立即重排倒计时。
    `browserPath`、`browserDriver`、`passwordMode`、`passwordEnvVar` 影响下一次打开浏览器或桌面；`keepSessionWhenClosed` 与 `takeOverForeignChildSession` 影响下一次 open / close。
 
@@ -133,13 +133,13 @@
 | `OnConnecting` 后约 16 秒 `OnDisconnected reason=516` | 传输阶段失败，同上 |
 | `Connect hr=0` 之后 60 秒连 `OnConnecting` 都没有 | 机器 churn，换一次干净启动再判 |
 | `spawn_failed: 267` | 服务按会话号挑到的令牌不可用；改传 pid |
-| `child_session_occupied` | 名额被别的程序占着（远程控制软件、另一台机器的 agent） |
+| `child_session_occupied` | 名额被别的程序占着（远程控制软件、另一台机器的 Agent） |
 | `child_session_ghost` | 会话号还在、会话表里查不到，注销返回 `win32Error:2`，只有重启机器能恢复；现场追加进 `<stateDir>/logs/ghost-sessions.jsonl` |
 | `desktop_busy` | 另一个 owner 握着租约；按 `retryAfterMs` 重试，或改用 `desktop:"main"` |
 | `desktop_busy` + `closing` 或 `status.closing:true` | 持有者正在关停（十几到二十秒），不是崩溃残留，等它收完 |
-| `desktop_not_owner` | 会话是同一个宿主里另一个 agent 开的；`act`/`exec`/`close` 都会被挡，只有开它的那个 agent 能动。持有者是 `host`（面板点开的桌面）时不算越界：第一个动手的 agent 认领它，认领后归它 |
+| `desktop_not_owner` | 会话是同一个宿主里另一个 Agent 开的；`act`/`exec`/`close` 都会被挡，只有开它的那个 Agent 能动。持有者是 `host`（面板点开的桌面）时不算越界：第一个动手的 Agent 认领它，认领后归它 |
 | `desktop_queue_full` | 排队数量超过 `slotQueueMax`，继续等也不会有位置 |
-| `desktop_lost` / `desktop_reopened` | 租约已被别的 agent 接手或释放，手上的 token 失效，重新 `open` |
+| `desktop_lost` / `desktop_reopened` | 租约已被别的 Agent 接管或释放，手上的 token 失效，重新 `open` |
 
 ## 已被证伪的假设（不要再走）
 

@@ -481,7 +481,7 @@ struct Uia
         Emit("uia invoke src=%s pattern=none\n", src);
         return false;
     }
-    // 在指定屏幕点上做一次语义触发：先 ElementFromPoint，拿不到可触发元素时退化为子树搜索。
+    // 在指定屏幕点上做一次语义触发：先 ElementFromPoint，无法获取可触发元素时退化为子树搜索。
     // 几何下沉：每层选「包含该点且面积最小」的子元素，一直走到叶子。
     // Chromium/Electron 的 ElementFromPoint 只肯给最大的容器，小控件只能这样落到。
     IUIAutomationElement* HitTest(IUIAutomationElement* doc, POINT pt, int* depthOut)
@@ -566,7 +566,7 @@ struct Uia
             }
             Sleep(300);
         }
-        // 仍拿不到时按几何下沉在窗口子树里找最深的候选。
+        // 仍无法获取时按几何下沉在窗口子树里找最深的候选。
         IUIAutomationElement* doc = nullptr;
         HRESULT hr = root->ElementFromHandle(target, &doc);
         if (FAILED(hr) || doc == nullptr) { Emit("uia element_from_handle hr=0x%08lX\n", (unsigned long)hr); return false; }
@@ -765,7 +765,7 @@ int main(int argc, char** argv)
         (long)pt.x, (long)pt.y, (long)origin.x, (long)origin.y,
         (long)(cr.right - cr.left), (long)(cr.bottom - cr.top));
 
-    // fg_before 记录「动手之前」目标是否前台，foreground 记录本进程是否把它提到前台。
+    // fg_before 记录「操作之前」目标是否前台，foreground 记录本进程是否把它提到前台。
     bool fgWas = (GetForegroundWindow() == target);
     bool fg = fgWas;
     if (o.wantFocus) {

@@ -1,9 +1,9 @@
-// 主桌面操作提示：一块置顶小牌，告诉正在用电脑的用户「agent 在动你的桌面」。
+// 主桌面操作提示：一块置顶小牌，告诉正在用电脑的用户「Agent 在动你的桌面」。
 //
 // 四条约束，任一破了这块牌子就比没有更糟：
 //   1. 不抢焦点、不吃输入：WS_EX_NOACTIVATE + WS_EX_TRANSPARENT，命中测试直接穿透到下面的窗口，
 //      合成指针点在牌子位置也会落到真正的目标上。
-//   2. 不进抓帧：牌子是独立窗口，agent 抓的是目标窗口自己的合成表面，画面里不会混进这块牌子。
+//   2. 不进抓帧：牌子是独立窗口，Agent 抓的是目标窗口自己的合成表面，画面里不会混进这块牌子。
 //   3. 画在物理像素上：牌子尺寸与字号按目标显示器的 DPI 现算，不用分层窗口的常量 alpha，
 //      文字走 ClearType 网格对齐，150% 与 200% 缩放下笔画都是实的。
 //   4. 自己一条线程跑消息泵：broker 的主线程在处理管道请求，画面不能因为某个动作卡住就停摆。
@@ -50,7 +50,7 @@ internal static class Hud
     private static readonly object Sync = new object();
     private static string _title = "";
     private static string _hint = "";
-    // 等待态里插在标题与提示之间的一句请求文案：agent 主动请用户做事时用它说明要做什么
+    // 等待态里插在标题与提示之间的一句请求文案：Agent 主动请用户做事时用它说明要做什么
     private static string _note = "";
     private static Color _accent = Color.FromArgb(0x2F, 0x7D, 0xE1);
     private static bool _visible;
@@ -71,7 +71,7 @@ internal static class Hud
     private static int _btnHeight = BaseButtonHeight;
     private static RECT _rectResume;
     private static RECT _rectStop;
-    // 租约的到期时刻（Environment.TickCount 口径）：到期就自己收牌，免得 agent 停手后牌子一直挂在屏幕上
+    // 租约的到期时刻（Environment.TickCount 口径）：到期后自动收牌，避免 Agent 停止操作后状态牌一直留在屏幕上
     private static int _until;
     private static int _ttlMs = 30000;
 
@@ -118,7 +118,7 @@ internal static class Hud
         }
 
         // 按钮条是另一个窗口：牌子本身必须保持穿透，只有这块小条吃点击，
-        // 而且要能拿到鼠标消息，所以不能带 WS_EX_TRANSPARENT。
+        // 而且要能获取到鼠标消息，所以不能带 WS_EX_TRANSPARENT。
         _btnProc = ButtonProc;
         if (!OverlayWindow.Register("PcworkHudButtons", _btnProc, out error)) _lastError = error;
         int btnExStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -220,7 +220,7 @@ internal static class Hud
         OverlayNative.SetWindowPos(self, HWND_TOPMOST, right - _width - Px(24), top + Px(24), _width, _height, SWP_NOACTIVATE);
     }
 
-    /// <summary>立租约时亮牌：告诉用户「现在这块桌面由 agent 在动」。</summary>
+    /// <summary>立租约时亮牌：告诉用户「现在这块桌面由 Agent 在动」。</summary>
     public static void Enter(IntPtr target, int totalActions, int ttlMs)
     {
         Start();
@@ -259,13 +259,13 @@ internal static class Hud
         if (hwnd != IntPtr.Zero) OverlayNative.PostMessage(hwnd, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
     }
 
-    /// <summary>收工或被用户接手：换成一句话，两秒半后自己消失。</summary>
+    /// <summary>收工或被用户接管：换成一句话，两秒半后自己消失。</summary>
     public static void Leave(bool byUser, string why)
     {
         lock (Sync)
         {
             if (!_visible) return;
-            _title = byUser ? "你接手了，PCWork 停手" : "PCWork 已停止操作";
+            _title = byUser ? "你接管了，PCWork 停手" : "PCWork 已停止操作";
             _hint = why ?? "桌面还给你";
             _note = "";
             _accent = byUser ? Color.FromArgb(0xE0, 0x8C, 0x2A) : Color.FromArgb(0x3C, 0x9E, 0x5F);
@@ -280,7 +280,7 @@ internal static class Hud
 
     /// <summary>
     /// 用户被观测到动过键鼠之后摆出的等待态：牌子转橙，下面浮出「继续」「收工」两个按钮。
-    /// 这时候 broker 不再动手，等用户在屏幕上点一下。
+    /// 此时 broker 不再执行操作，等待用户在屏幕上点击。
     /// </summary>
     public static void WaitForUser(IntPtr target)
     {
@@ -288,7 +288,7 @@ internal static class Hud
     }
 
     /// <summary>
-    /// 同上，另加一句请求文案：agent 主动停手请用户做事（登录、验证码、输密码）时说明要做什么。
+    /// 同上，另加一句请求文案：Agent 主动停手请用户做事（登录、验证码、输密码）时说明要做什么。
     /// 文案空则只显示标题与提示两行。
     /// </summary>
     public static void WaitForUser(IntPtr target, string note)
@@ -301,8 +301,8 @@ internal static class Hud
             _waiting = true;
             _hover = -1;
             _note = OneLine(note, 24);
-            // 带文案的是 agent 自己停手请用户做事；不带的只是被用户抢了键鼠之后等交回
-            _title = _note.Length > 0 ? "PCWork 请你接手" : "PCWork 停手，等你接手";
+            // 带文案的是 Agent 自己停手请用户做事；不带的只是被用户抢了键鼠之后等交回
+            _title = _note.Length > 0 ? "PCWork 请你接管" : "PCWork 停手，等你接管";
             _hint = "做完点「继续」交回给 PCWork，点「收工」就到这里";
             _accent = Color.FromArgb(0xE0, 0x8C, 0x2A);
             _visible = true;

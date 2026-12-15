@@ -41,9 +41,9 @@ npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才
 
 ### 独立桌面自动关闭了
 
-默认 agent 停止操作 5 分钟后，PCWork 会自动关闭独立桌面，释放 Windows 子会话。状态牌会显示自动关闭倒计时；后台命令还在跑时不会关。重新打开即可。
+默认 Agent 停止操作 5 分钟后，PCWork 会自动关闭独立桌面，释放 Windows 子会话。状态牌会显示自动关闭倒计时；后台命令还在跑时不会关。重新打开即可。
 
-要改时长，在设置菜单的 PCWork 项目里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。只这一次要跨过空闲窗口，让 agent 调 `pcwork_session renew` 续期。见[配置项](configuration.md#子会话与租约)。
+要改时长，在设置菜单的 PCWork 项目里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。只这一次要跨过空闲窗口，让 Agent 调 `pcwork_session renew` 续期。见[配置项](configuration.md#子会话与租约)。
 
 ### 远程控制软件连上后看不到自己的桌面
 

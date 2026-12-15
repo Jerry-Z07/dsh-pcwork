@@ -1,4 +1,4 @@
-// 接手判断：只看页面事实（地址、密码框、验证码 iframe、拦截字样、连续没变化），不靠模型猜。
+// 接管判断：只看页面事实（地址、密码框、验证码 iframe、拦截字样、连续没变化），不靠模型猜。
 
 import test from 'node:test'
 import assert from 'node:assert/strict'

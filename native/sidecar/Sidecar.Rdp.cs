@@ -24,7 +24,7 @@ internal static partial class PcworkSidecar
     /// <summary>
     /// 挂上控件的 IMsTscAxEvents。建连接前就 attach RdpEvents，
     /// 之后靠这些回调推进/判定连接（日志里的 [RDP Events] Connecting / Connected /
-    /// LogonError / LoginComplete 就来自它）。此前从未 Advise：既拿不到控件的判决，
+    /// LogonError / LoginComplete 就来自它）。此前从未 Advise：既无法获取控件的判决，
     /// 也不排除错过推进连接状态的回调。Medium 令牌下控件停在 connected=2 直到超时，
     /// 正缺这一层信息。
     /// </summary>
@@ -100,7 +100,7 @@ internal static partial class PcworkSidecar
     /// <summary>
     /// 把侧车窗口停到桌面之外，只留一列像素压在独立桌面的最左列上。
     /// 完全落在桌面外时 DWM 不给窗口建合成表面，PrintWindow（PW_RENDERFULLCONTENT）
-    /// 只拿到一整片黑；与桌面相交就能合成，画面随即正常。
+    /// 只获取到一整片黑；与桌面相交就能合成，画面随即正常。
     /// 坐标不能写死：接上虚拟屏（IDD）或多显示器后桌面会向负坐标扩展，写死的负坐标
     /// 可能正好落进某块屏幕里。远程控制端就会把这块窗口当成桌面内容看到。
     /// 所以按当前独立桌面边界算，只压进 1 px，窗口本身仍然几乎全在屏幕之外。
@@ -256,7 +256,7 @@ internal static partial class PcworkSidecar
 
     /**
      * 输入桌面不是 Default 时（控制台锁屏、UAC 安全桌面），这个桌面上的窗口不再合成，
-     * PrintWindow 只会拿到冻结帧。锁屏时 Winlogon 桌面不允许普通进程打开，OpenInputDesktop 直接失败。
+     * PrintWindow 只会获取到冻结帧。锁屏时 Winlogon 桌面不允许普通进程打开，OpenInputDesktop 直接失败。
      */
     private static bool IsDesktopInactive()
     {
@@ -284,7 +284,7 @@ internal static partial class PcworkSidecar
     {
         lock (FrameGate)
         {
-            // 客户端断开后会话仍在跑，但桌面停止渲染，PrintWindow 只会拿到白帧
+            // 客户端断开后会话仍在跑，但桌面停止渲染，PrintWindow 只会获取到白帧
             if (RdpEventSink.Disconnected)
             {
                 CaptureBlocked = "session_disconnected";
@@ -300,7 +300,7 @@ internal static partial class PcworkSidecar
             byte[] raw;
             int width, height;
             if (!CaptureRaw(out raw, out width, out height)) return false;
-            // 停泊位置没让窗口进入合成时只能抓到全黑：重新停泊一次再抓，别把黑图交给宿主
+            // 停泊位置没让窗口进入合成时只能抓到全黑：重新停泊一次再抓，避免将黑帧交给宿主
             if (_windowAutoPark && _captureMode != "bitblt" && IsBlankFrame(raw, width, height))
             {
                 Diag("blank frame, repark for composition");
@@ -343,7 +343,7 @@ internal static partial class PcworkSidecar
                 if (_captureMode == "bitblt")
                 {
                     // BitBlt 直接从窗口 DC 拷像素：对靠 WM_PAINT 绘制的控件更快，
-                    // 但对 DirectX 直绘的表面会拿到空白（本机 mstscax 实测全黑）。
+                    // 但对 DirectX 直绘的表面会获取到空白（本机 mstscax 实测全黑）。
                     IntPtr src = GetDC(_hwnd);
                     ok = src != IntPtr.Zero && BitBlt(hdc, 0, 0, w, h, src, 0, 0, SRCCOPY);
                     if (src != IntPtr.Zero) ReleaseDC(_hwnd, src);
@@ -383,7 +383,7 @@ internal static partial class PcworkSidecar
         }
     }
 
-    /** 整帧是否全黑：按网格抽样，别把 1080p 全扫一遍 */
+    /** 整帧是否全黑：按网格抽样，避免扫描完整的 1080p 画面 */
     private static bool IsBlankFrame(byte[] raw, int width, int height)
     {
         if (raw == null || width <= 0 || height <= 0) return true;
@@ -589,7 +589,7 @@ internal sealed class RdpEventSink : IMsTscAxEvents
     // 建会话失败时只有这个字段能说明 RDP 层为什么断开，诊断行要读它。
     internal static int LastDisconnectReason;
 
-    // 控件报过断开后置位：子会话还在跑，但桌面停止渲染，抓帧只能拿到白帧。
+    // 控件报过断开后置位：子会话还在跑，但桌面停止渲染，抓帧只能获取到白帧。
     internal static bool Disconnected;
 
     public void OnConnecting() { LastDisconnectReason = 0; Disconnected = false; Emit("RDP event OnConnecting"); }

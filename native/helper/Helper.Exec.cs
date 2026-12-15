@@ -232,7 +232,7 @@ internal static partial class HelperStub
         job.Killed = true;
         job.KillReason = Json.Str(line, "reason") ?? "";
         KillTree(pid);
-        // status 由 waiter 线程落盘；这里只等它出现，别把管道占太久
+        // status 由 waiter 线程落盘；这里只等它出现，避免占用管道过久
         for (int i = 0; i < 30 && !File.Exists(job.StatusPath); i++) Thread.Sleep(100);
         return Reply(id, true, "\"killed\":true,\"alreadyFinished\":false,\"settled\":" + JsonBool(File.Exists(job.StatusPath)));
     }
@@ -425,7 +425,7 @@ internal static partial class HelperStub
             }
         }
 
-        // take 落在多字节字符中间时回退到上一个完整字符，别让文件尾部留半个字符
+        // take 落在多字节字符中间时回退到上一个完整字符，避免文件尾部留下半个字符
         private static int CharBoundary(byte[] bytes, int take)
         {
             if (take >= bytes.Length) return bytes.Length;

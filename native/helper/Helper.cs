@@ -234,7 +234,7 @@ internal static partial class HelperStub
 
     private static string _logPath;
     private static string _beaconPath;
-    /// <summary>单实例闸门：进程活着就一直占着，别让 GC 把它收走</summary>
+    /// <summary>单实例闸门：进程存活期间一直持有，避免被 GC 回收</summary>
     private static Mutex _singleInstance;
     // 安全桌面线程持有的 Winlogon 桌面句柄，进程退出前一直有效
     private static IntPtr _secureDesktop = IntPtr.Zero;
@@ -327,7 +327,7 @@ internal static partial class HelperStub
             SessionBadge.SelfClose = LogoffOwnSession;
             SessionBadge.Start();
         }
-        // agent 指针覆盖层只挂在独立桌面里；console 的 --force 调试路径不往用户桌面画东西
+        // Agent 指针覆盖层只挂在独立桌面里；console 的 --force 调试路径不往用户桌面画东西
         if (isMulti) PointerOverlay.Start(PointerVariant.Agent);
 
         // 起一个线程做抓帧/输入服务，主线程保持存活
@@ -737,7 +737,7 @@ internal static partial class HelperStub
         return WTSLogoffSession(IntPtr.Zero, sessionId, false);
     }
 
-    /// <summary>注销本进程所在的会话：logoff 命令与牌子上「确认关闭」的兜底共用。</summary>
+    /// <summary>注销本进程所在的会话：logoff 命令与状态牌上「确认关闭」共用。</summary>
     internal static void LogoffOwnSession()
     {
         NativeLogoff(CurrentSession());

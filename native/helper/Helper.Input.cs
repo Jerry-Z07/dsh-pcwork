@@ -290,7 +290,7 @@ internal static partial class HelperStub
         return true;
     }
 
-    // 鼠标按键的按下/抬起分开两条命令：接手页的拖拽是「按下 → 多次移动 → 抬起」，
+    // 鼠标按键的按下/抬起分开两条命令：接管页的拖拽是「按下 → 多次移动 → 抬起」，
     // drag/hold 是把整段路径压成一个请求，表达不了用户在中途改变方向。
     private static uint ButtonFlag(string button, bool up)
     {

@@ -82,7 +82,7 @@ internal static partial class HelperStub
     }
 
     /// <summary>
-    /// 从屏幕 DC 拷一块矩形到 GDI 位图。GetDC(NULL) 拿到的是本会话桌面的 DC：
+    /// 从屏幕 DC 拷一块矩形到 GDI 位图。GetDC(NULL) 获取到的是本会话桌面的 DC：
     /// 会话没有在渲染时（控制台锁屏、RDP 端已断开）BitBlt 会失败。
     /// </summary>
     private static Bitmap CaptureScreen(int x, int y, int width, int height)

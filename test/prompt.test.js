@@ -5,7 +5,7 @@ import { createViewerPrompt } from '../lib/prompt.js'
 
 const agent = { id: 'root', session: { header: { origin: 'root' } } }
 // 卡片把用户点的选项标签回填成 selected，这里按同一个标签作答
-const OPEN = '打开接手窗口'
+const OPEN = '打开接管窗口'
 const LATER = '稍后'
 
 /** 模拟宿主的答题卡：记下请求，等测试自己决定答案或中止 */
@@ -27,7 +27,7 @@ function answerWith(request, label) {
   request.resolve({ answers: [{ id: request.questions[0].id, selected: [label] }] })
 }
 
-test('用户点「打开接手窗口」才开窗，「稍后」什么都不做', async () => {
+test('用户点「打开接管窗口」才开窗，「稍后」什么都不做', async () => {
   const questions = stubQuestions()
   const prompt = createViewerPrompt()
   prompt.attach(questions)

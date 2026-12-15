@@ -679,7 +679,7 @@ internal static partial class HelperStub
         return Reply(id, true, body);
     }
 
-    // 动作前看到的可见顶层窗口集合，动作后拿它做差集，只报新出现的窗口
+    // 动作前看到的可见顶层窗口集合，动作后用它做差集，只报新出现的窗口
     private static string SurfacesJson(HashSet<IntPtr> before, uint ownerPid)
     {
         StringBuilder sb = new StringBuilder();

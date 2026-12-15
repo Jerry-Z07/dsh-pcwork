@@ -1,5 +1,5 @@
-// 桌面接手：帧源把预览流的访问单元翻成帧信封，输入汇把接手页的指针与键落到 helper，
-// 归属门在交接期间挡住 agent 的动作。这里不启子会话、不碰真流：订阅端与 helper 都是桩。
+// 桌面接管：帧源把预览流的访问单元翻成帧信封，输入汇把接管页的指针与键落到 helper，
+// 归属门在交接期间挡住 Agent 的动作。这里不启子会话、不碰真流：订阅端与 helper 都是桩。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
@@ -80,7 +80,7 @@ test('帧源：订阅先给原生尺寸的 meta，再按 flags 最低位区分�
   assert.equal(stream.listeners.length, 0)
 })
 
-test('帧源：尺寸来自 getSize 而不是流的 config，缩放只改接手页排版', () => {
+test('帧源：尺寸来自 getSize 而不是流的 config，缩放只改接管页排版', () => {
   const { stream, source, resize } = makeSource()
   const seen = collectFrames(source)
   const texts = []
@@ -341,7 +341,7 @@ async function makeSessions(t, overrides = {}) {
   return sessions
 }
 
-/** 假的接手会话：只带 resume 用得到的成员，不连 socket */
+/** 假的接管会话：只带 resume 用得到的成员，不连 socket */
 function fakeDesktopViewer(t, { settled = Promise.resolve({ reason: 'done' }) } = {}) {
   return {
     desktop: 'virtual',
@@ -389,7 +389,7 @@ test('面板捕获：controlState 给出票据，用户持有期间 exec 不执�
   assert.match(result.note, /用户操作/)
 })
 
-test('面板捕获不参与整块接手的 resume / cancel，整块接手也避让', async (t) => {
+test('面板捕获不参与整块接管的 resume / cancel，整块接管也避让', async (t) => {
   const sessions = await makeSessions(t)
   sessions.registerViewer(fakeCaptureViewer())
   const resumed = await sessions.resumeHandoff({ desktop: 'virtual' })
@@ -403,7 +403,7 @@ test('面板捕获不参与整块接手的 resume / cancel，整块接手也避�
   assert.match(handoff.detail, /面板/)
 })
 
-test('主桌面不走桌面接手：回 handoff_unsupported 并指向 pcwork_wait', async (t) => {
+test('主桌面不走桌面接管：回 handoff_unsupported 并指向 pcwork_wait', async (t) => {
   const sessions = await makeSessions(t)
   const result = await sessions.handoffDesktop({ desktop: 'main' })
   assert.equal(result.ok, false)
@@ -411,7 +411,7 @@ test('主桌面不走桌面接手：回 handoff_unsupported 并指向 pcwork_wai
   assert.match(result.detail, /pcwork_wait/)
 })
 
-test('交接期间 agent 的动作回 awaiting_user，snapshot 照常走，resume 后恢复', async (t) => {
+test('交接期间 Agent 的动作回 awaiting_user，snapshot 照常走，resume 后恢复', async (t) => {
   const sessions = await makeSessions(t)
   const viewer = fakeDesktopViewer(t)
   sessions.registerViewer(viewer)
@@ -428,7 +428,7 @@ test('交接期间 agent 的动作回 awaiting_user，snapshot 照常走，resum
   assert.notEqual(after.reason, 'awaiting_user')
 })
 
-test('resume 太早回 pending：接手页还没连上', async (t) => {
+test('resume 太早回 pending：接管页还没连上', async (t) => {
   const sessions = await makeSessions(t)
   const viewer = { ...fakeDesktopViewer(t), state: 'waiting', settled: new Promise(() => {}) }
   sessions.registerViewer(viewer)
@@ -438,7 +438,7 @@ test('resume 太早回 pending：接手页还没连上', async (t) => {
   assert.equal(result.state, 'awaiting_user')
 })
 
-test('接手页以传输失败收尾：resume 回 handoff_transport 并摘掉票据', async (t) => {
+test('接管页以传输失败收尾：resume 回 handoff_transport 并摘掉票据', async (t) => {
   const sessions = await makeSessions(t)
   const viewer = fakeDesktopViewer(t, { settled: Promise.resolve({ reason: 'transport' }) })
   sessions.registerViewer(viewer)
@@ -448,7 +448,7 @@ test('接手页以传输失败收尾：resume 回 handoff_transport 并摘掉票
   assert.equal(sessions.viewerSession(viewer.ticket), undefined)
 })
 
-test('桌面接手与浏览器接手按 kind 分表：各自 resume 只认自己那个', async (t) => {
+test('桌面接管与浏览器接管按 kind 分表：各自 resume 只认自己那个', async (t) => {
   const sessions = await makeSessions(t)
   const desktopViewer = fakeDesktopViewer(t)
   const browserViewer = {
@@ -464,7 +464,7 @@ test('桌面接手与浏览器接手按 kind 分表：各自 resume 只认自己
   assert.equal(sessions.viewerSession(browserViewer.ticket)?.ticket, 'ticket-browser')
 })
 
-test('取消接手：票据当场作废，再 resume 不动其他会话', async (t) => {
+test('取消接管：票据当场作废，再 resume 不动其他会话', async (t) => {
   const sessions = await makeSessions(t)
   const viewer = fakeDesktopViewer(t, { settled: new Promise(() => {}) })
   sessions.registerViewer(viewer)

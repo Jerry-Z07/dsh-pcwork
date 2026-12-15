@@ -111,7 +111,7 @@ foreach ($name in $pointerAssets)
     }
 }
 
-# 主桌面 marker 的忙状态动效只嵌进 desktop；helper 的 agent 指针保持静态帧
+# 主桌面 marker 的忙状态动效只嵌进 desktop；helper 的 Agent 指针保持静态帧
 $markerFrameResources = @()
 $frameSource = Join-Path $repoRoot "assets\agent-pointer\render.mjs"
 $frameApng = Join-Path $repoRoot "assets\agent-pointer\marker-busy.apng"

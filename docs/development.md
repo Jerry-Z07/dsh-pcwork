@@ -36,7 +36,7 @@ lib/
 ├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js apps.js coordinates.js escalation.js exec-guard.js held-inputs.js snapshot.js
 ├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js native-stage.js integrity.js lease.js
 ├─ 预览流：preview-page.js stream.js stream-probe.js webrtc.js ws.js decode-backpressure.js mirror.js
-├─ 接手：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js viewer-bridge.js
+├─ 接管：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js viewer-bridge.js
 ├─ 浏览器：browser.js browser-session.js cdp.js
 ├─ 主桌面：desktop.js desktop-guard.js grants.js secure-desktop.js main-activity.js
 ├─ 安装与就绪：readiness.js setup.js setup-install.js
@@ -59,8 +59,8 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 | --- | --- | --- |
 | `npm test` | 单元与契约测试：配置校验、15 个工具的 `output.schema`、WebSocket 握手与帧编解码、Annex-B 切分与 codec 字符串等 | 无 |
 | `npm run test:live` | 真实 `open → 工具链路 → close`，验证 Medium、名额回 0、无残留 | 真机桌面与唯一子会话名额；两次运行间隔 60 秒以上 |
-| `npm run test:remote` | 无头 Chrome 的接手链路：CDP 帧、点击、文本输入与完成后的页面探测 | Chrome 或 Edge |
-| `npm run test:desktop` | 整块桌面的接手链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测；再起一次真的观看端窗口，确认出帧后进程还在 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
+| `npm run test:remote` | 无头 Chrome 的接管链路：CDP 帧、点击、文本输入与完成后的页面探测 | Chrome 或 Edge |
+| `npm run test:desktop` | 整块桌面的接管链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测；再起一次真的观看端窗口，确认出帧后进程还在 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
 | `npm run test:app` | 桌面端集成：把仓库 link 进独立 desktop profile，启动安装好的 DeepSeek Harness，打开 PCWork 面板与独立桌面 | `PCWORK_APP_E2E=1`，桌面端未运行，`native/out` 有 sidecar；用 `PCWORK_APP_EXE` 指定安装路径 |
 
 `test/session-keep-session.test.js` 用假侧车与预置租约覆盖 `keepSessionWhenClosed` 的 `close` 收尾和新实例的 `child_session_occupied`，不启动真实会话控制工具与侧车。真实断开子会话的状态，以及 `resetSession:false` 与 `_preexistingSessionId` 的重连路径，不在单元测试覆盖范围内，也没有 `test:live` 用例。
@@ -89,13 +89,13 @@ CI 把 registry 换成 npmjs，本机装包仍走华为云。`.npmrc` 打开 `om
 
 `lib/session.js` 的 `#openStream` 会在启动流之前跑一次 `pcwork-stream --probe`，按适配器和 codec 去掉 NVENC 不支持的候选、没有对应厂商适配器的 QSV/AMF 候选，以及 oneVPL/AMF 探测不到的档位；探测失败时退回原来的逐个尝试顺序。单独排查仍可直接跑 `native/out/pcwork-stream.exe --probe`：输出 DXGI 适配器、每个适配器的 `outputs`、主显示器对应的 `primaryAdapter`、NVENC 支持的 codec 与上限，以及 Intel 适配器上的 oneVPL、AMD 适配器上的 AMF 逐档建会话与 Init 结果（`backends[].codecs`），不需要 `--ffmpeg`，也不进入抓帧。运行期先在驱动主显示器的适配器上建 D3D11 device，编码器厂商不一致时再退到对应厂商的适配器，启动日志会打印 `adapter monitor=… encode=…`。
 
-接手页的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。轨道打开后，`previewStream.requestKeyframe()` 向流进程发一字节命令，NVENC 与 oneVPL 在下一帧强制 IDR；轨道打开前的请求会因还没有 `#open` 而丢掉。其它编码器仍靠 2 秒 GOP。node-datachannel 加载失败、ICE 不通或浏览器解不了当前编码器时回 WebCodecs。同一张接手票只保留最新控制连接，旧连接以 4001 关闭；控制 WS 与 WebRTC 信令都有心跳，30 秒收不到入站帧就断开。面板主画布与画中画优先 WebRTC，失败时回 WebCodecs；面板在播同一块桌面时画中画镜像面板画布，不再单开一条观看端。桌面端的预览页与接手页由 `lib/mirror.js` 起的回环镜像端口承载：镜像只转发 `<previewRoute>/` 前缀，`enter` 用 launch token 换宿主 cookie，WS 升级原样转给宿主端口。
+接管页的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。轨道打开后，`previewStream.requestKeyframe()` 向流进程发一字节命令，NVENC 与 oneVPL 在下一帧强制 IDR；轨道打开前的请求会因还没有 `#open` 而丢掉。其它编码器仍靠 2 秒 GOP。node-datachannel 加载失败、ICE 不通或浏览器解不了当前编码器时回 WebCodecs。同一张接管票只保留最新控制连接，旧连接以 4001 关闭；控制 WS 与 WebRTC 信令都有心跳，30 秒收不到入站帧就断开。面板主画布与画中画优先 WebRTC，失败时回 WebCodecs；面板在播同一块桌面时画中画镜像面板画布，不再单开一条观看端。桌面端的预览页与接管页由 `lib/mirror.js` 起的回环镜像端口承载：镜像只转发 `<previewRoute>/` 前缀，`enter` 用 launch token 换宿主 cookie，WS 升级原样转给宿主端口。
 
 原生观看端读的是 `pcwork-stream` 的另一个端口，同样是 `[1B flags][4B BE len][8B BE 采集毫秒][访问单元]`，但只发访问单元、不经过宿主转发。流进程为每个新连接补发最近一个关键帧组，日志里的 `raw client connected, total=… replay=…` 是对应线索；`replay=0` 说明当时缓存里没有完整关键帧组，画面要等下一个关键帧。观看端按解码尺寸建交换链、只显示桌面可见的部分，编码对齐多出的行列不参与显示。解码先枚举 H.264 硬件解码 MFT，没有可用的硬件 MFT 时再用 D3D11 感知的 MFT；NV12 解码纹理经 `ID3D11VideoProcessor` 转 BGRA 后直接上交换链，不回读 CPU。硬件初始化、输出类型协商、解码或呈现任一步失败都会自动回退同步软解，`viewer.log` 的 `decode path=hardware|software` 行记录实际路径与 `reason=`，窗口标题同步显示「硬件解码」或「软件解码」；`--decode auto|hardware|software` 只用于 A/B 与回退验证，插件正常启动不传这个参数。`viewerStatus` 通过输入桥的 `s path=…` 行报 `transport=raw`、`decode=hardware|software`、`backend` 与 `fallbackReason`；网页端的对应字段见 [streaming.md](../.trellis/spec/streaming.md) 第 17 条。观看端保留本机输入法组合：窗口每 200ms 向输入桥发 `y`，helper 的 `caret` 先读焦点线程的 Win32 光标，读不到再用 UIA 焦点元素的文本选区或元素矩形，回桌面屏幕像素；观看端按桌面到客户区的比例换算后，用 `ImmSetCompositionWindow` 与 `ImmSetCandidateWindow` 把组合窗与候选窗摆到画面里的输入点旁。helper 的 `type` 在焦点窗口的输入法带 `IME_PROP_ACCEPT_WIDE_VKEY` 时，向焦点窗口投 `WM_INPUTLANGCHANGEREQUEST`，临时切到不会处理注入 Unicode 的布局，输入完切回并卸载临时加载的美式键盘；回包的 `ime` 字段记录 `switched` 或 `unmanaged`。流重启会重新分配原帧端口，`lib/viewer-bridge.js` 用 `p <port>` 与 `g <width> <height>` 把新端口和桌面尺寸发回观看端，观看端清掉没收完的半帧字节后重连。空闲回收要同时数面板 WS、WebRTC 与原生观看端进程，漏掉后者会在 30 秒后停流，画面停在最后一帧。
 
 WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-stream.exe` 或 `wgc_probe.exe` 时，命令沙箱会把进程降到 Low，`CreateForMonitor` 返回 `0x80070005`；把 exe 复制到 `%TEMP%` 再跑可以排除这个变量。降级跟着可执行文件的路径走，不跟 shell 的令牌：2026-11-30 实测同一条 shell 里 `whoami /groups` 报 `S-1-16-8192`（Medium），从工作区启动的流进程仍是 `integrity=low`，把同一份 exe 复制到 `%TEMP%` 启动就变成 `integrity=medium`、`capture wgc 2560x1440`。判断 WGC 是否可用只看流进程自己启动日志里的 `integrity=`，不要看 shell 的完整性级别。2026-11-29 实测同一份 `pcwork-stream.exe`：工作区里 `integrity=low`、`capture wgc failed hr=0x80070005`、退回 `capture gdi 2560x1440`；`%TEMP%` 下 `integrity=medium`、`capture wgc 2560x1440`、`encode path=gpu-nvenc`，2 秒出 48 帧。
 
-## agent 指针覆盖层
+## Agent 指针覆盖层
 
 `native/common/PointerOverlay.cs` 是 helper 与主桌面 broker 共用的置顶窗口，`native/common/PointerTheme.cs` 负责主题资源与占位图。helper 用 `PointerVariant.Agent` 在子会话里画完整指针，broker 用 `PointerVariant.Marker` 在主桌面画环绕真实光标的标记；两边都只做展示。
 
@@ -103,18 +103,18 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 主题资源按固定文件名从程序集资源读取：`pcwork.pointer.agent-idle.png`、`agent-drag.png`、`agent-busy.png`、`marker-idle.png`、`marker-drag.png`、`marker-busy.png`，以及两张柔光层 `agent-idle-glow.png`、`marker-idle-glow.png`。覆盖层窗口比本体每边多 40 逻辑像素，柔光层的画布就是这个窗口，光心对准热点，边界处 alpha 为 0；覆盖层先画柔光再画本体，呼吸只缩放柔光层，运行时把柔光整体压到 50% 透明。`scripts/build-native.ps1` 会把 `assets/agent-pointer/` 下存在的同名 PNG 以 `/resource:` 嵌进 helper 与 desktop；目录为空时 `PointerTheme` 画占位图。`assets/agent-pointer/` 的 PNG 更新后 `scripts/check-native.mjs` 会要求重新编译。
 
-`render.mjs` 还会生成 `agent-busy.apng` 与 `marker-busy.apng`。helper 的 agent 忙状态保持静态；`scripts/pointer-frames.mjs` 从 `marker-busy.apng` 抽出 18 帧，构建时只嵌进 desktop，`PointerOverlay` 按 60ms 在主桌面标记上循环。预览流不播放忙状态动效，避免忙时持续出帧。
+`render.mjs` 还会生成 `agent-busy.apng` 与 `marker-busy.apng`。helper 的 Agent 忙状态保持静态；`scripts/pointer-frames.mjs` 从 `marker-busy.apng` 抽出 18 帧，构建时只嵌进 desktop，`PointerOverlay` 按 60ms 在主桌面标记上循环。预览流不播放忙状态动效，避免忙时持续出帧。
 
-状态只有 `idle`、`drag`、`busy`，优先级 `drag > busy > idle`。helper 的 `pointer` 命令接收 `control`，`hud` 命令接收 `control` 与 `busy`；宿主在控制权切换时立即发 `pointer`，并每 3 秒用 `hud` 兜底。`control=user` 时覆盖层冻结在 agent 最后的位置，按 1.2 秒整体淡出，不跟随用户光标；`control=agent` 时回到当前光标。主桌面 broker 在 `act` 带坐标时调用 `BeginAction`，前台档再用 `FollowCursor(true)`；真实键鼠钩子调用 `Release` 让标记就地淡出，租约与 `preempted` 判定不变。
+状态只有 `idle`、`drag`、`busy`，优先级 `drag > busy > idle`。helper 的 `pointer` 命令接收 `control`，`hud` 命令接收 `control` 与 `busy`；宿主在控制权切换时立即发 `pointer`，并每 3 秒用 `hud` 兜底。`control=user` 时覆盖层冻结在 Agent 最后的位置，按 1.2 秒整体淡出，不跟随用户光标；`control=agent` 时回到当前光标。主桌面 broker 在 `act` 带坐标时调用 `BeginAction`，前台档再用 `FollowCursor(true)`；真实键鼠钩子调用 `Release` 让标记就地淡出，租约与 `preempted` 判定不变。
 
-动效由覆盖层自己的定时器按经过时间算，不依赖动画帧资源：按下 75ms 收到 `0.84` 倍、松开 170ms 回弹并带一点过冲；点击涟漪 680ms 从热点扩散到 21 个逻辑像素（marker 画布更大，按 64 的比例放大）；agent 空闲时柔光层按 `±3.5%`、2.73 秒周期呼吸，20fps 刷新。动效只改绘制，不改位置和输入投递时机。
+动效由覆盖层自己的定时器按经过时间算，不依赖动画帧资源：按下 75ms 收到 `0.84` 倍、松开 170ms 回弹并带一点过冲；点击涟漪 680ms 从热点扩散到 21 个逻辑像素（marker 画布更大，按 64 的比例放大）；Agent 空闲时柔光层按 `±3.5%`、2.73 秒周期呼吸，20fps 刷新。动效只改绘制，不改位置和输入投递时机。
 
-helper 的 `Shot` 在 BitBlt 前后调用 `PointerOverlay.SuspendForShot` / `SessionBadge.SuspendForShot` 与对应的恢复方法，避免抓屏把 agent 指针与状态牌带进 `pcwork_snapshot`；传入 `hwnd` 时按 `GetWindowRect` 裁剪并把裁剪后的左上角作为 `origin` 回传。`sidecar` 的 `PrintWindow` 兜底路径不收起覆盖层、也不按 `hwnd` 裁剪，回包带 `cropSkipped: "hwnd"`，属于已知缺口。覆盖层是子会话里的普通窗口，WGC 显示器采集会把它带进预览流，不打开 `IsCursorCaptureEnabled`；因此不需要改 `stream.ws`、WebRTC、WebCodecs 或任何观看端。
+helper 的 `Shot` 在 BitBlt 前后调用 `PointerOverlay.SuspendForShot` / `SessionBadge.SuspendForShot` 与对应的恢复方法，避免抓屏把 Agent 指针与状态牌带进 `pcwork_snapshot`；传入 `hwnd` 时按 `GetWindowRect` 裁剪并把裁剪后的左上角作为 `origin` 回传。`sidecar` 的 `PrintWindow` 兜底路径不收起覆盖层、也不按 `hwnd` 裁剪，回包带 `cropSkipped: "hwnd"`，属于已知缺口。覆盖层是子会话里的普通窗口，WGC 显示器采集会把它带进预览流，不打开 `IsCursorCaptureEnabled`；因此不需要改 `stream.ws`、WebRTC、WebCodecs 或任何观看端。
 
 验证记录：
 
 - WGC：把 `wgc_probe.exe` 与临时 `PointerVariant.Marker` 探针复制到 `%TEMP%` 后抓到 2560×1440 的显示器；标记圆环穿过画面中心时 `center_bgra` 从 `FFFFFFFF` 变成 `FFFAFBFC`。同一探针下 `CopyFromScreen` 看不到 layered 窗口，说明 BitBlt 路径不可靠，WGC 路径可用。
-- 资源：六张 PNG 的 3×2 拼版能加载全部 idle/drag/busy 图块，没有回落到占位图；带 18 帧 marker busy 资源的探针执行 `BeginAction` 后，`info.pointer.frame` 依次为 8、10、13，helper 的 agent busy 仍为静态。
+- 资源：六张 PNG 的 3×2 拼版能加载全部 idle/drag/busy 图块，没有回落到占位图；带 18 帧 marker busy 资源的探针执行 `BeginAction` 后，`info.pointer.frame` 依次为 8、10、13，helper 的 Agent busy 仍为静态。
 - 主桌面标记：broker 用临时管道发 `lease`、带坐标的 `act`、`release` 后，`info.pointer` 依次报 `visible=true`、`ghost=true`、`visible=false`，`dpi=144`；`act` 走 `lane=pen` 且动作是 `type` 时回 `blocked`，没有真的点击。
 - 未复测：子会话里的 helper 版本还需要在真实独立桌面确认一次。
 
@@ -159,9 +159,9 @@ helper 的 `Shot` 在 BitBlt 前后调用 `PointerOverlay.SuspendForShot` / `Ses
 
 ## 桌面归属与租约
 
-- 多个 agent 或多个宿主共用一个桌面时靠租约排队。同一个宿主里的多个 agent 共用一份 `SessionManager`，动作总线上还有归属检查：桌面归开它的那个 agent，别的 agent 做 `act` / `exec` / `close` 会拿到 `desktop_not_owner`。侧栏面板点开的桌面没有 agent 身份，第一个动手的 agent 直接认领它。
+- 多个 Agent 或多个宿主共用一个桌面时靠租约排队。同一个宿主里的多个 Agent 共用一份 `SessionManager`，动作总线上还有归属检查：桌面归开它的那个 Agent，别的 Agent 做 `act` / `exec` / `close` 会拿到 `desktop_not_owner`。侧栏面板点开的桌面没有 Agent 身份，第一个动手的 Agent 直接认领它。
 - 心跳过期不等于可以夺：名额指向租约里的会话号、且持有者进程确实不在了，才当僵尸收回。进程在不在看持有者留在租约里的探活管道，pid 会被别的进程复用，只看 pid 会把死进程判成活的，名额再也回收不了。
-- 租约同时记下是哪个对话开的（`hostSessionId`，面板会顺带写 `hostSessionTitle`），`pcwork_session status` 的 `slot` 在任何进程里都读得出占用方。面板据 `slot.mine` 与 `slot.hostSessionId` 区分「自己的」「同宿主别的对话」「别的宿主」，后两种显示为占用并禁用操作；`POST /close` 带上 `?session=`，与持有对话不同则回 409 `desktop_busy`。`slot.mine` 表示本进程持有桌面，`slot.ownedByMe` 按当前调用方 agent 与归属校验同一口径判断是否持有或可认领桌面。
+- 租约同时记下是哪个对话开的（`hostSessionId`，面板会顺带写 `hostSessionTitle`），`pcwork_session status` 的 `slot` 在任何进程里都读得出占用方。面板据 `slot.mine` 与 `slot.hostSessionId` 区分「自己的」「同宿主别的对话」「别的宿主」，后两种显示为占用并禁用操作；`POST /close` 带上 `?session=`，与持有对话不同则回 409 `desktop_busy`。`slot.mine` 表示本进程持有桌面，`slot.ownedByMe` 按当前调用方 Agent 与归属校验同一口径判断是否持有或可认领桌面。
 - `WTSGetChildSessionId` 指向的会话不一定属于我们。名额被远程控制软件之类占用时，`open` 直接报 `child_session_occupied`；`child_session_ghost` 是会话表里查不到但名额仍未释放，只有重启机器能清。`takeOverForeignChildSession=true` 时才强制注销占用名额的 Windows 会话。
 - 启动项在子会话里是否执行取决于系统状态，不能当契约。注入桌面服务因此走两条通道：Run 项与 `ONLOGON` 登录任务。
 

@@ -474,7 +474,7 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
     'pcwork-settings-password-env-var',
   ])
 
-  // 选项组是组件，渲染器才会把它展开；这里直接调一次拿到它的 DOM 描述
+  // 选项组是组件，渲染器才会把它展开；这里直接调一次获取到它的 DOM 描述
   const byId = new Map(children.filter((child) => child.props.id).map((child) => [child.props.id, child]))
   const control = (id) => {
     const element = byId.get(id)

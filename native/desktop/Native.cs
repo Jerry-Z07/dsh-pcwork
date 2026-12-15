@@ -351,7 +351,7 @@ internal static class Native
     }
 
     /// <summary>
-    /// 走 UAC 起一个提权进程。用户点了「否」或没有管理员权限时拿不到 High，错误码是 1223。
+    /// 走 UAC 起一个提权进程。用户点了「否」或没有管理员权限时无法获取 High，错误码是 1223。
     /// 这里不等待进程：broker 起来后会自己连固定管道，调用方用管道当就绪信号。
     /// </summary>
     public static bool ShellExecuteElevated(string file, string parameters, out int error)

@@ -1,4 +1,4 @@
-// 量 PrintWindow(PW_RENDERFULLCONTENT) 作为抓帧兜底的真实代价。
+// 量 PrintWindow(PW_RENDERFULLCONTENT) 作为抓帧后备的真实代价。
 //
 // 要回答三件事：
 //   1) 对 Chromium / Electron 这类自绘 GPU 窗口，PrintWindow 出的是真像素还是黑图/半透明；

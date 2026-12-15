@@ -117,7 +117,7 @@ test('持有者进程死了：报错带令牌，能凭它收掉空壳', async (t
   assert.equal(typeof (await b.take({ owner: 'agent-b' })).token, 'string')
 })
 
-test('持有者进程已死的空壳可以收回，下一次接手让旧持有者的版号过期', async (t) => {
+test('持有者进程已死的空壳可以收回，下一次接管让旧持有者的版号过期', async (t) => {
   const dir = await workspace(t)
   const a = lease(dir, hostIdOf('a'), { staleMs: 50 })
   const b = lease(dir, hostIdOf('b'), { staleMs: 50 })
@@ -155,7 +155,7 @@ test('正常交接也算换手：每次拿到租约版号加一', async (t) => {
   assert.equal(third.generation, second.generation + 1)
 })
 
-test('token 对不上就报 lost / reopened，绝不误放其他 agent 的租约', async (t) => {
+test('token 对不上就报 lost / reopened，绝不误放其他 Agent 的租约', async (t) => {
   const dir = await workspace(t)
   const a = lease(dir, hostIdOf('a'))
   const b = lease(dir, hostIdOf('b'))
@@ -182,7 +182,7 @@ test('租约记得住是哪个对话开的，转手后跟着换', async (t) => {
   const held = await a.take({ owner: 'host', hostSessionId: 'conv-a' })
   assert.equal((await a.snapshot()).holder.hostSessionId, 'conv-a')
 
-  // 面板开的桌面被 agent 认领：对话号跟着认领方走
+  // 面板开的桌面被 Agent 认领：对话号跟着认领方走
   await a.touch({ token: held.token, owner: 'agent-a', ownerName: 'agent-a/reviewer', hostSessionId: 'conv-b' })
   let snapshot = await a.snapshot()
   assert.equal(snapshot.holder.owner, 'agent-a')
@@ -294,7 +294,7 @@ test('释放之后按 FIFO 交给队首，不靠谁先抢到锁', async (t) => {
   assert.equal(await a.release({ token: held.token }), true)
   const bGot = await bWait
   assert.deepEqual(order, ['b'])
-  // 队首拿到之后立刻调 promote：名额查完、会话建好之前，桌面已经算有主
+  // 队首获取到之后立刻调 promote：名额查完、会话建好之前，桌面已经算有主
   await b.promote({ token: bGot.token, sessionId: 8, helperId: 'pipe-b' })
   const projected = await b.snapshot()
   assert.equal(projected.holder.state, 'open')
@@ -390,25 +390,25 @@ test('心跳过期的四路判定：只有空名额与死进程的自家会话�
   assert.equal(judgeStaleClaim({ holder, alive: true, slotId: 7 }), 'hold')
   // 跨机读不到进程表：按活着算
   assert.equal(judgeStaleClaim({ holder, alive: null, slotId: 7 }), 'hold')
-  // 进程死了但名额上是其他会话的会话号：那是外部程序，不能拿它的号去注销
+  // 进程死了但名额上是其他会话的会话号：那是外部程序，不能用它的号去注销
   assert.equal(judgeStaleClaim({ holder, alive: false, slotId: 9 }), 'hold')
   // 还没走到 promote：租约上的 sessionId 是 0，对不上任何真实会话
   assert.equal(judgeStaleClaim({ holder: { owner: 'a', sessionId: 0 }, alive: false, slotId: 9 }), 'hold')
 })
 
-test('桌面归属：同一个 agent 放行，面板开的桌面等第一个动手的 agent 认领，别的 agent 挡住', () => {
+test('桌面归属：同一个 Agent 放行，面板开的桌面等第一个动手的 Agent 认领，别的 Agent 挡住', () => {
   assert.equal(judgeDesktopOwner({ owner: 'agent-a', actor: 'agent-a' }), 'allow')
   // 宿主内部路径（空闲回收、dispose）不算越界
   assert.equal(judgeDesktopOwner({ owner: 'agent-a', actor: undefined }), 'allow')
-  // 面板开的桌面没有 agent 身份：谁先动手就归谁
+  // 面板开的桌面没有 Agent 身份：第一个执行操作者获得归属
   assert.equal(judgeDesktopOwner({ owner: HOST_OWNER, actor: 'agent-a' }), 'adopt')
   assert.equal(judgeDesktopOwner({ owner: HOST_OWNER, actor: HOST_OWNER }), 'allow')
-  // 已经有 agent 的桌面不转手
+  // 已经有 Agent 的桌面不转手
   assert.equal(judgeDesktopOwner({ owner: 'agent-a', actor: 'agent-b' }), 'deny')
   assert.equal(judgeDesktopOwner({ owner: 'agent-a', actor: HOST_OWNER }), 'deny')
 })
 
-test('续租能把持有者改成认领它的 agent：别的宿主报 busy 时说得对是谁', async (t) => {
+test('续租能把持有者改成认领它的 Agent：别的宿主报 busy 时说得对是谁', async (t) => {
   const dir = await workspace(t)
   const a = lease(dir, hostIdOf('a'))
   const b = lease(dir, hostIdOf('b'))
@@ -446,7 +446,7 @@ test('续租时带上自动释放倒计时，排队的请求据此判断值不�
   // 没打算等的请求不该被告知「等了 0 秒」
   assert.doesNotMatch(error.message, /等了/)
 
-  // 持有者说了自己的让位阈值之后，报的是这个数，比十五分钟的兜底有用
+  // 持有者说了自己的让位阈值之后，报的是这个数，比十五分钟的后备超时更有用
   await a.touch({ token: held.token, etaMs: 720000, yieldMs: 60000 })
   const after = await busy()
   assert.match(after.message, /闲置超过 60 秒会主动让位/)

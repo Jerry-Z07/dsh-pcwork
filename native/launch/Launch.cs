@@ -269,7 +269,7 @@ internal static partial class Launch
         return ProcessIdToSessionId((uint)Process.GetCurrentProcess().Id, out sid) ? (int)sid : -1;
     }
 
-    // 客户端身份：拿不到就返回 null（调用方拒绝）
+    // 客户端身份：无法获取就返回 null（调用方拒绝）
     private static string ClientUserSid()
     {
         return _lastClientSid;
@@ -277,7 +277,7 @@ internal static partial class Launch
 
     private static string _lastClientSid;
 
-    // 调用方自己所在的会话，也就是用户此刻的桌面会话。插件侧拿它挡「动作落到主桌面」。
+    // 调用方自己所在的会话，也就是用户此刻的桌面会话。插件侧用它挡「动作落到主桌面」。
     private static int _lastClientSession = -1;
 
     // 记录对端身份：SID 用来授权，会话号用来判断目标桌面是不是用户自己的桌面

@@ -238,7 +238,7 @@ struct Viewer
     int latencyCount = 0;
     int latencyCursor = 0;
     std::wstring baseTitle;
-    // 窗口里的控制权：用户在画面里动手就接管，点「交还桌面」再交回 agent。
+    // 窗口里的控制权：用户在画面内操作时接管，点「交还桌面」再交回 Agent。
     // 状态由桥的 control 行确认，按钮只是把用户的意图发过去。
     enum class ControlState { Agent, User };
     ControlState control = ControlState::Agent;
@@ -511,7 +511,7 @@ struct Viewer
     }
 
     /**
-     * 控制条：agent 持有时显示「继续操作」，用户持有时显示「交还桌面」。
+     * 控制条：Agent 持有时显示「继续操作」，用户持有时显示「交还桌面」。
      * 视频由交换链直接画在客户区，控制条必须是独立置顶窗，子窗口会被盖住。
      */
     void CreateControlBar(HWND owner)
@@ -571,7 +571,7 @@ struct Viewer
         LayoutControlBar();
     }
 
-    /** 用户第一次在画面里动手：先按用户操作处理，桥回 denied 再退回 agent */
+    /** 用户第一次在画面内操作：先按用户操作处理，桥回 denied 再退回 Agent */
     void EnsureUserControl()
     {
         if (control == ControlState::User || controlPending) return;
@@ -1283,7 +1283,7 @@ LRESULT CALLBACK ControlBarProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
-    // 用户在画面里动手就接管：第一次点击或按键先把控制权要过来，agent 的动作随即让路
+    // 用户在画面内操作时接管：第一次点击或按键先把控制权要过来，Agent 的动作随即让路
     if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
         || message == WM_MOUSEWHEEL || message == WM_KEYDOWN || message == WM_SYSKEYDOWN
         || message == WM_CHAR)
@@ -1387,7 +1387,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         }
         return DefWindowProc(hwnd, message, wparam, lparam);
     case WM_SETFOCUS:
-        // 刚拿到键盘焦点：下一轮立刻取一次独立桌面光标
+        // 刚获取到键盘焦点：下一轮立刻取一次独立桌面光标
         g_viewer.caretRequestAt = 0;
         return 0;
     case WM_KILLFOCUS:

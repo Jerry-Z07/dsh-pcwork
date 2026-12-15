@@ -43,7 +43,7 @@ internal sealed class PipeServer : IDisposable
             return new PipeServer(plain);
         }
 
-        // 给对象写 SACL 需要 SeSecurityPrivilege；非管理员拿不到，这里只把它当诊断信息
+        // 给对象写 SACL 需要 SeSecurityPrivilege；非管理员无法获取，这里只把它当诊断信息
         bool privilege = Native.EnablePrivilege("SeSecurityPrivilege");
         string sddl = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + UserSid()
             + ")S:(ML;;NRNW;;;ME)";

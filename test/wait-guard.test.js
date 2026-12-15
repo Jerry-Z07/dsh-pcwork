@@ -92,7 +92,7 @@ test('拒绝信封过自己的 output.schema，render 说清失败原因', () =>
     degraded: false,
     observation: null,
     reason: 'blocked',
-    detail: '桌面没有在等你接手，也没写 reason：pcwork_wait 只把桌面交出去。',
+    detail: '桌面没有在等你接管，也没写 reason：pcwork_wait 只把桌面交出去。',
     delivery: 'not_delivered',
     retry: 'safe',
   }

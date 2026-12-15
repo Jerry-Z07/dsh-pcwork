@@ -27,7 +27,7 @@ function Save-Secret([string]$text, [string]$path, [string]$entropy) {
   if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
   [System.IO.File]::WriteAllBytes($path, $blob)
 
-  # 明文尽快从内存里抹掉
+  # 尽快从内存中清除明文
   [Array]::Clear($plain, 0, $plain.Length)
   Write-Output ("stored {0} bytes -> {1}" -f $blob.Length, $path)
 }

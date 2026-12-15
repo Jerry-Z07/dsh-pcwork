@@ -138,7 +138,7 @@ test('心跳超时关闭没有响应的连接', async (t) => {
   assert.equal(received.readUInt16BE(closeAt + 2), 1001)
 })
 
-test('接手页 opt-in 后收到客户端文本与二进制，帧上限按连接生效', async (t) => {
+test('接管页 opt-in 后收到客户端文本与二进制，帧上限按连接生效', async (t) => {
   const messages = []
   let received
   const port = await withServer(t, (request, socket, head) => {
@@ -166,7 +166,7 @@ test('接手页 opt-in 后收到客户端文本与二进制，帧上限按连接
   ])
 })
 
-test('接手页的客户端帧超过上限时回 1009', async (t) => {
+test('接管页的客户端帧超过上限时回 1009', async (t) => {
   let peer
   const port = await withServer(t, (request, socket, head) => {
     peer = WsConnection.accept(request, socket, head, { allowClientData: true, maxClientFrame: 4 })
@@ -184,7 +184,7 @@ test('接手页的客户端帧超过上限时回 1009', async (t) => {
   assert.equal(frame.readUInt16BE(at + 2), 1009)
 })
 
-test('接手页的 onmessage 抛错时回 1011', async (t) => {
+test('接管页的 onmessage 抛错时回 1011', async (t) => {
   let peer
   const port = await withServer(t, (request, socket, head) => {
     peer = WsConnection.accept(request, socket, head, {

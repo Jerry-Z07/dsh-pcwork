@@ -81,7 +81,7 @@ internal sealed partial class Service
             .B("waiting", _options.Hud && Hud.Waiting()).End();
     }
 
-    /// <summary>问一次用户有没有点按钮。点了就顺手把牌子换成结果。</summary>
+    /// <summary>问一次用户有没有点按钮。点击后同时把状态牌切换为结果。</summary>
     private string PollWait(string id)
     {
         string click = _options.Hud ? Hud.TakeClick() : null;

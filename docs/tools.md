@@ -1,6 +1,6 @@
 # 工具与通道
 
-PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的快速开始](../README.md#快速开始)。
+PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的快速开始](../README.md#快速开始)。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -10,7 +10,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | 打开、关闭、查看浏览器，或交给用户接手。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
+| `pcwork_browser` | 打开、关闭、查看浏览器，或交给用户接管。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
@@ -37,10 +37,10 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 `pcwork_viewer { action: "open" }` 在主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认后窗口才出现。
 
 - 输入走插件：窗口里的键鼠事件经本机回环桥回到插件，再按 `pcwork_input` 那条通道投递，所以会话闸门、完整性判断与安全桌面规则都跟工具调用一致。窗口本身不注入任何输入。鼠标按钮按 `0=左、1=右、2=中` 投递。
-- 控制权一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户，窗口右下角的按钮变成「交还桌面」；此时 agent 的非只读动作回 `awaiting_user`。点「交还桌面」或关掉窗口，控制权回到 agent，按钮变回「继续操作」。
+- 控制权一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户，窗口右下角的按钮变成「交还桌面」；此时 Agent 的非只读动作回 `awaiting_user`。点「交还桌面」或关掉窗口，控制权回到 Agent，按钮变回「继续操作」。
 - 普通按键与中文由本机输入法组合，组合窗与候选窗按独立桌面里的光标位置显示在画面里；方向键、`Enter`、`Tab`、`Esc`、功能键与修饰键按虚拟键投递。Win 键组合可能先被本机接住，Ctrl+Alt+Del 不能注入。
 - 主桌面与独立桌面的剪贴板只同步纯文本，双向生效；超过 4096 个字符或图片等非文本内容不同步。
-- 标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口等于把控制权交还 agent，不影响独立桌面；`pcwork_session close` 会一并关掉观看端。
+- 标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口等于把控制权交还 Agent，不影响独立桌面；`pcwork_session close` 会一并关掉观看端。
 
 ## 回包与原因码
 
@@ -65,13 +65,13 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 `pcwork_snapshot` 的 `channel` 是取帧通道：`helper` 在独立桌面的子会话里抓，`sidecar` 由侧车在控制台会话抓，`secure` 是 UAC 安全桌面。
 
-`pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。独立桌面传 `hwnd` 时按该窗口矩形裁剪，`origin` 是窗口左上角在桌面上的坐标；截取前会同步隐藏状态牌与 agent 指针。会话内取帧失败回落整屏时回 `cropSkipped: "hwnd"`。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
+`pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。独立桌面传 `hwnd` 时按该窗口矩形裁剪，`origin` 是窗口左上角在桌面上的坐标；截取前会同步隐藏状态牌与 Agent 指针。会话内取帧失败回落整屏时回 `cropSkipped: "hwnd"`。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
 
 传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
 
-用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接手独立桌面，回 `awaiting_user`。
+用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接管独立桌面，回 `awaiting_user`。
 
-`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接手（接手页、面板预览或观看窗口）、会话关闭或侧车退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
+`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接管（接管页、面板预览或观看窗口）、会话关闭或侧车退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
 
 | 原因码 | 处理 |
 | --- | --- |
@@ -84,7 +84,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `needs_confirmation` | 让用户确认后按提示重试，附 `risk.category` |
 | `desktop_unsupported` | 该桌面不支持这个动作 |
 | `awaiting_user` | 用户正在画面里操作，等用户脱离或交还后再执行 |
-| `preempted` | 用户接手了桌面，重新观测 |
+| `preempted` | 用户接管了桌面，重新观测 |
 | `user_timeout` | 用户没有回来，继续等待或取消 |
 | `token_rejected` / `token_revoked` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、被撤销、过期或次数用尽，重新签发 |
 
@@ -156,13 +156,13 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ### UAC 安全桌面
 
-`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画和接手页都订阅这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
+`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画和接管页都订阅这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
 
 安全桌面上没有普通 helper 的输入桌面，所以 `pcwork_input` 的 `move`、`click`、`type` 在 UAC 活动期间都改走这个 helper，回包里的 `channel` 是 `secure`；UAC 关闭后自动回到普通通道。
 
-媒体通道在安全桌面出现或消失时可能停帧。接手页和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
+媒体通道在安全桌面出现或消失时可能停帧。接管页和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
 
-安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接手票据，两者都没有时回 403。
+安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接管票据，两者都没有时回 403。
 
 这条桥只覆盖 UAC 同意窗口。锁屏、安全选项（Ctrl+Alt+Del）和登录界面不在范围内。
 
@@ -191,7 +191,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ## 主桌面
 
-`desktop: "main"` 让 agent 直接在用户正在使用的桌面上操作，不另建桌面。`pcwork_exec` 与会话控制不开放给主桌面。
+`desktop: "main"` 让 Agent 直接在用户正在使用的桌面上操作，不另建桌面。`pcwork_exec` 与会话控制不开放给主桌面。
 
 ```text
 pcwork_ui { action: "probe", desktop: "main" }
@@ -219,8 +219,8 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - 屏幕右上角的操作提示（`mainDesktopHud: false` 可关）显示「PCWork 正在操作这块桌面 · 已用/上限」。用户抢占时转橙并浮出「继续」「收工」。提示层不抢焦点、不进抓帧，只有两个按钮吃点击。
 - 动作带坐标时，同一块桌面上会出现一圈操作标记，围绕动作点或真实光标。动作执行较久时标记会缓慢转动，结束后淡出；用户动键鼠后标记在原位淡出，抢占规则和动作链不变。标记不替换系统光标，UIA 动作没有坐标时不显示。
 - `pcwork_wait` 交出去之前先撤租约，这段时间桌面归用户，不占动作额度。用户点「继续」后重新截取画面换新的 `observationId`，旧 token 与坐标全部作废。它只把桌面交给用户：等命令跑完用 `pcwork_exec` 的后台任务，等界面状态用 `pcwork_ui wait`；桌面上没有状态牌在等用户、又没写 `reason` 的调用会被拒。
-- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 agent → 主 agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 agent 把 token 发回子代理。卡上还有「记住」勾选项，勾了才出现「本会话内始终允许」与「本会话内始终拒绝」；范围按当时那张卡封顶，记录只在内存里，选过「始终拒绝」的范围不再询问，直接回 `consent_denied`。
-- `mint` 只给主 agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。
+- 子代理默认不能动主桌面，被拒信封里带 `consent`。流程是：子代理把 `consent` 发给主 Agent → 主 Agent 调 `pcwork_grant { action: "mint", target, actions, hwnd }` → 用户点「允许一次」→ 主 Agent 把 token 发回子代理。卡上还有「记住」勾选项，勾了才出现「本会话内始终允许」与「本会话内始终拒绝」；范围按当时那张卡封顶，记录只在内存里，选过「始终拒绝」的范围不再询问，直接回 `consent_denied`。
+- `mint` 只给主 Agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。
 - `pcwork_grant { action: "revoke", token }` 撤一张令牌；带 `target` 时撤这个子代理名下的全部令牌，并收回它「记住」的表态。`action: "forget"` 只收回「记住」的表态，令牌不动。被撤销的令牌再用回 `token_revoked`。撤销或过期落在静默期等待里时，动作在派发前被拦下，不发出，次数退回。
 - 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
 - 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在主桌面里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。

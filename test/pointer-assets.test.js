@@ -12,7 +12,7 @@ import { renderAll } from '../assets/agent-pointer/render.mjs'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const assetDir = join(root, 'assets', 'agent-pointer')
 
-// 柔光画布就是覆盖层窗口，光心跟着热点走：agent 窗口 144 逻辑像素里热点在 56，
+// 柔光画布就是覆盖层窗口，光心跟着热点走：Agent 窗口 144 逻辑像素里热点在 56，
 // marker 窗口 208 里热点在正中 104。画布尺寸由 native-source.test.js 保证是 256 与 384。
 const glows = [
   { name: 'agent-idle-glow.png', centre: 56 / 144 },

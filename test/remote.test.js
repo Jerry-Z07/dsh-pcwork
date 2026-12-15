@@ -125,7 +125,7 @@ test('票据 TTL 到点，会话以 timeout 收尾且票失效', async (t) => {
   assert.equal(session.authenticate(session.ticket), false)
 })
 
-test('同一张票重开接手页时新连接接替旧连接，旧连接以 4001 收尾', (t) => {
+test('同一张票重开接管页时新连接接替旧连接，旧连接以 4001 收尾', (t) => {
   const { session, source } = makeSession({ reconnectGraceMs: 30 })
   t.after(() => session.dispose())
   const first = fakeViewer()
@@ -374,7 +374,7 @@ test('inputOnly：不建帧源，hello 声明输入通道，用户输入与释�
   assert.equal(viewer.messages().at(-1).type, 'control')
   assert.equal(viewer.messages().at(-1).holder, 'user')
 })
-test('接手页要光标形状时按 hash 去重推送，形状没变不再发', async (t) => {
+test('接管页要光标形状时按 hash 去重推送，形状没变不再发', async (t) => {
   const shapes = [
     { visible: true, hash: 'a1', hotspotX: 1, hotspotY: 2, width: 32, height: 32, image: 'AAAA' },
     { visible: true, hash: 'a1', hotspotX: 1, hotspotY: 2, width: 32, height: 32, image: 'AAAA' },
@@ -408,7 +408,7 @@ test('接手页要光标形状时按 hash 去重推送，形状没变不再发',
   assert.equal(shapesSent[1].image, 'BBBB')
 })
 
-test('桌面把光标藏起来时推 null，接手页保持上一个形状', async (t) => {
+test('桌面把光标藏起来时推 null，接管页保持上一个形状', async (t) => {
   const { session } = makeSession({
     cursorShape: async () => null,
   })
@@ -421,7 +421,7 @@ test('桌面把光标藏起来时推 null，接手页保持上一个形状', asy
   assert.equal(viewer.messages().filter((message) => message.type === 'cursor').length, 0)
 })
 
-test('没有形状来源或查询失败时，接手页收不到光标消息', async (t) => {
+test('没有形状来源或查询失败时，接管页收不到光标消息', async (t) => {
   const { session } = makeSession({
     cursorShape: async () => { throw new Error('helper 掉线') },
   })

@@ -171,7 +171,7 @@ internal static class Spawn
         try
         {
             IntPtr token;
-            // 跨进程只能拿到 DUPLICATE|QUERY（要 ASSIGN_PRIMARY 会被拒 5）；投递改走 CreateProcessWithTokenW
+            // 跨进程只能获取到 DUPLICATE|QUERY（要 ASSIGN_PRIMARY 会被拒 5）；投递改走 CreateProcessWithTokenW
             if (!OpenProcessToken(process, 0x0002 | 0x0008 /*DUPLICATE|QUERY*/, out token)) return IntPtr.Zero;
             return token;
         }

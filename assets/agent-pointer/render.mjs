@@ -1,4 +1,4 @@
-// 渲染 PCWork agent 指针与操作标记：8 张 32 位透明 PNG（直通 alpha，其中两张柔光层铺满覆盖层窗口）
+// 渲染 PCWork Agent 指针与操作标记：8 张 32 位透明 PNG（直通 alpha，其中两张柔光层铺满覆盖层窗口）
 // 和 2 个忙状态滚动动效 APNG。
 // 造型参数集中在 AGENT / MARKER / GLOW 三组配置里，改完重跑：node render.mjs [输出目录]
 import { deflateSync } from 'node:zlib';
@@ -473,7 +473,7 @@ export function renderMarker(state, phase = 0) {
 
 // ---------- 柔光层 ----------
 // 柔光与本体分开出图，运行时才能对光晕单独做呼吸缩放和按下收紧。
-// 画布是整个覆盖层窗口，不是本体画布：agent 窗口 64 + 两侧各 40 = 144，光心在窗内 56；
+// 画布是整个覆盖层窗口，不是本体画布：Agent 窗口 64 + 两侧各 40 = 144，光心在窗内 56；
 // marker 窗口 128 + 80 = 208，光心在正中 104。光心落在热点上，缩放才不会把光拖偏。
 const GLOW = {
   centre: { agent: 56 / 144, marker: 0.5 },

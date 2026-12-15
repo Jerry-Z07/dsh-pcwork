@@ -136,7 +136,7 @@ internal static class Program
 
     /// <summary>
     /// 一段时间没有命令进来就自己退。插件只是偶尔用主桌面，broker 常驻会白占几十 MB；
-    /// 租约有效说明 agent 还在管这块桌面，那段时间不算空闲。
+    /// 租约有效说明 Agent 还在管这块桌面，那段时间不算空闲。
     /// </summary>
     private static void WatchIdle(int idleMs, Service service, Log log)
     {
@@ -341,7 +341,7 @@ internal sealed partial class Service
     private readonly object _userActivityGate = new object();
     private string _userActivityLease;
 
-    /// <summary>用户动过键鼠的一条记录：agent 当时租着的窗口，以及动的那一刻。</summary>
+    /// <summary>用户动过键鼠的一条记录：Agent 当时租着的窗口，以及动的那一刻。</summary>
     private sealed class UserActivity
     {
         public long Hwnd;
@@ -377,7 +377,7 @@ internal sealed partial class Service
     /// <summary>最后一条命令进来的时刻，空闲退出用它判断。</summary>
     public long LastActivityMs { get { return Interlocked.Read(ref _lastActivityMs); } }
 
-    /// <summary>租约还有效：agent 正在管这块桌面，空闲退出要跳过。</summary>
+    /// <summary>租约还有效：Agent 正在管这块桌面，空闲退出要跳过。</summary>
     public bool LeaseHeld { get { return _lease.Active; } }
 
     private void Touch()
@@ -553,7 +553,7 @@ internal sealed partial class Service
     }
 
     /// <summary>
-    /// 用户真实键鼠到达时记下 agent 正租着的窗口，供下一轮模型输入前提醒。
+    /// 用户真实键鼠到达时记下 Agent 正租着的窗口，供下一轮模型输入前提醒。
     /// 每段租约只记一条：用户连着点几下不该提醒几次。
     /// </summary>
     private void NoteUserActivity()
@@ -569,7 +569,7 @@ internal sealed partial class Service
         }
     }
 
-    /// <summary>桌面已经交还或 agent 已经知道被抢占：留着这条只会重复提醒。</summary>
+    /// <summary>桌面已经交还或 Agent 已经知道被抢占：留着这条只会重复提醒。</summary>
     private void ClearUserActivity()
     {
         lock (_userActivityGate)
@@ -788,7 +788,7 @@ internal sealed class UserWatch
     public Action RealInput;
 
     // 合成输入自己也会经过低级钩子；SetCursorPos 不一定带 injected 标记，
-    // 动作前后留一小段静默窗，避免把 agent 自己的指针移动算成用户在操作。
+    // 动作前后留一小段静默窗，避免把 Agent 自己的指针移动算成用户在操作。
     private long _suppressUntilMs;
 
     public void Start()
@@ -855,7 +855,7 @@ internal sealed class UserWatch
         if (handler != null) handler();
     }
 
-    /// <summary>在 agent 自己投递指针输入的窗口里，把钩子读到的移动视作注入。</summary>
+    /// <summary>在 Agent 自己投递指针输入的窗口里，把钩子读到的移动视作注入。</summary>
     public void Suppress(int milliseconds)
     {
         long until = Native.NowMs() + Math.Max(milliseconds, 0);

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-label="PCWork 架构示意：DSH 宿主通过启动器服务投递进程到 Windows 子会话，再把画面送到侧栏面板、画中画与接手页">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-label="PCWork 架构示意：DSH 宿主通过启动器服务投递进程到 Windows 子会话，再把画面送到侧栏面板、画中画与接管页">
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
       <path d="M0 0 L10 5 L0 10 Z" fill="#5b8def"/>
@@ -31,7 +31,7 @@
     <g>
       <rect x="64" y="308" width="292" height="72" rx="10" fill="#ffffff" stroke="#dbe4f5"/>
       <text x="82" y="336" font-size="15" font-weight="600" fill="#1e40af">/pcwork/preview</text>
-      <text x="82" y="359" font-size="12" fill="#667085">预览页、接手页与 WebSocket 扇出</text>
+      <text x="82" y="359" font-size="12" fill="#667085">预览页、接管页与 WebSocket 扇出</text>
     </g>
     <g>
       <rect x="64" y="396" width="292" height="72" rx="10" fill="#ffffff" stroke="#dbe4f5"/>
@@ -41,7 +41,7 @@
 
     <rect x="64" y="496" width="292" height="76" rx="10" fill="#eef4ff" stroke="#c7d7fe"/>
     <text x="82" y="522" font-size="13" font-weight="600" fill="#34518a">用户界面</text>
-    <text x="82" y="545" font-size="12" fill="#475467">侧栏面板、画中画、接手页</text>
+    <text x="82" y="545" font-size="12" fill="#475467">侧栏面板、画中画、接管页</text>
     <text x="82" y="563" font-size="12" fill="#475467">共用 DSH 登录态</text>
 
     <rect x="440" y="132" width="220" height="120" rx="14" fill="#eef4ff" stroke="#5b8def" stroke-width="2"/>
@@ -89,7 +89,7 @@
       <rect x="228" y="684" width="120" height="26" rx="13" fill="#ffffff" stroke="#d4e0ff"/>
       <text x="246" y="702">画中画</text>
       <rect x="362" y="684" width="170" height="26" rx="13" fill="#ffffff" stroke="#d4e0ff"/>
-      <text x="380" y="702">接手页</text>
+      <text x="380" y="702">接管页</text>
       <rect x="546" y="684" width="250" height="26" rx="13" fill="#ffffff" stroke="#d4e0ff"/>
       <text x="564" y="702">WebCodecs 解码</text>
       <rect x="810" y="684" width="320" height="26" rx="13" fill="#ffffff" stroke="#d4e0ff"/>

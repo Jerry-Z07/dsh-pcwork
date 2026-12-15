@@ -19,7 +19,7 @@ internal static partial class Launch
     // （elevation=limited、elevationType=limited），而子会话的 RDP 控件在 Medium 下会
     // 静默忽略 ConnectToChildSession 属性，退化成 TCP 连 127.0.0.1:3389 被系统拦掉
     // （RDPClient 事件 226 TcpEventConnectionTimeout + 断开码 516，LocalSessionManager 无事件）。
-    // LogonUser 拿到的是未过滤的完整令牌，管理员账户即 High，控件才会走子会话传输通道。
+    // LogonUser 获取到的是未过滤的完整令牌，管理员账户即 High，控件才会走子会话传输通道。
     private static string HandleSpawnToken(string json)
     {
         string exe = JsonField(json, "exe");
@@ -125,7 +125,7 @@ internal static partial class Launch
     }
 
     /// <summary>
-    /// 兜底：用调用方给的密码换令牌（LogonUser → 链接令牌 → 主令牌）。注意这会在一个**新的
+    /// 后备方式：用调用方提供的密码换取令牌（LogonUser → 链接令牌 → 主令牌）。注意这会在一个**新的
     /// 登录会话**里起进程，子会话传输可能不认，所以只在会话令牌路线失败时用。
     /// </summary>
     private static string SpawnWithLogonToken(int session, string user, string domain, string password,
@@ -164,7 +164,7 @@ internal static partial class Launch
     }
 
     /// <summary>
-    /// 用目标会话自己的登录令牌起进程：WTSQueryUserToken 拿到的是 UAC 过滤后的 Medium 令牌，
+    /// 用目标会话自己的登录令牌起进程：WTSQueryUserToken 获取到的是 UAC 过滤后的 Medium 令牌，
     /// 它的 TokenLinkedToken 才是同一登录会话的完整令牌。同一登录会话是关键。mstscax 只对
     /// 「用户当前登录的那个会话」走子会话传输。
     /// </summary>
@@ -593,7 +593,7 @@ internal static partial class Launch
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    // 进程实际所在的会话；拿不到返回 -1（进程可能已经退出）
+    // 进程实际所在的会话；无法获取返回 -1（进程可能已经退出）
     private static int SessionOfPid(int pid)
     {
         uint sid;

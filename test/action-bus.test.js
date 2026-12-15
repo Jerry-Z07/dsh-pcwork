@@ -128,7 +128,7 @@ test('assessRisk 只看可读文本，坐标与只读动作不触发', () => {
   assert.equal(assessRisk({ command: 'waitUser', params: { reason: '请登录并输入密码' } }), null)
 })
 
-test('主桌面只给主 agent：子代理会话被拒，主 agent 与取不到会话头都放行', () => {
+test('主桌面只给主 Agent：子代理会话被拒，主 Agent 与取不到会话头都放行', () => {
   const blocked = mainDesktopBlocked('main', { origin: 'subagent' })
   assert.equal(blocked.reason, REASON.desktop_unsupported)
   assert.equal(blocked.lane, 'main')

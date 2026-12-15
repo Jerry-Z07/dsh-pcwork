@@ -1629,7 +1629,7 @@ int main(int argc, char **argv)
         // 两帧足够一帧在编码、一帧在等到编码线程；更多缓冲只会把旧帧留在队列里。
         pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(winrtDevice, wgdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, item.Size());
         session = pool.CreateCaptureSession(item);
-        // 光标由接手页在本地绘制；不把它合成进视频，避免视频延迟在画面上留下重影。
+        // 光标由接管页在本地绘制；不把它合成进视频，避免视频延迟在画面上留下重影。
         try { session.IsCursorCaptureEnabled(false); } catch (...) {}
         // 关黄框要先征得同意：没问过用户，IsBorderRequired(false) 会「成功」但被忽略
         try
@@ -1759,7 +1759,7 @@ int main(int argc, char **argv)
             while (!stopping && (gpuActive ? gpu->Alive() : (encoder2 && encoder2->Alive())))
             {
                 double started = NowMs();
-                // CAPTUREBLT：不加时拿不到分层/合成窗口的内容，Chrome 的 canvas 会变成页面底色
+                // CAPTUREBLT：不加时无法获取分层/合成窗口的内容，Chrome 的 canvas 会变成页面底色
                 BitBlt(mem, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
                 if (gpuActive)
                 {
