@@ -109,7 +109,7 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 动效由覆盖层自己的定时器按经过时间算，不依赖动画帧资源：按下 75ms 收到 `0.84` 倍、松开 170ms 回弹并带一点过冲；点击涟漪 680ms 从热点扩散到 21 个逻辑像素（marker 画布更大，按 64 的比例放大）；agent 空闲时柔光层按 `±3.5%`、2.73 秒周期呼吸，20fps 刷新。动效只改绘制，不改位置和输入投递时机。
 
-helper 的 `Shot` 在 BitBlt 前后调用 `SuspendForShot` 与 `ResumeAfterShot`，避免某些抓屏路径把覆盖层带进 `pcwork_snapshot`。`sidecar` 的 `PrintWindow` 兜底路径没有同步收起，属于已知缺口。覆盖层是子会话里的普通窗口，WGC 显示器采集会把它带进预览流，不打开 `IsCursorCaptureEnabled`；因此不需要改 `stream.ws`、WebRTC、WebCodecs 或任何观看端。
+helper 的 `Shot` 在 BitBlt 前后调用 `PointerOverlay.SuspendForShot` / `SessionBadge.SuspendForShot` 与对应的恢复方法，避免抓屏把 agent 指针与状态牌带进 `pcwork_snapshot`；传入 `hwnd` 时按 `GetWindowRect` 裁剪并把裁剪后的左上角作为 `origin` 回传。`sidecar` 的 `PrintWindow` 兜底路径不收起覆盖层、也不按 `hwnd` 裁剪，回包带 `cropSkipped: "hwnd"`，属于已知缺口。覆盖层是子会话里的普通窗口，WGC 显示器采集会把它带进预览流，不打开 `IsCursorCaptureEnabled`；因此不需要改 `stream.ws`、WebRTC、WebCodecs 或任何观看端。
 
 验证记录：
 
@@ -161,7 +161,7 @@ helper 的 `Shot` 在 BitBlt 前后调用 `SuspendForShot` 与 `ResumeAfterShot`
 
 - 多个 agent 或多个宿主共用一个桌面时靠租约排队。同一个宿主里的多个 agent 共用一份 `SessionManager`，动作总线上还有归属检查：桌面归开它的那个 agent，别的 agent 做 `act` / `exec` / `close` 会拿到 `desktop_not_owner`。侧栏面板点开的桌面没有 agent 身份，第一个动手的 agent 直接认领它。
 - 心跳过期不等于可以夺：名额指向租约里的会话号、且持有者进程确实不在了，才当僵尸收回。进程在不在看持有者留在租约里的探活管道，pid 会被别的进程复用，只看 pid 会把死进程判成活的，名额再也回收不了。
-- 租约同时记下是哪个对话开的（`hostSessionId`，面板会顺带写 `hostSessionTitle`），`pcwork_session status` 的 `slot` 在任何进程里都读得出占用方。面板据 `slot.mine` 与 `slot.hostSessionId` 区分「自己的」「同宿主别的对话」「别的宿主」，后两种显示为占用并禁用操作；`POST /close` 带上 `?session=`，与持有对话不同则回 409 `desktop_busy`。
+- 租约同时记下是哪个对话开的（`hostSessionId`，面板会顺带写 `hostSessionTitle`），`pcwork_session status` 的 `slot` 在任何进程里都读得出占用方。面板据 `slot.mine` 与 `slot.hostSessionId` 区分「自己的」「同宿主别的对话」「别的宿主」，后两种显示为占用并禁用操作；`POST /close` 带上 `?session=`，与持有对话不同则回 409 `desktop_busy`。`slot.mine` 表示本进程持有桌面，`slot.ownedByMe` 按当前调用方 agent 与归属校验同一口径判断是否持有或可认领桌面。
 - `WTSGetChildSessionId` 指向的会话不一定属于我们。名额被远程控制软件之类占用时，`open` 直接报 `child_session_occupied`；`child_session_ghost` 是会话表里查不到但名额仍未释放，只有重启机器能清。`takeOverForeignChildSession=true` 时才强制注销占用名额的 Windows 会话。
 - 启动项在子会话里是否执行取决于系统状态，不能当契约。注入桌面服务因此走两条通道：Run 项与 `ONLOGON` 登录任务。
 

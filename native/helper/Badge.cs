@@ -18,6 +18,8 @@ using System.Threading;
 internal static class SessionBadge
 {
     private const int WM_APP_SYNC = 0x8000 + 8;
+    private const int WM_APP_SUSPEND = 0x8000 + 10;
+    private const int WM_APP_RESUME = 0x8000 + 11;
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_EX_TOPMOST = 0x00000008;
     private const int WS_EX_TRANSPARENT = 0x00000020;
@@ -76,6 +78,7 @@ internal static class SessionBadge
     private static int _width = BaseWidth;
     private static int _height = BaseHeight;
     private static bool _shown;
+    private static bool _suspended;
     private static int _lastError;
 
     private static Mode _mode = Mode.Idle;
@@ -199,7 +202,40 @@ internal static class SessionBadge
             return IntPtr.Zero;
         }
         if (msg == WM_DISPLAYCHANGE) { Place(hwnd); SyncButtons(); return IntPtr.Zero; }
+        if (msg == WM_APP_SUSPEND) { HideForShot(); return IntPtr.Zero; }
+        if (msg == WM_APP_RESUME) { ShowAfterShot(); return IntPtr.Zero; }
         return OverlayNative.DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+
+    /// <summary>抓帧期间同步收起牌面与按钮，避免截图把状态牌带进画面。</summary>
+    internal static void SuspendForShot()
+    {
+        IntPtr hwnd = _hwnd;
+        if (hwnd != IntPtr.Zero) OverlayNative.SendMessage(hwnd, (uint)WM_APP_SUSPEND, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    internal static void ResumeAfterShot()
+    {
+        IntPtr hwnd = _hwnd;
+        if (hwnd != IntPtr.Zero) OverlayNative.SendMessage(hwnd, (uint)WM_APP_RESUME, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private static void HideForShot()
+    {
+        lock (Sync) { _suspended = true; }
+        if (_hwnd != IntPtr.Zero) OverlayNative.ShowWindow(_hwnd, SW_HIDE);
+        if (_btnHwnd != IntPtr.Zero) OverlayNative.ShowWindow(_btnHwnd, SW_HIDE);
+    }
+
+    private static void ShowAfterShot()
+    {
+        lock (Sync) { _suspended = false; }
+        if (_shown && _hwnd != IntPtr.Zero)
+        {
+            OverlayNative.ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+            OverlayNative.InvalidateRect(_hwnd, IntPtr.Zero, false);
+        }
+        SyncButtons();
     }
 
     /// <summary>每秒一次：推进确认超时、关闭截止，再按新的钟点重画。</summary>
@@ -384,13 +420,15 @@ internal static class SessionBadge
         }
         uint dpi = OverlayNative.GetDpiForWindow(self);
         if (dpi != 0) _scale = dpi / 96f;
+        bool suspended;
         lock (Sync)
         {
             _width = Px(BaseWidth);
             _height = Px(BaseHeight);
+            suspended = _suspended;
         }
         OverlayNative.SetWindowPos(self, HWND_TOPMOST, right - _width - Px(24), top + Px(24), _width, _height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            suspended ? SWP_NOACTIVATE : SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
     /// <summary>按钮条贴在牌面下沿：常态一个「关闭」，确认态「取消」「确认关闭」，关闭中藏起来。</summary>
@@ -402,8 +440,13 @@ internal static class SessionBadge
         RECT cardRect;
         if (!OverlayNative.GetWindowRect(card, out cardRect)) return;
         int count;
-        lock (Sync) { count = _mode == Mode.Confirm ? 2 : (_mode == Mode.Closing ? 0 : 1); }
-        if (count == 0)
+        bool suspended;
+        lock (Sync)
+        {
+            count = _mode == Mode.Confirm ? 2 : (_mode == Mode.Closing ? 0 : 1);
+            suspended = _suspended;
+        }
+        if (count == 0 || suspended)
         {
             OverlayNative.ShowWindow(btn, SW_HIDE);
             return;

@@ -63,3 +63,10 @@ test('query 投影后 count 与匹配数不同时两个都给', () => {
   const text = renderTreeText({}, { count: 12, matched: 1, query: '按钮', nodes: [node(0, 0)] })
   assert.match(text, /12 节点 匹配 1/)
 })
+
+test('隐藏的不可见节点计入 filteredOffscreen，显式包含时标 offscreen', () => {
+  const text = renderTreeText({}, { count: 3, matched: 1, filteredOffscreen: 2, nodes: [node(0, 0)] })
+  assert.match(text, /隐藏 2 个不可见节点/)
+  const shown = renderTreeText({}, { count: 1, nodes: [node(0, 0, { off: true })] })
+  assert.match(shown, /Button 按钮0 \{Invoke\} offscreen$/)
+})

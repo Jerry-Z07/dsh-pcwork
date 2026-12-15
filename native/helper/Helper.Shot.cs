@@ -23,19 +23,42 @@ internal static partial class HelperStub
             path = Path.Combine(fallback,
                 "shot-" + DateTime.Now.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture) + ".png");
         }
-        int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        if (width <= 0 || height <= 0)
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw <= 0 || vh <= 0)
         {
-            x = 0;
-            y = 0;
-            width = Math.Max(1, GetSystemMetrics(0));
-            height = Math.Max(1, GetSystemMetrics(1));
+            vx = 0;
+            vy = 0;
+            vw = Math.Max(1, GetSystemMetrics(0));
+            vh = Math.Max(1, GetSystemMetrics(1));
+        }
+        int x = vx;
+        int y = vy;
+        int width = vw;
+        int height = vh;
+        string hwndText = Json.Str(line, "hwnd");
+        long hwndRaw;
+        if (!string.IsNullOrEmpty(hwndText) && long.TryParse(hwndText, NumberStyles.Integer, CultureInfo.InvariantCulture, out hwndRaw) && hwndRaw > 0)
+        {
+            IntPtr target = new IntPtr(hwndRaw);
+            RECT rect;
+            if (!GetWindowRect(target, out rect)) throw new InvalidOperationException("window_not_found");
+            if (!IsWindowVisible(target)) throw new InvalidOperationException("window_not_visible");
+            int left = Math.Max(rect.Left, vx);
+            int top = Math.Max(rect.Top, vy);
+            int right = Math.Min(rect.Right, vx + vw);
+            int bottom = Math.Min(rect.Bottom, vy + vh);
+            if (right - left <= 0 || bottom - top <= 0) throw new InvalidOperationException("window_offscreen");
+            x = left;
+            y = top;
+            width = right - left;
+            height = bottom - top;
         }
         Stopwatch watch = Stopwatch.StartNew();
         PointerOverlay.SuspendForShot();
+        SessionBadge.SuspendForShot();
         try
         {
             using (Bitmap bitmap = CaptureScreen(x, y, width, height))
@@ -47,6 +70,7 @@ internal static partial class HelperStub
         }
         finally
         {
+            SessionBadge.ResumeAfterShot();
             PointerOverlay.ResumeAfterShot();
         }
         watch.Stop();

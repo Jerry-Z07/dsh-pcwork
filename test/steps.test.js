@@ -108,3 +108,14 @@ test('步骤里的相对坐标原样带给总线，由总线换算', async () =>
   assert.deepEqual(sessions.calls[0].params, { x: 10, y: 20, relative: true })
   assert.deepEqual(sessions.calls[1].params, { x: 30, y: 40, relative: true })
 })
+
+test('snapshot 步骤把裁剪矩形与长边上限原样带给总线', async () => {
+  const sessions = fakeSessions()
+  const output = await runSteps(sessions, {
+    steps: [{ action: 'snapshot', hwnd: 9, rect: [10, 20, 300, 200], maxDimension: 1024 }],
+  })
+  assert.equal(output.ok, true)
+  assert.equal(sessions.calls.length, 1)
+  assert.equal(sessions.calls[0].command, 'snapshot')
+  assert.deepEqual(sessions.calls[0].params, { hwnd: 9, rect: [10, 20, 300, 200], maxDimension: 1024 })
+})

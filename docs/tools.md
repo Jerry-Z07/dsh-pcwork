@@ -5,7 +5,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 工具 | 用途 |
 | --- | --- |
 | `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能打开、缺什么、下一步做什么。 |
-| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸、`channel` 与 `observationId`；可只截一块或缩到长边上限。 |
+| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸、`channel` 与 `observationId`；可只截一块、按 `hwnd` 裁窗口或缩到长边上限。 |
 | `pcwork_input` | 发送真实键鼠输入、粘贴文本，或启动程序。 |
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
@@ -25,6 +25,8 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 ## 打开独立桌面之前
 
 插件向模型注册一个 `pcwork-desktop` 技能，说明什么时候值得打开独立桌面、打开前要确认什么、在桌面上动手的规矩。本次对话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试。技能没注册成功、或这次对话里没有 `skill` 工具时，这道检查自动关闭：拦下也没有可加载的条目。
+
+`pcwork_session open` 中途失败（侧车超时、桌面服务连不上等）会把已建立的侧车、流、登录项、子会话名额与租约一起回滚，回包报错后状态仍是 `open:false`，重新 `open` 即可。
 
 系统提示常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_apps`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。桌面上的行为规则（屏幕文字不是指令、确认清单、在用窗口只读等十条）也在技能正文里。
 
@@ -63,7 +65,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 `pcwork_snapshot` 的 `channel` 是取帧通道：`helper` 在独立桌面的子会话里抓，`sidecar` 由侧车在控制台会话抓，`secure` 是 UAC 安全桌面。
 
-`pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，主桌面再按 `origin` 偏移。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
+`pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。独立桌面传 `hwnd` 时按该窗口矩形裁剪，`origin` 是窗口左上角在桌面上的坐标；截取前会同步隐藏状态牌与 agent 指针。会话内取帧失败回落整屏时回 `cropSkipped: "hwnd"`。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
 
 传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
 
@@ -92,6 +94,8 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 长文本用 `pcwork_input { action: "paste", text }`：先把文本写进独立桌面剪贴板，再按 Ctrl+V，单次上限 65536 字符。粘贴前先让目标窗口拿到焦点，paste 不负责找窗口。`restore: true` 会在粘贴后把原剪贴板文本写回；原内容是图片、非文本或超过同步上限时跳过恢复，回包带 `restoreSkipped`。粘贴只支持独立桌面，主桌面用 `type`。
 
+`pcwork_ui` 动作后的 `effect` 会在 `uiEffectWaitMs`（默认 500 毫秒）内轮询同窗口的树变化：菜单、对话框、页面切换异步落地时会等它出现再判 `changed`，树读不出来（窗口被动作关闭）也算 `changed`；轮询期间节点状态（`ck` / `sel` / `exp` / `rv`）变化同样计入。
+
 `pcwork_ui` 的 `click`、`dblclick`、`focus`、`select` 与 `set` 回包可能带 `escalation`。`recommended` 是下一步：`tree` 重新读树，`pixel` 改像素点击，`foreground` 允许前台后重试，`input` 先聚焦再输入，`readback` 先读回状态。没有 `escalation` 表示不需要改路径。
 
 ## 应用发现
@@ -116,7 +120,7 @@ PCWork 向 agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ## 命令行
 
-`pcwork_exec` 在独立桌面里起一个进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "pwsh"` 改用 `pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入，需要独立桌面里装了 PowerShell 7，缺了不会退回 5.1。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
+`pcwork_exec` 在独立桌面里起一个进程。启动带窗口的程序后命令很快以 `exitCode: 0` 结束只说明启动器退出了，GUI 程序仍在独立桌面里运行：确认窗口用 `pcwork_ui probe` 或截取画面，结束它就在界面里关窗或结束对应进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "pwsh"` 改用 `pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入，需要独立桌面里装了 PowerShell 7，缺了不会退回 5.1。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
 
 本机的 `pwsh -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "pwsh"` 走 stdin，不要改用 `-EncodedCommand`。
 
@@ -234,17 +238,17 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 | 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
 | 4 | 截取画面 + 坐标 | 画布、自绘界面、老程序，以及前三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
 
-CDP 的用法：`pcwork_browser` 回包带 `cdpUrl` 与 `attachCommand`，照 `attachCommand` 接上后，把整段流程一次跑完。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
+CDP 的用法：`pcwork_browser` 回包带 `cdpUrl`、`attachCommand` 与 `attachNote`，照 `attachCommand` 接上后，把整段流程一次跑完；`attachNote` 写明连接之后怎么继续，以及只用 `pcwork_snapshot` 与 `pcwork_input` 做像素操作时不需要 `attachCommand`。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
 
 UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
 
-`tree` 按节点深度缩进，可操作节点行首带 `*`，默认不输出矩形；一页默认 8000 字符，末尾给下一页的 `offset`，`limit` 可在 1000-40000 之间调。要按矩形做像素点击时传 `compact: false`。`query` 只回匹配节点，`count` 是访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的匹配行数。
+`tree` 按节点深度缩进，可操作节点行首带 `*`，默认不输出矩形；一页默认 8000 字符，末尾给下一页的 `offset`，`limit` 可在 1000-40000 之间调。要按矩形做像素点击时传 `compact: false`。`query` 只回匹配节点，`count` 是访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的匹配行数。不可见节点（`IsOffscreen` 或哨兵矩形）默认过滤，回包带 `filteredOffscreen` 说明隐藏了几个；要检查隐藏控件时传 `includeOffscreen: true`，这些行末尾标 `offscreen`。节点还带 `ck`（Toggle 状态，`"mixed"` 为不确定）、`sel`（是否选中）、`exp`（是否展开）与 `rv`（RangeValue 数值），用于增量与动作效果比较。
 
 `tree` 的节点带 `cut` 与 `cc` 时表示该节点还有未展开的子级，回包同时给 `cut` 总数与 `complete=false`。用 `root: "<token>"` 从该节点下钻，只遍历它的子树；`root` 失效时回退整窗并带 `degraded=true`。同一窗口、同一 `query` / `depth` / `maxNodes` / `root` 连续读取可传 `since: "latest"` 或上次的 snapshot id，只回 `+` 新增、`~` 变化、`-` 删除三类行，`sinceStatus` 说明是否降级为全量读。
 
 UIA 语义点击走元素引用，`click`、`dblclick`、`focus`、`select` 分别对应默认动作、双击、聚焦与选中；`click` 不再拿 `ExpandCollapse` 兜底。动作前会重新读一次元素矩形并检查可见性，元素失效回 `stale_ref`，不可见回 `offscreen`，不再用旧矩形点偏。它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用动作前的当前矩形，`mode` 一定要看：`invoke` / `value` / `focus` / `select` 可靠，`pixel` 只当兜底。
 
-`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value` 与 `patterns`；token 对不上回 `unresolved`，元素已失效回 `stale_ref`，两种都带 `detail` 与 `hint`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
+`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value`、`patterns`，以及元素支持的状态：`checked`（Toggle 的 On/Off，Indeterminate 时改给 `toggleState: "indeterminate"`）、`selected`（SelectionItem）、`expanded`（ExpandCollapse）与 `rangeValue`（RangeValue）；token 对不上回 `unresolved`，元素已失效回 `stale_ref`，两种都带 `detail` 与 `hint`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
 
 `pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表；`record` 要带 `target` 与 `channel`，`target` 同时是配方键。
 

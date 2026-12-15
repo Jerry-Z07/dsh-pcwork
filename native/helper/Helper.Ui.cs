@@ -42,6 +42,12 @@ internal static partial class HelperStub
         public AutomationElement Element;
         public bool Cut;
         public int Cc;
+        public bool Offscreen;
+        public int Checked = -1;
+        public int Selected = -1;
+        public int Expanded = -1;
+        public bool HasRange;
+        public double RangeValue;
     }
 
     private sealed class UiStats
@@ -112,6 +118,81 @@ internal static partial class HelperStub
         int cut = name.IndexOf(suffix, StringComparison.Ordinal);
         if (cut > 0) name = name.Substring(0, cut);
         return name;
+    }
+
+    // UIA 对不可见元素给 -2147483648 这类哨兵矩形，和 IsOffscreen 一样按不可见处理
+    private static bool InvalidRect(double x, double y, double width, double height)
+    {
+        return double.IsNaN(x) || double.IsNaN(y) || double.IsNaN(width) || double.IsNaN(height)
+            || x <= -2147483000.0 || y <= -2147483000.0
+            || width <= -2147483000.0 || height <= -2147483000.0;
+    }
+
+    private static bool HasPattern(string[] patterns, string name)
+    {
+        if (patterns == null) return false;
+        for (int i = 0; i < patterns.Length; i++)
+            if (patterns[i] == name) return true;
+        return false;
+    }
+
+    private static string NumberJson(double value)
+    {
+        return Math.Round(value, 4).ToString("0.####", CultureInfo.InvariantCulture);
+    }
+
+    private static void ReadNodeState(AutomationElement element, string[] patterns, UiNode node)
+    {
+        if (patterns == null) return;
+        if (HasPattern(patterns, "Toggle"))
+        {
+            TogglePattern toggle;
+            if (TryPattern<TogglePattern>(element, TogglePattern.Pattern, out toggle))
+            {
+                try
+                {
+                    ToggleState state = toggle.Current.ToggleState;
+                    node.Checked = state == ToggleState.On ? 1 : (state == ToggleState.Off ? 0 : 2);
+                }
+                catch (Exception) { }
+            }
+        }
+        if (HasPattern(patterns, "SelectionItem"))
+        {
+            SelectionItemPattern select;
+            if (TryPattern<SelectionItemPattern>(element, SelectionItemPattern.Pattern, out select))
+            {
+                try { node.Selected = select.Current.IsSelected ? 1 : 0; }
+                catch (Exception) { }
+            }
+        }
+        if (HasPattern(patterns, "ExpandCollapse"))
+        {
+            ExpandCollapsePattern expand;
+            if (TryPattern<ExpandCollapsePattern>(element, ExpandCollapsePattern.Pattern, out expand))
+            {
+                try
+                {
+                    ExpandCollapseState state = expand.Current.ExpandCollapseState;
+                    if (state == ExpandCollapseState.Expanded || state == ExpandCollapseState.PartiallyExpanded) node.Expanded = 1;
+                    else if (state == ExpandCollapseState.Collapsed) node.Expanded = 0;
+                }
+                catch (Exception) { }
+            }
+        }
+        if (HasPattern(patterns, "RangeValue"))
+        {
+            RangeValuePattern range;
+            if (TryPattern<RangeValuePattern>(element, RangeValuePattern.Pattern, out range))
+            {
+                try
+                {
+                    node.RangeValue = range.Current.Value;
+                    node.HasRange = true;
+                }
+                catch (Exception) { }
+            }
+        }
     }
 
     private static string TypeJson(UiStats stats)
@@ -185,7 +266,8 @@ internal static partial class HelperStub
             node.W = (int)Math.Round(rect.Width);
             node.H = (int)Math.Round(rect.Height);
             node.Enabled = cur.IsEnabled;
-            if (withPatterns && stats.Patterns.Count < 8)
+            node.Offscreen = cur.IsOffscreen || InvalidRect(rect.X, rect.Y, rect.Width, rect.Height);
+            if (withPatterns)
             {
                 try
                 {
@@ -193,6 +275,7 @@ internal static partial class HelperStub
                     string[] names = new string[patterns.Length];
                     for (int i = 0; i < patterns.Length; i++) names[i] = ShortPattern(patterns[i]);
                     node.Patterns = names;
+                    ReadNodeState(element, names, node);
                 }
                 catch (Exception) { node.Patterns = new string[0]; }
             }
@@ -257,7 +340,7 @@ internal static partial class HelperStub
         }
     }
 
-    private static string UiTreeBody(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, string query, bool withPatterns, string rootToken)
+    private static string UiTreeBody(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, string query, bool withPatterns, string rootToken, bool includeOffscreen)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         AutomationElement root;
@@ -326,6 +409,7 @@ internal static partial class HelperStub
         StringBuilder list = new StringBuilder();
         StringBuilder text = new StringBuilder();
         int emitted = 0;
+        int hiddenOffscreen = 0;
         foreach (UiNode node in nodes)
         {
             if (!string.IsNullOrEmpty(query) &&
@@ -333,6 +417,11 @@ internal static partial class HelperStub
                 node.Type.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                 node.AutomationId.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
+            if (node.Offscreen && !includeOffscreen)
+            {
+                hiddenOffscreen++;
+                continue;
+            }
             rects[node.Index] = new SnapRef { Rect = new int[] { node.X, node.Y, node.W, node.H }, Element = node.Element };
             if (list.Length > 0) list.Append(',');
             list.Append("{\"i\":").Append(node.Index.ToString(CultureInfo.InvariantCulture))
@@ -346,6 +435,11 @@ internal static partial class HelperStub
                 .Append(node.H.ToString(CultureInfo.InvariantCulture)).Append(']')
                 .Append(",\"en\":").Append(node.Enabled ? "true" : "false");
             if (!string.IsNullOrEmpty(node.AutomationId)) list.Append(",\"aid\":").Append(Str(node.AutomationId));
+            if (node.Offscreen) list.Append(",\"off\":true");
+            if (node.Checked >= 0) list.Append(",\"ck\":").Append(node.Checked == 2 ? "\"mixed\"" : (node.Checked == 1 ? "true" : "false"));
+            if (node.Selected >= 0) list.Append(",\"sel\":").Append(node.Selected == 1 ? "true" : "false");
+            if (node.Expanded >= 0) list.Append(",\"exp\":").Append(node.Expanded == 1 ? "true" : "false");
+            if (node.HasRange) list.Append(",\"rv\":").Append(NumberJson(node.RangeValue));
             if (node.Cut) list.Append(",\"cut\":true,\"cc\":").Append(node.Cc.ToString(CultureInfo.InvariantCulture));
             if (node.Patterns != null && node.Patterns.Length > 0)
             {
@@ -374,8 +468,9 @@ internal static partial class HelperStub
             .Append(",\"class\":").Append(Str(WindowClass(hwnd)))
             .Append(",\"title\":").Append(Str(WindowTitle(hwnd)))
             .Append(",\"count\":").Append(stats.Visited.ToString(CultureInfo.InvariantCulture))
-            .Append(",\"matched\":").Append(nodes.Count.ToString(CultureInfo.InvariantCulture));
+            .Append(",\"matched\":").Append(emitted.ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(query)) body.Append(",\"query\":").Append(Str(query));
+        if (hiddenOffscreen > 0) body.Append(",\"filteredOffscreen\":").Append(hiddenOffscreen.ToString(CultureInfo.InvariantCulture));
         body.Append(",\"emitted\":").Append(emitted.ToString(CultureInfo.InvariantCulture))
             .Append(",\"deepest\":").Append(stats.Deepest.ToString(CultureInfo.InvariantCulture))
             .Append(",\"truncated\":").Append(stats.Truncated || stats.BudgetHit ? "true" : "false")
@@ -638,7 +733,8 @@ internal static partial class HelperStub
             try
             {
                 AutomationElement.AutomationElementInformation cur = node.Element.Current;
-                if (cur.IsOffscreen)
+                System.Windows.Rect live = cur.BoundingRectangle;
+                if (cur.IsOffscreen || InvalidRect(live.X, live.Y, live.Width, live.Height))
                     return "\"ok\":false,\"mode\":\"offscreen\",\"token\":" + Str(token)
                         + ",\"detail\":" + Str("元素当前不可见")
                         + ",\"hint\":" + Str("重新 ui_tree 取新 token，或先把窗口滚到该元素")
@@ -667,13 +763,24 @@ internal static partial class HelperStub
             else problem = Join(problem, pixelProblem);
         }
 
+        // 菜单与模态对话框常在动作返回后才出现：再看两眼，避免 surfaces 空着让上层判成没有变化
+        string surfaces = SurfacesJson(beforeWindows, clickPid);
+        if (surfaces == "[]")
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                System.Threading.Thread.Sleep(50);
+                surfaces = SurfacesJson(beforeWindows, clickPid);
+                if (surfaces != "[]") break;
+            }
+        }
         StringBuilder body = new StringBuilder();
         body.Append("\"ok\":").Append(mode == null ? "false" : "true")
             .Append(",\"mode\":").Append(Str(mode ?? "failed"))
             .Append(",\"gesture\":").Append(Str(gesture))
             .Append(",\"token\":").Append(Str(token))
             .Append(",\"rect\":").Append(RectJson(node.Rect))
-            .Append(",\"surfaces\":").Append(SurfacesJson(beforeWindows, clickPid))
+            .Append(",\"surfaces\":").Append(surfaces)
             .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
         if (problem != null) body.Append(",\"detail\":").Append(Str(problem));
         Log("ui_click " + (token ?? "xy") + " gesture=" + gesture + " mode=" + (mode ?? "failed"));
@@ -743,19 +850,29 @@ internal static partial class HelperStub
             {
                 try { value = valuePattern.Current.Value ?? ""; } catch (Exception) { }
             }
-            return "\"ok\":true,\"mode\":\"get\",\"token\":" + Str(token)
-                + ",\"name\":" + Str(cur.Name ?? "")
-                + ",\"type\":" + Str(ShortType(cur.ControlType))
-                + ",\"aid\":" + Str(cur.AutomationId ?? "")
-                + ",\"enabled\":" + (cur.IsEnabled ? "true" : "false")
-                + ",\"offscreen\":" + (cur.IsOffscreen ? "true" : "false")
-                + ",\"rect\":[" + ((int)Math.Round(rect.X)).ToString(CultureInfo.InvariantCulture) + ","
-                + ((int)Math.Round(rect.Y)).ToString(CultureInfo.InvariantCulture) + ","
-                + ((int)Math.Round(rect.Width)).ToString(CultureInfo.InvariantCulture) + ","
-                + ((int)Math.Round(rect.Height)).ToString(CultureInfo.InvariantCulture) + "]"
-                + (value == null ? "" : ",\"value\":" + Str(value))
-                + ",\"patterns\":" + ListJson(new List<string>(patterns))
-                + ",\"elapsedMs\":" + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+            UiNode state = new UiNode();
+            ReadNodeState(node.Element, patterns, state);
+            StringBuilder body = new StringBuilder();
+            body.Append("\"ok\":true,\"mode\":\"get\",\"token\":").Append(Str(token))
+                .Append(",\"name\":").Append(Str(cur.Name ?? ""))
+                .Append(",\"type\":").Append(Str(ShortType(cur.ControlType)))
+                .Append(",\"aid\":").Append(Str(cur.AutomationId ?? ""))
+                .Append(",\"enabled\":").Append(cur.IsEnabled ? "true" : "false")
+                .Append(",\"offscreen\":").Append(cur.IsOffscreen || InvalidRect(rect.X, rect.Y, rect.Width, rect.Height) ? "true" : "false")
+                .Append(",\"rect\":[").Append(((int)Math.Round(rect.X)).ToString(CultureInfo.InvariantCulture)).Append(',')
+                .Append(((int)Math.Round(rect.Y)).ToString(CultureInfo.InvariantCulture)).Append(',')
+                .Append(((int)Math.Round(rect.Width)).ToString(CultureInfo.InvariantCulture)).Append(',')
+                .Append(((int)Math.Round(rect.Height)).ToString(CultureInfo.InvariantCulture)).Append(']');
+            if (value != null) body.Append(",\"value\":").Append(Str(value));
+            if (state.Checked == 1) body.Append(",\"checked\":true");
+            else if (state.Checked == 0) body.Append(",\"checked\":false");
+            else if (state.Checked == 2) body.Append(",\"toggleState\":\"indeterminate\"");
+            if (state.Selected >= 0) body.Append(",\"selected\":").Append(state.Selected == 1 ? "true" : "false");
+            if (state.Expanded >= 0) body.Append(",\"expanded\":").Append(state.Expanded == 1 ? "true" : "false");
+            if (state.HasRange) body.Append(",\"rangeValue\":").Append(NumberJson(state.RangeValue));
+            body.Append(",\"patterns\":").Append(ListJson(new List<string>(patterns)))
+                .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+            return body.ToString();
         }
         catch (Exception)
         {
@@ -1004,6 +1121,7 @@ internal static partial class HelperStub
         int maxDepth = ParseClamped(Json.Str(line, "depth"), 25, 0, 50);
         int budgetMs = ParseClamped(Json.Str(line, "budgetMs"), 1500, 100, 5000);
         bool withPatterns = (Json.Str(line, "withPatterns") ?? "true") == "true";
-        return Reply(id, true, UiTreeBody(hwnd, maxNodes, maxDepth, budgetMs, Json.Str(line, "query"), withPatterns, Json.Str(line, "root")));
+        bool includeOffscreen = (Json.Str(line, "includeOffscreen") ?? "false") == "true";
+        return Reply(id, true, UiTreeBody(hwnd, maxNodes, maxDepth, budgetMs, Json.Str(line, "query"), withPatterns, Json.Str(line, "root"), includeOffscreen));
     }
 }

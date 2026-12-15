@@ -92,7 +92,7 @@
 | `runValueName` | `PCWorkHelper` | `HKCU\…\Run` 下的值名 |
 | `helperEndpointFile` | `helper-endpoint.json` | helper 登记文件名，位于 `stateDir` 下，记录回环端口与访问令牌 |
 | `helperMediumEndpointFile` | `helper-endpoint-medium.json` | Medium helper 的登记文件名，位于 `stateDir` 下 |
-| `helperOpenWaitMs` | `20000` | `open` 里等桌面服务连上的窗口，超时不算失败，后续调用会惰性接取 |
+| `helperOpenWaitMs` | `20000` | `open` 里等桌面服务连上的窗口；超时后回滚本次打开并报 `helper_unavailable`，重新 `open` 再试 |
 | `firstFrameWaitMs` | `4000` | 控件连上后等首帧的最长时间，避免面板先看到 0×0 |
 | `helperAdoptTimeoutMs` | `3000` | 每次工具调用尝试接上已在跑的桌面服务的最长等待 |
 | `helperConnectTimeoutMs` | `90000` | 兼容旧配置保留，当前由 `helperOpenWaitMs` 与 `firstFrameWaitMs` 分工 |
@@ -122,6 +122,7 @@
 | `sessionHud` | `true` | 独立桌面里的常驻状态牌：归属、已开时长、空闲与自动注销倒计时、等待用户数，用户能在状态牌上用两步关闭独立桌面 |
 | `mainDesktopElevate` | `true` | 遇到高完整性窗口（任务管理器、管理员程序）时用 UAC 起一个提权代理；`false` 关掉，这类窗口直接回 `blocked` |
 | `uiTimeoutMs` | `10000` | `pcwork_ui` 单条命令超时（一棵大树可能要走几百毫秒） |
+| `uiEffectWaitMs` | `500` | 界面动作后等可见变化的最长毫秒数，期间轮询同窗口的树；`0` 只读一次 |
 | `probeCacheTtlMs` | `30000` | `pcwork_ui probe` 结果的复用窗口；`0` 关掉缓存 |
 | `inputQuietMs` | `500` | 用户刚在桌面上动过键鼠时，非只读输入等桌面安静这么久再派发；`0` 关掉 |
 | `inputQuietMaxWaitMs` | `1000` | 静默期最多等这么久，用户一直在动就照常派发 |

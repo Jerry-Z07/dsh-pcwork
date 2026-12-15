@@ -100,6 +100,40 @@ test('侧车回 409 session_disconnected 时不再落白图', async (t) => {
   assert.deepEqual(await readdir(dir), [])
 })
 
+test('helper 取帧把 hwnd 原样转发，并带回裁剪后的 origin', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  let seen
+  const shot = await captureSessionShot({
+    helper: {
+      request: async (cmd, params) => {
+        seen = { cmd, params }
+        return { path: params.path, width: 800, height: 600, originX: 120, originY: 64 }
+      },
+    },
+    sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
+    dir,
+    hwnd: 4321,
+  })
+  assert.equal(seen.cmd, 'shot')
+  assert.equal(seen.params.hwnd, 4321)
+  assert.equal(shot.channel, 'helper')
+  assert.deepEqual(shot.origin, [120, 64])
+  assert.equal(shot.width, 800)
+})
+
+test('helper 取帧失败回落侧车时，hwnd 裁剪标记 cropSkipped', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const shot = await captureSessionShot({
+    helper: { request: async () => { throw new Error('BitBlt failed 0') } },
+    sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
+    dir,
+    hwnd: 4321,
+    fetch: fetchOk(1280, 720),
+  })
+  assert.equal(shot.channel, 'sidecar')
+  assert.equal(shot.cropSkipped, 'hwnd')
+})
+
 test('预览令牌缺失时不发请求，回 preview_token_missing', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
   let fetched = 0

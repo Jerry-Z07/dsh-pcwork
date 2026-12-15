@@ -208,3 +208,28 @@ test('别的技能被调用时不动回执', async () => {
   }))
   assert.equal(gate.has('s-1'), false)
 })
+
+test('正文区分 CDP 自动化与纯 PCWork 快照输入两条网页通道', () => {
+  const content = contentOf({})
+  assert.match(content, /CDP 自动化模式/)
+  assert.match(content, /纯 PCWork 快照输入模式/)
+  assert.match(content, /pcwork_browser/)
+  assert.match(content, /pcwork_snapshot/)
+  assert.match(content, /pcwork_input/)
+  assert.match(content, /attachCommand 只负责连接/)
+  assert.match(content, /playwright-cli -s=<session>/)
+  assert.match(content, /界面有 UIA 或程序自己的接口时优先用/)
+  assert.match(content, /没有接口或需要像素级操作时才用/)
+
+  const noSnapshotInput = contentOf({ exposeInputTool: false, exposeSnapshotTool: false })
+  assert.ok(!noSnapshotInput.includes('纯 PCWork 快照输入模式'))
+  const noBrowser = contentOf({ exposeBrowserTool: false })
+  assert.ok(!noBrowser.includes('CDP 自动化模式'))
+})
+
+test('正文写明 pcwork_exec 启动 GUI 后命令退出不等于应用退出', () => {
+  const content = contentOf({})
+  assert.match(content, /exit=0 结束只说明启动器退出了/)
+  assert.match(content, /GUI 程序仍在独立桌面里运行/)
+  assert.match(content, /pcwork_ui probe/)
+})

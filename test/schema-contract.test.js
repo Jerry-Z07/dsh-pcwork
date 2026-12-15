@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { Config } from '../lib/index.js'
 import { INPUT_ACTIONS } from '../lib/api.js'
+import { driverFields } from '../lib/browser.js'
 import { resolveOptions } from '../lib/options.js'
 import { collectTools, makeConfig, packageRoot } from '../test-support/harness.js'
 
@@ -188,6 +189,39 @@ test('pcwork_snapshot 支持图内裁剪与长边上限，pcwork_input 支持粘
   assert.equal(input.parameters.properties.restore.type, 'boolean')
 })
 
+test('pcwork_snapshot render 带出 observationId 与 imageScale，不拼 undefined', () => {
+  const snapshot = tools.get('pcwork_snapshot')
+  const [line] = snapshot.output.render({}, {
+    ok: true,
+    path: 'C:\\tmp\\shot.png',
+    width: 1400,
+    height: 788,
+    imageScale: 0.729,
+    observationId: '8-3-abc',
+  })
+  assert.match(line.text, /shot\.png \(1400×788\) imageScale=0\.729 observationId=8-3-abc$/)
+  assert.doesNotMatch(line.text, /undefined/)
+  const [plain] = snapshot.output.render({}, { ok: true, path: 'plain.png', width: 800, height: 600 })
+  assert.equal(plain.text, 'plain.png (800×600)')
+  const [failed] = snapshot.output.render({}, { ok: false, reason: 'blocked', detail: '没有拿到帧' })
+  assert.equal(failed.text, 'pcwork_snapshot 失败：blocked 没有拿到帧')
+})
+
+test('pcwork_ui_steps 的 snapshot 步骤声明裁剪与长边上限', () => {
+  const step = tools.get('pcwork_ui_steps').parameters.properties.steps.items.properties
+  assert.equal(step.rect.type, 'array')
+  assert.equal(step.maxDimension.type, 'number')
+})
+
+test('pcwork_input 写清 key 不接受 modifiers，组合键用 chord', () => {
+  const input = tools.get('pcwork_input')
+  const props = input.parameters.properties
+  assert.match(props.action.description, /组合键改用 chord/)
+  assert.match(props.modifiers.description, /chord/)
+  assert.match(props.modifiers.description, /key 不接受 modifiers/)
+  assert.match(props.vk.description, /chord 要配合 modifiers/)
+})
+
 test('pcwork_apps 能列应用与按名称启动，启动只接虚拟桌面', () => {
   const tool = tools.get('pcwork_apps')
   assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['launch', 'list'])
@@ -204,6 +238,21 @@ test('pcwork_browser 的动作齐全，且能指定桌面', () => {
   for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs']) {
     assert.ok(tool.parameters.properties[name], `pcwork_browser 缺少参数 ${name}`)
   }
+})
+
+test('驱动字段带 attachNote，说明连接之后怎么继续', async () => {
+  const fields = await driverFields(9333, 'auto', async (exe) => exe === 'playwright-cli')
+  assert.equal(fields.driver, 'playwright-cli')
+  assert.equal(fields.attachCommand, 'playwright-cli attach --cdp=http://127.0.0.1:9333')
+  assert.equal(typeof fields.attachNote, 'string')
+  assert.match(fields.attachNote, /-s=<session>/)
+  assert.match(fields.attachNote, /detach/)
+  assert.match(fields.attachNote, /pcwork_snapshot/)
+  assert.match(fields.attachNote, /pcwork_input/)
+  assert.match(fields.attachNote, /不需要 attachCommand/)
+  const noDriver = await driverFields(9333, 'auto', async () => false)
+  assert.equal('attachNote' in noDriver, false)
+  assert.match(noDriver.driverHint, /playwright-cli 或 agent-browser/)
 })
 
 test('pcwork_handoff 的动作齐全，且只接虚拟桌面', async () => {
@@ -279,6 +328,142 @@ test('pcwork_session 能指定排队时长，回包里带桌面归属与排队�
   assert.deepEqual(validateJsonSchemaValue(tool.output.schema, renewed, 'value'), [])
   const notRenewed = { ...renewed, renewal: { renewed: false, seconds: 0, autoCloseInMs: 0, reason: 'idle_close_disabled' } }
   assert.deepEqual(validateJsonSchemaValue(tool.output.schema, notRenewed, 'value'), [])
+})
+
+test('pcwork_session render 输出紧凑摘要并保留失败原因', () => {
+  const tool = tools.get('pcwork_session')
+  const bigSetup = {
+    state: 'ready',
+    available: true,
+    actionable: false,
+    requiresReboot: false,
+    childSessionId: 0,
+    next: ['open'],
+    message: '可以开',
+    checks: {
+      binaries: { ok: true, missing: [], expected: Array.from({ length: 30 }, (_, i) => `pcwork-${i}.exe`), nativeDir: 'C:/long/native/out' },
+      credential: { ok: true, mode: 'dpapi', path: 'C:/secret/credential.dpapi', message: '凭据文件已就绪' },
+      launcher: { ok: true, installed: true, usable: true, outdated: false, sourcePath: 'C:/long/launcher.exe' },
+      childSession: { state: 'ready', available: true, actionable: false, requiresReboot: false, childSessionId: 0, next: ['open'], message: '可以开' },
+      frameRate: { present: true, intervalMs: 16 },
+    },
+  }
+  const slot = {
+    owner: 'host',
+    ownerName: 'host',
+    hostId: 'this-host:1145:1',
+    state: 'open',
+    sessionId: 3,
+    ageMs: 120000,
+    mine: true,
+    ownedByMe: true,
+    token: 'ab12',
+    waiting: 2,
+    waitingFor: ['agent-a', 'session-0d1f'],
+    lastClose: { owner: 'host', hostId: 'this-host:1145:1', sessionId: 2, by: 'agent', at: '2026-12-15T00:00:00.000Z' },
+  }
+  const status = {
+    open: true,
+    sessionId: 3,
+    helperId: 'f702cc',
+    previewUrl: 'http://127.0.0.1:1145/pcwork/preview/?k=abc',
+    previewAspect: 'auto',
+    streamTransport: 'auto',
+    desktop: { width: 1280, height: 800 },
+    stream: { alive: true, fps: 30, frames: 900, bitrate: 123456, settings: { streamCodec: 'h264', streamFps: 30, streamWidth: 1280, streamHeight: 800 } },
+    idleSeconds: 12,
+    autoCloseInMs: 1788000,
+    closing: true,
+    slot,
+    hud: { running: true, fails: 0 },
+    helper: { version: '1.2.3', pid: 5555, detail: '冗长内容' },
+    helperError: '桌面服务还没连上',
+    sidecar: { session: 3, pid: 99, width: 1280, height: 800, frames: 900, port: 19000, capture: 'dxgi', desktopWidth: 1280, desktopHeight: 800, captureMs: 3.2, encodeMs: 4.5, il: 'Medium' },
+    setup: bigSetup,
+  }
+  const [line] = tool.output.render({ action: 'status' }, status)
+  assert.match(line.text, /^pcwork_session status: /)
+  const summary = JSON.parse(line.text.slice('pcwork_session status: '.length))
+  assert.equal(summary.open, true)
+  assert.equal(summary.sessionId, 3)
+  assert.equal(summary.helperId, 'f702cc')
+  assert.equal(summary.previewUrl, status.previewUrl)
+  assert.deepEqual(summary.desktop, { width: 1280, height: 800 })
+  assert.equal(summary.idleSeconds, 12)
+  assert.equal(summary.autoCloseInMs, 1788000)
+  assert.equal(summary.closing, true)
+  assert.deepEqual(summary.slot, slot)
+  assert.equal(summary.slot.ownedByMe, true)
+  assert.deepEqual(summary.hud, { running: true, fails: 0 })
+  assert.equal(summary.helperError, '桌面服务还没连上')
+  assert.deepEqual(summary.stream, { alive: true })
+  assert.deepEqual(summary.sidecar, { session: 3, pid: 99, width: 1280, height: 800, il: 'Medium' })
+  assert.equal('setup' in summary, false)
+  assert.equal('helper' in summary, false)
+  assert.equal('previewAspect' in summary, false)
+  assert.doesNotMatch(line.text, /pcwork-29\.exe|credential\.dpapi|冗长内容|streamCodec/)
+
+  const [streamLine] = tool.output.render({ action: 'status' }, {
+    open: true,
+    stream: { alive: false, error: '编码器不可用', settings: { streamFps: 30 } },
+    slot: { mine: true, ownedByMe: true, waiting: 0, waitingFor: [] },
+  })
+  const streamSummary = JSON.parse(streamLine.text.slice('pcwork_session status: '.length))
+  assert.deepEqual(streamSummary.stream, { alive: false, error: '编码器不可用' })
+
+  const [closedLine] = tool.output.render({ action: 'status' }, {
+    open: false,
+    slot: { mine: false, waiting: 0, waitingFor: [] },
+    setup: {
+      state: 'credential_missing',
+      available: false,
+      actionable: true,
+      requiresReboot: false,
+      childSessionId: 0,
+      next: ['credential'],
+      message: '凭据缺失：在 PCWork 面板点「设置登录密码」生成',
+      checks: {
+        binaries: { ok: true, missing: [] },
+        credential: { ok: false, mode: 'dpapi', message: '找不到凭据文件' },
+        launcher: { ok: true, installed: true, usable: true, outdated: false },
+        childSession: { state: 'ready', available: true },
+      },
+    },
+  })
+  const closedSummary = JSON.parse(closedLine.text.slice('pcwork_session status: '.length))
+  assert.equal(closedSummary.open, false)
+  assert.equal(closedSummary.setup.state, 'credential_missing')
+  assert.deepEqual(closedSummary.setup.next, ['credential'])
+  assert.deepEqual(closedSummary.setup.failedChecks, ['credential'])
+  assert.doesNotMatch(closedLine.text, /"checks"|binaries/)
+
+  const [degradedLine] = tool.output.render({ action: 'status' }, {
+    open: true,
+    setup: {
+      state: 'launcher_missing',
+      available: false,
+      next: ['install'],
+      message: '启动器服务不可用',
+      checks: { launcher: { ok: false, usable: false, installed: false } },
+    },
+  })
+  const degradedSummary = JSON.parse(degradedLine.text.slice('pcwork_session status: '.length))
+  assert.deepEqual(degradedSummary.setup.failedChecks, ['launcher'])
+
+  for (const action of ['close', 'renew', 'resize']) {
+    const [rendered] = tool.output.render({ action }, { ...status, renewal: { renewed: true, seconds: 60, autoCloseInMs: 60000 } })
+    assert.match(rendered.text, new RegExp(`^pcwork_session ${action}: `))
+    const parsed = JSON.parse(rendered.text.slice(`pcwork_session ${action}: `.length))
+    assert.equal(parsed.open, true)
+    assert.equal(parsed.slot.ownedByMe, true)
+    assert.equal('setup' in parsed, false)
+    assert.doesNotMatch(rendered.text, /undefined/)
+  }
+
+  const [failedLine] = tool.output.render({ action: 'open' }, { ok: false, reason: 'session_unavailable', detail: '桌面服务启动超时' })
+  assert.equal(failedLine.text, 'pcwork_session open 失败：session_unavailable 桌面服务启动超时')
+  const [bareFailed] = tool.output.render({ action: 'close' }, { ok: false, reason: 'desktop_busy' })
+  assert.equal(bareFailed.text, 'pcwork_session close 失败：desktop_busy')
 })
 
 test('pcwork_session renew 在桌面没开时报 session_closed，不假装续上了', async () => {
@@ -674,6 +859,17 @@ test('pcwork_ui get/wait 的语义失败不装成读到了元素', () => {
     ok: true, mode: 'get', token: 's1:2', type: 'Edit', name: '文本框', enabled: true, offscreen: false, rect: [1, 2, 30, 20], value: 'abc', elapsedMs: 4,
   })
   assert.match(read.text, /^pcwork_ui get s1:2 Edit 文本框 enabled=true offscreen=false \[1,2,30,20\] value="abc" 4ms$/)
+
+  const [states] = ui.output.render({ action: 'get', token: 's1:3' }, {
+    ok: true, mode: 'get', token: 's1:3', type: 'CheckBox', name: '启用', enabled: true, offscreen: false, rect: [0, 0, 20, 20],
+    checked: true, selected: false, expanded: false, rangeValue: 50, elapsedMs: 3,
+  })
+  assert.equal(states.text, 'pcwork_ui get s1:3 CheckBox 启用 enabled=true offscreen=false [0,0,20,20] checked=true selected=false expanded=false rangeValue=50 3ms')
+  const [mixed] = ui.output.render({ action: 'get', token: 's1:4' }, {
+    ok: true, mode: 'get', token: 's1:4', type: 'CheckBox', name: '部分', enabled: true, offscreen: false, rect: [0, 0, 20, 20],
+    toggleState: 'indeterminate', elapsedMs: 2,
+  })
+  assert.match(mixed.text, / toggleState=indeterminate 2ms$/)
 
   const [satisfied] = ui.output.render({ action: 'wait', token: 's1:2', predicate: 'value' }, { ok: true, mode: 'wait', token: 's1:2', predicate: 'value', satisfied: true, elapsedMs: 12 })
   assert.match(satisfied.text, /satisfied=true 12ms$/)
