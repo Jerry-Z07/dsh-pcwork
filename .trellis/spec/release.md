@@ -38,25 +38,24 @@
 ## 发版流程
 
 1. 改 `package.json` 版本号，补 `docs/release-notes/v<version>.md`，提交。
-2. 跑 `npm run release:check -- --release`：静态闸门、单元测试、打包清单，再加版本未发布、发版文本齐全、tag 未占用、当前提交已镜像到 `public`、公开仓库的 `main` 已跟上 `public`。
-3. 确认提交钩子已把它镜像到 `public`，即 `refs/pcwork/published-main` 等于 `HEAD`。
-4. 把镜像出的 `public` 推到公开仓库。提交钩子只更新本地分支，不推送，漏了这一步公开仓库的 `main` 会停在上一版。
+2. 把 `main` 推到公开仓库。漏了这一步公开仓库的 `main` 会停在上一版。
 
    ```bash
-   git push origin public:main
+   git push origin main
    ```
 
-5. 在镜像出的公开提交上打 tag 并推送。
+3. 跑 `npm run release:check -- --release`：静态闸门、单元测试、打包清单，再加版本未发布、发版文本齐全、tag 未占用、公开仓库的 `main` 已跟上当前提交。
+4. 在当前提交上打 tag 并推送。
 
    ```bash
-   git tag -a v0.1.0 -m "v0.1.0" refs/pcwork/published-public
+   git tag -a v0.1.0 -m "v0.1.0"
    git push origin v0.1.0
    ```
 
-6. workflow 自动构建原生程序、发布 npm、建 GitHub Release。
-7. 验收：`gh release view v0.1.0 --json tagName,url,assets` 与 `npm view dsh-pcwork@0.1.0 version` 都要有结果。
+5. workflow 自动构建原生程序、发布 npm、建 GitHub Release。
+6. 验收：`gh release view v0.1.0 --json tagName,url,assets` 与 `npm view dsh-pcwork@0.1.0 version` 都要有结果。
 
-镜像会重写提交对象，公开提交的编号和本地 `main` 不同。tag 打在 `refs/pcwork/published-public` 上；打在 `main` 的提交上会把私有内容一起推到公开仓库。
+公开仓库只收可公开内容，内部记录留在本机，不进 Git。tag 打在 `main` 的提交上，这个提交必须已经推到公开仓库。
 
 真机测试（`test:live`、`test:desktop`、`test:remote`、`test:app`）不进流水线，发布前在本机按 `docs/development.md` 跑。
 

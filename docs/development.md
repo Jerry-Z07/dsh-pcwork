@@ -65,7 +65,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 
 `test/session-keep-session.test.js` 用假侧车与预置租约覆盖 `keepSessionWhenClosed` 的 `close` 收尾和新实例的 `child_session_occupied`，不启动真实会话控制工具与侧车。真实断开子会话的状态，以及 `resetSession:false` 与 `_preexistingSessionId` 的重连路径，不在单元测试覆盖范围内，也没有 `test:live` 用例。
 
-发版前跑 `npm run release:check`：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。加 `--release` 再查工作树是否干净、版本是否已发布、`docs/release-notes/v<version>.md` 是否齐全、版本 tag 是否被占用、当前提交是否已镜像到 `public`。版本是否已发布这项只在 `--release` 与 `--tagged` 下检查，裸跑 `npm run release:check` 不校验版本号是否已在线上或不高于线上。真机测试默认不跑，需要时用 `--e2e=live,remote,desktop,app` 指定，指定后由 `release:check` 设好对应用例的 opt-in 变量；`live` 与 `desktop` 会占用子会话名额，`app` 需要先退出桌面端。
+发版前跑 `npm run release:check`：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。加 `--release` 再查工作树是否干净、版本是否已发布、`docs/release-notes/v<version>.md` 是否齐全、版本 tag 是否被占用、公开仓库的 `main` 已跟上当前提交。版本是否已发布这项只在 `--release` 与 `--tagged` 下检查，裸跑 `npm run release:check` 不校验版本号是否已在线上或不高于线上。真机测试默认不跑，需要时用 `--e2e=live,remote,desktop,app` 指定，指定后由 `release:check` 设好对应用例的 opt-in 变量；`live` 与 `desktop` 会占用子会话名额，`app` 需要先退出桌面端。
 
 ## 持续集成
 

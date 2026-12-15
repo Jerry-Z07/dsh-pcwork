@@ -31,7 +31,7 @@ if (options.help) {
   console.log(`用法：npm run release:check [-- --release | --tagged] [-- --e2e=live,remote,desktop,app]
 
 默认跑静态闸门、单元测试、打包清单与包元数据。
---release 本地发版前：额外要求工作树干净、版本未发布、发版文本齐全、tag 未占用、当前提交已镜像到 public。
+--release 本地发版前：额外要求工作树干净、版本未发布、发版文本齐全、tag 未占用、公开仓库的 main 已跟上当前提交。
 --tagged 在已推送的 tag 上运行（CI）：要求版本未发布、发版文本齐全、tag 与版本号一致。
 --e2e 指定要跑的真机测试，可组合，live 与 desktop 会占用桌面会话，app 需要桌面端未运行。`)
   process.exit(0)
@@ -276,26 +276,14 @@ if (releaseChecks) {
       return `v${pkg.version} 未创建`
     })
 
-    await step('当前提交已镜像到 public', async () => {
+    await step('main 已推到公开仓库', async () => {
       const head = git(['rev-parse', 'HEAD']).trim()
-      const state = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/pcwork/published-main'], { cwd: root, encoding: 'utf8' })
-      if (state.status !== 0) throw new Error('缺少 refs/pcwork/published-main，镜像状态不完整，先跑一次提交钩子')
-      if (state.stdout.trim() !== head) {
-        throw new Error('当前提交还没镜像到 public，先让提交钩子跑完再打 tag')
-      }
-      const published = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/pcwork/published-public'], { cwd: root, encoding: 'utf8' })
-      if (published.status !== 0) throw new Error('缺少 refs/pcwork/published-public，镜像状态不完整')
-      return `tag 打在 ${published.stdout.trim().slice(0, 8)}`
-    })
-
-    await step('public 已推到公开仓库', async () => {
-      const local = git(['rev-parse', 'refs/heads/public']).trim()
       const remote = git(['ls-remote', 'origin', 'refs/heads/main']).split(/\s+/)[0].trim()
-      if (remote === '') throw new Error('公开仓库还没有 main 分支，先跑 git push origin public:main')
-      if (remote !== local) {
-        throw new Error(`公开仓库 main 在 ${remote.slice(0, 8)}，本地 public 在 ${local.slice(0, 8)}，先跑 git push origin public:main`)
+      if (remote === '') throw new Error('公开仓库还没有 main 分支，先跑 git push origin main')
+      if (remote !== head) {
+        throw new Error(`公开仓库 main 在 ${remote.slice(0, 8)}，本地 main 在 ${head.slice(0, 8)}，先跑 git push origin main`)
       }
-      return `origin/main 在 ${local.slice(0, 8)}`
+      return `origin/main 在 ${head.slice(0, 8)}`
     })
   }
 }
