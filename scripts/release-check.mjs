@@ -260,7 +260,7 @@ if (releaseChecks) {
     const note = await readFile(join(root, notePath), 'utf8').catch(() => {
       throw new Error(`缺少 ${notePath}，按 .trellis/spec/release.md 补一份`)
     })
-    return `${notePath}，${checkReleaseNote({ version: pkg.version, note })}`
+    return `${notePath}，${checkReleaseNote({ note })}`
   })
 
   if (options.tagged) {

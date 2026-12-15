@@ -20,20 +20,18 @@
 - 跳过 chore、docs、test 与纯内部重构；用户能察觉的调整按 feat、fix 或 refactor 归类。
 - 不写版本号、日期、致谢和后续计划。
 
-`release:check` 校验标题带 `v<version>`、条目带类型前缀，缺文件或格式不对都在发版前拦下。
+`release:check` 校验条目带类型前缀，缺文件或格式不对都在发版前拦下。
 
 ### release note 模板
 
 ```markdown
-# 更新内容（v0.1.0）
-
 > 升级前先按当前源码构建 `native/out`，否则面板会提示程序缺失。
 
 - ✨ feat: 工具 新增 `pcwork_xxx`
 - 🐛 fix: 独立桌面 修复断开后重连失败
 ```
 
-标题写 `v<version>`。升级提醒只在确有前置动作时保留。
+正文不写一级标题，GitHub Release 的标题由 tag 提供。升级提醒只在确有前置动作时保留。
 
 ## 发版流程
 
