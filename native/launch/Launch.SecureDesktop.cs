@@ -290,9 +290,4 @@ internal static partial class Launch
     }
 
     private static string BoolJson(bool value) { return value ? "true" : "false"; }
-
-    private static long ToUnixMs(DateTime value)
-    {
-        return (long)(value.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
-    }
 }

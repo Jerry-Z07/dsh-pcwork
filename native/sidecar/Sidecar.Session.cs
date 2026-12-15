@@ -19,20 +19,8 @@ internal static partial class PcworkSidecar
     // ---------------- 会话建立 ----------------
     private static int EstablishSession()
     {
-        // 此前验证中没有 CoInitializeSecurity 这一步；当前实现先设了 PKT_PRIVACY+IMPERSONATE。
-        // PCW_NO_COINITSEC=1 跳过，=2 用默认（connect/identify）参数，用来判定它是否影响控件的传输选择。
-        string secKnob = System.Environment.GetEnvironmentVariable("PCW_NO_COINITSEC") ?? "";
-        if (secKnob == "1")
-        {
-            Diag("CoInitializeSecurity skipped");
-        }
-        else
-        {
-            int hrSec = secKnob == "2"
-                ? RawCom.CoInitSecurity(IntPtr.Zero, -1, IntPtr.Zero, IntPtr.Zero, 2, 2, IntPtr.Zero, 0, IntPtr.Zero)
-                : RawCom.CoInitSecurity(IntPtr.Zero, -1, IntPtr.Zero, IntPtr.Zero, 6, 3, IntPtr.Zero, 0, IntPtr.Zero);
-            Diag("CoInitializeSecurity hr=0x" + hrSec.ToString("X8") + " mode=" + (secKnob == "2" ? "default" : "pktpriv"));
-        }
+        int hrSec = RawCom.CoInitSecurity(IntPtr.Zero, -1, IntPtr.Zero, IntPtr.Zero, 6, 3, IntPtr.Zero, 0, IntPtr.Zero);
+        Diag("CoInitializeSecurity hr=0x" + hrSec.ToString("X8"));
 
         IntPtr atl = LoadLibraryW(Path.Combine(System.Environment.SystemDirectory, "atl100.dll"));
         if (atl == IntPtr.Zero) { Diag("atl100 not available"); return 2; }
@@ -43,53 +31,21 @@ internal static partial class PcworkSidecar
         // （实测只有 Medium 能建子会话，Low/High 都会在 16 秒后拿 226/516）。
         Emit("{\"event\":\"identity\",\"il\":\"" + TokenIntegrity() + "\"}");
         Diag("AtlAxWinInit=" + AtlAxWinInit());
-        if (Environment.GetEnvironmentVariable("PCW_POWER_REQUEST") == "1")
-        {
-            // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
-            uint prev = SetThreadExecutionState(0x80000000u | 0x00000001u | 0x00000002u);
-            Diag("SetThreadExecutionState prev=0x" + prev.ToString("X"));
-        }
 
         // WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE：WS_VISIBLE 是 PrintWindow 能抓到内容的前提
         if (_windowAutoPark) ParkWindowOffscreen();
-        // 实验旋钮：宿主窗口改为隐藏（可见性 False、135x37），当前实现是可见大窗。
-        // PCW_HOST_HIDDEN=1 时去掉 WS_VISIBLE，用来判定可见性是否影响控件选择子会话传输。
-        bool hostHidden = Environment.GetEnvironmentVariable("PCW_HOST_HIDDEN") == "1";
-        // 实验旋钮：控件窗口挂在隐藏的父窗口下。style=0x46000000
-        // （WS_CHILD|WS_CLIPSIBLINGS|WS_CLIPCHILDREN）、hWndParent 由调用方传入，
-        // 控件被嵌进一个从不显示的父窗口里，不是顶层弹出窗。
-        // PCW_CHILD_HOST=1 时先建一个不显示的父窗口，再把 AX 宿主建成它的子窗口。
-        bool childHost = Environment.GetEnvironmentVariable("PCW_CHILD_HOST") == "1";
-        if (childHost)
-        {
-            _hostParent = CreateWindowExW(0u, "STATIC", "", 0u, 0, 0, _desktopWidth, _desktopHeight,
-                IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
-            Diag("child host parent=0x" + _hostParent.ToString("X") + " err=" + Marshal.GetLastWin32Error());
-            if (_hostParent == IntPtr.Zero) childHost = false;
-        }
-        uint style = childHost
-            ? 0x40000000u | 0x04000000u | 0x02000000u
-            : 0x80000000u | 0x02000000u | (hostHidden ? 0u : 0x10000000u);
-        Diag("host window hidden=" + hostHidden + " childHost=" + childHost);
         // 宿主窗口必须留在屏幕上（完全在桌面外时 DWM 不给它建合成表面，抓帧全黑），
         // 但那条 1px 压边不该被用户看见：叠一层 WS_EX_LAYERED + alpha=0 让它隐形，
         // DWM 仍然照常合成，PrintWindow 也照常返回控件画面。
         //   NOACTIVATE 不抢焦点，TOOLWINDOW 不进 Alt+Tab，TRANSPARENT 让压边那 1px 不吃鼠标，
         //   TOPMOST 保证没有别的窗口盖住它。被遮挡的窗口 DWM 会停止更新表面。
-        bool layeredHost = !childHost && Environment.GetEnvironmentVariable("PCW_NO_LAYER") != "1";
-        uint exStyle = childHost ? 0u
-            : 0x08000000u /*NOACTIVATE*/
-              | (layeredHost ? 0x00000008u /*TOPMOST*/ | 0x00000080u /*TOOLWINDOW*/
-                               | 0x00000020u /*TRANSPARENT*/ | 0x00080000u /*LAYERED*/ : 0u);
-        _hwnd = CreateWindowExW(exStyle, AxWindowClass, _clsid, style,
-            childHost ? 0 : _windowX, childHost ? 0 : _windowY, _desktopWidth, _desktopHeight,
-            childHost ? _hostParent : IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
+        const uint hostStyle = 0x80000000u | 0x02000000u | 0x10000000u;
+        const uint hostExStyle = 0x08000000u | 0x00000008u | 0x00000080u | 0x00000020u | 0x00080000u;
+        _hwnd = CreateWindowExW(hostExStyle, AxWindowClass, _clsid, hostStyle,
+            _windowX, _windowY, _desktopWidth, _desktopHeight, IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
         if (_hwnd == IntPtr.Zero) { Diag("CreateWindowEx failed err=" + Marshal.GetLastWin32Error()); return 3; }
-        if (layeredHost)
-        {
-            bool layered = SetLayeredWindowAttributes(_hwnd, 0, 0, 2 /*LWA_ALPHA*/);
-            Diag("SetLayeredWindowAttributes alpha=0 ok=" + layered + " err=" + Marshal.GetLastWin32Error());
-        }
+        bool layered = SetLayeredWindowAttributes(_hwnd, 0, 0, 2 /*LWA_ALPHA*/);
+        Diag("SetLayeredWindowAttributes alpha=0 ok=" + layered + " err=" + Marshal.GetLastWin32Error());
         PumpFor(300);
         RECT hostRect;
         GetWindowRect(_hwnd, out hostRect);
@@ -98,23 +54,9 @@ internal static partial class PcworkSidecar
         Diag("host window rect=" + (hostRect.Right - hostRect.Left) + "x" + (hostRect.Bottom - hostRect.Top) +
              " client=" + hostClient.Right + "x" + hostClient.Bottom + " dpi=" + GetDpiForWindow(_hwnd));
 
-        // 实验旋钮：不使用 ATL 宿主（验证环境中未观察到 atl*.dll / AtlAx*），
-        // 直接用 CoCreateInstance 拿控件，靠控件自建窗口。PCW_NO_ATL_HOST=1 时走这条路，
-        // 判定「是否 ATL 的 in-place 激活让控件放弃了子会话传输」。
-        if (Environment.GetEnvironmentVariable("PCW_NO_ATL_HOST") == "1")
-        {
-            Guid clsid = new Guid(_clsid.Trim('{', '}'));
-            Guid iidUnknown = new Guid("00000000-0000-0000-C000-000000000046");
-            int hrCi = CoCreateInstance(ref clsid, IntPtr.Zero, 1u /*CLSCTX_INPROC_SERVER*/, ref iidUnknown, out _unk);
-            Diag("CoCreateInstance(no atl host) hr=0x" + hrCi.ToString("X8") + " unk=0x" + _unk.ToString("X"));
-            if (_unk == IntPtr.Zero) return 4;
-        }
-        else
-        {
-            int hrGet = AtlAxGetControl(_hwnd, out _unk);
-            Diag("AtlAxGetControl hr=0x" + hrGet.ToString("X8"));
-            if (_unk == IntPtr.Zero) return 4;
-        }
+        int hrGet = AtlAxGetControl(_hwnd, out _unk);
+        Diag("AtlAxGetControl hr=0x" + hrGet.ToString("X8"));
+        if (_unk == IntPtr.Zero) return 4;
         _ocx = Marshal.GetObjectForIUnknown(_unk);
         _pAx = RawCom.QI(_unk, IidIMsTscAx);
         if (_pAx == IntPtr.Zero) { Diag("QI IMsTscAx failed"); return 5; }
@@ -142,31 +84,9 @@ internal static partial class PcworkSidecar
         //    Server → AllowPromptingForCredentials → ConnectToChildSession → advanced_settings
         PutBstr(_pAx, 7, _server);
 
-        // 3) 关掉凭据提示。验证记录里唯一显式设置的高级属性就是这一条
-        //    （字符串表里只有 put_AllowPromptingForCredentials(false)）。
-        //    不关它，非提权（Medium）令牌下控件会退回经典 TCP 回环：RDPClient 日志 226/516，
-        //    子会话传输根本不会发起；同机同参数的提权运行却正常，说明差别在客户端这一层。
-        //
-        //    该调用之前还有一条 put_PromptForCredentials(true)，
-        //    两条是配套的：允许控件走「凭据请求」这条内部路径，但不许它弹框。
-        //    2026-11-18 22:15 补记：加上 put_PromptForCredentials(true) 之后，提权运行（此前一直成功）
-        //    在 20:58 那次开始报 TsSslEventInitializeFailed(0x80004005)、RDPClient 无 1149 认证事件。
-        //    本机 RDP-Tcp 监听器 UserAuthentication=1（强制 NLA），所以凭据路径被改动后 TLS 层直接初始化失败。
-        //    PCW_NO_PROMPT=1 可以跳过这一条，用来确认它是回归点。
-        //    2026-11-18 22:17 实测结论：本机 RDP-Tcp 的 UserAuthentication=1（强制 NLA）时，
-        //    put_PromptForCredentials(true) 会让控件在 TLS 阶段直接失败（TsSslEventInitializeFailed
-        //    0x80004005、RDPClient 只有 261 没有 1149）。关掉它，提权路径立刻恢复成功（session 4）。
-        //    所以默认不设，只有 PCW_PROMPT=1 时才打开，用于继续 bisect 那组属性组合。
-        if (Environment.GetEnvironmentVariable("PCW_PROMPT") == "1")
-        {
-            Diag("put_PromptForCredentials(true) " + TrySetPromptForCredentials(true));
-        }
-        else
-        {
-            Diag("skip put_PromptForCredentials (default)");
-        }
+        // 3) 关掉凭据提示：非提权（Medium）令牌下不关，控件会退回经典 TCP 回环而建不出子会话；
+        //    强制 NLA 的机器上打开 PromptForCredentials 还会让 TLS 阶段直接失败，所以不开。
         Diag("put_AllowPromptingForCredentials(false) " + TrySetAllowPrompting(false));
-
         // 4) 声明本次连接要落到子会话，并回读核对：put 返回 S_OK 不代表属性真的落地
         IMsRdpExtendedSettings ext = (IMsRdpExtendedSettings)_ocx;
         int hrPutChild = ext.put_Property("ConnectToChildSession", true);
@@ -176,7 +96,6 @@ internal static partial class PcworkSidecar
              + " get=0x" + hrGetChild.ToString("X8") + " value=" + VariantText(childFlag));
 
         // 5) CredSSP 是 Connect 的前置闸门：不开就 E_INVALIDARG
-        //    诊断开关 PCW_SKIP_CREDSSP=1 跳过这一步，用来 bisect「CredSSP 与子会话传输是否互斥」。
         IntPtr pAdv;
         {
             IntPtr pClient7 = RawCom.QI(_unk, IidRdpClient7);
@@ -185,31 +104,8 @@ internal static partial class PcworkSidecar
             getAdv(pClient7, out pAdv);
             if (pAdv == IntPtr.Zero) { Diag("AdvancedSettings7 unavailable"); return 6; }
         }
-        if (Environment.GetEnvironmentVariable("PCW_SKIP_CREDSSP") == "1")
-        {
-            Diag("skip EnableCredSspSupport (PCW_SKIP_CREDSSP=1)");
-        }
-        else
-        {
-            RawCom.PutBoolFn putCredSsp = (RawCom.PutBoolFn)Marshal.GetDelegateForFunctionPointer(RawCom.Slot(pAdv, 173), typeof(RawCom.PutBoolFn));
-            string credSspRaw = Environment.GetEnvironmentVariable("PCW_CREDSSP");
-            short credSspVal = credSspRaw == "0" ? (short)0 : (short)-1;
-            Diag("put EnableCredSspSupport(" + credSspVal + ") hr=0x" + putCredSsp(pAdv, credSspVal).ToString("X8"));
-        }
-
-        // 5b) Connect 之前对 AdvancedSettings7 的完整写入序列（本机验证）。
-        //     槽位号 = 类型库成员索引（用 .tmp/verify/tlbmap.exe 逐个核对过）：
-        //     173 EnableCredSspSupport(-1)、104 SmartSizing(-1)、113 DisplayConnectionBar(0)、
-        //     127 RedirectSmartCards(-1)、149 RedirectClipboard(0)、11 allowBackgroundInput(-1)。
-        //     这几项此前一项都没设，用 PCW_EXTRA_PROPS=1 逐个补齐以判定它们是否影响子会话传输。
-        if (Environment.GetEnvironmentVariable("PCW_EXTRA_PROPS") == "1")
-        {
-            PutAdvBool(pAdv, 104, -1, "SmartSizing");
-            PutAdvBool(pAdv, 113, 0, "DisplayConnectionBar");
-            PutAdvBool(pAdv, 127, -1, "RedirectSmartCards");
-            PutAdvBool(pAdv, 149, 0, "RedirectClipboard");
-            PutAdvBool(pAdv, 11, -1, "allowBackgroundInput");
-        }
+        RawCom.PutBoolFn putCredSsp = (RawCom.PutBoolFn)Marshal.GetDelegateForFunctionPointer(RawCom.Slot(pAdv, 173), typeof(RawCom.PutBoolFn));
+        Diag("put EnableCredSspSupport(-1) hr=0x" + putCredSsp(pAdv, (short)-1).ToString("X8"));
 
         // 6) 其余目标参数与凭据
         if (!string.IsNullOrEmpty(_user)) PutBstr(_pAx, 11, _user);
@@ -260,15 +156,6 @@ internal static partial class PcworkSidecar
         }
 
         RawCom.NoArgFn connect = (RawCom.NoArgFn)Marshal.GetDelegateForFunctionPointer(RawCom.Slot(_pAx, 33), typeof(RawCom.NoArgFn));
-        // 诊断：在本进程里直接建子会话传输，判断 termsrv 是否拒绝我们的调用。
-        // 只有 PCW_PROBE_CT=1 时才跑，用来区分「控件没调」与「调了被拒」。
-        if (Environment.GetEnvironmentVariable("PCW_PROBE_CT") == "1")
-        {
-            IntPtr ctHandle; uint ctSession;
-            bool ctOk = WinStationCreateChildSessionTransport(out ctHandle, out ctSession);
-            Diag("probe createTransport ok=" + ctOk + " err=" + Marshal.GetLastWin32Error()
-                 + " handle=0x" + ctHandle.ToString("X") + " sessionId=" + ctSession);
-        }
 
         int hrConnect = connect(_pAx);
         Diag("Connect hr=0x" + hrConnect.ToString("X8"));
@@ -366,38 +253,6 @@ internal static partial class PcworkSidecar
     }
 
     /// <summary>
-    /// 设 PromptForCredentials=true。
-    /// 验证记录里，这一条排在 put_AllowPromptingForCredentials(false) 之前，
-    /// 两条配套：允许控件走内部的凭据请求路径，
-    /// 但不许它弹对话框。属性声明在 IMsRdpClientNonScriptable3
-    /// （IID B3378D90-0728-45C7-8ED7-B6159FB92219，类型库 idx=2 put / idx=3 get），
-    /// 该接口不继承 IDispatch，只能走原生 vtable：
-    /// 槽位 = 3(IUnknown) + 10(IMsTscNonScriptable) + 2(NonScriptable) + 2(NonScriptable2) + idx
-    /// → put=19、get=20（与 NonScriptable5 的 63/64 同一套累加，见 TrySetAllowPrompting 注释）。
-    /// </summary>
-    private static string TrySetPromptForCredentials(bool prompt)
-    {
-        Guid iid = new Guid("B3378D90-0728-45C7-8ED7-B6159FB92219");
-        IntPtr ns3;
-        int hr = Marshal.QueryInterface(_pAx, ref iid, out ns3);
-        if (hr != 0) return "failed: qi 0x" + hr.ToString("X8");
-        try
-        {
-            RawCom.PutBoolFn put = (RawCom.PutBoolFn)Marshal.GetDelegateForFunctionPointer(
-                RawCom.Slot(ns3, 19), typeof(RawCom.PutBoolFn));
-            hr = put(ns3, prompt ? (short)-1 : (short)0);
-            if (hr != 0) return "failed: put 0x" + hr.ToString("X8");
-            RawCom.GetBoolFn get = (RawCom.GetBoolFn)Marshal.GetDelegateForFunctionPointer(
-                RawCom.Slot(ns3, 20), typeof(RawCom.GetBoolFn));
-            short back;
-            hr = get(ns3, out back);
-            if (hr != 0) return "failed: get 0x" + hr.ToString("X8");
-            return "ok value=" + (back != 0 ? "true" : "false");
-        }
-        finally { Marshal.Release(ns3); }
-    }
-
-    /// <summary>
     /// 设 AllowPromptingForCredentials=false。
     /// 这个属性声明在 IMsRdpClientNonScriptable5（IID 4F6996D5-D7B1-412C-B0FF-063718566907）上，
     /// 而这一族 NonScriptable 接口不继承 IDispatch，所以它既不在控件 IDispatch 的名字表里，
@@ -430,28 +285,4 @@ internal static partial class PcworkSidecar
         }
         finally { Marshal.Release(ns5); }
     }
-
-    /// <summary>
-    /// 在 IMsRdpClientAdvancedSettings7 上按槽位写一个 VARIANT_BOOL 属性并回读。
-    /// 槽位号即类型库成员索引（.tmp/verify/tlbmap.exe 核对过：104 SmartSizing、
-    /// 113 DisplayConnectionBar、127 RedirectSmartCards、149 RedirectClipboard、
-    /// 11 allowBackgroundInput、173 EnableCredSspSupport）。
-    /// </summary>
-    private static void PutAdvBool(IntPtr pAdv, int slot, short value, string name)
-    {
-        try
-        {
-            RawCom.PutBoolFn put = (RawCom.PutBoolFn)Marshal.GetDelegateForFunctionPointer(
-                RawCom.Slot(pAdv, slot), typeof(RawCom.PutBoolFn));
-            int hr = put(pAdv, value);
-            RawCom.GetBoolFn get = (RawCom.GetBoolFn)Marshal.GetDelegateForFunctionPointer(
-                RawCom.Slot(pAdv, slot + 1), typeof(RawCom.GetBoolFn));
-            short back;
-            int hrGet = get(pAdv, out back);
-            Diag("put " + name + "(" + value + ") hr=0x" + hr.ToString("X8")
-                 + " get hr=0x" + hrGet.ToString("X8") + " value=" + (back != 0));
-        }
-        catch (Exception ex) { Diag("put " + name + " threw: " + Describe(ex)); }
-    }
-
 }

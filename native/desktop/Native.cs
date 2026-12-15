@@ -278,14 +278,6 @@ internal static class Native
         return items;
     }
 
-    /// <summary>目标进程完整性级别高于本进程时，注入与 UIA 都会撞墙，枚举里先把这件事标出来。</summary>
-    public static bool IsElevatedProcess(int pid)
-    {
-        int rid = IntegrityRid(pid);
-        // 读不到就按「高」报：宁可让用户多看一眼，也不要漏掉一个碰不到的目标
-        return rid < 0 || rid >= 0x3000;
-    }
-
     /// <summary>进程令牌的完整性级别 RID，读不到回 -1。0x1000 Low、0x2000 Medium、0x3000 High、0x4000 System。</summary>
     public static int IntegrityRid(int pid)
     {

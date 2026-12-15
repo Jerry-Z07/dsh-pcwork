@@ -130,4 +130,34 @@ internal static class OverlayWindow
             g.DrawString(text, font, textBrush, new RectangleF(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top), format);
         }
     }
+
+    /// <summary>画深色提示卡片：左侧强调条、边框与标题、说明、提示三行字。</summary>
+    internal static void PaintCard(Graphics g, int width, int height, Color accent, string title, string note, string hint, int pad, float scale)
+    {
+        // 明确网格对齐的 ClearType：默认的 AntiAlias 在深色底上笔画发灰
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.FromArgb(24, 26, 30));
+        using (SolidBrush bar = new SolidBrush(accent))
+            g.FillRectangle(bar, 0, 0, Px(4, scale), height);
+        using (Pen edge = new Pen(Color.FromArgb(58, 62, 70)))
+            g.DrawRectangle(edge, 0, 0, width - 1, height - 1);
+        // 字号按像素给，避免 pt → px 出现小数 em 让笔画发糊
+        using (Font font = new Font("Microsoft YaHei UI", Px(17, scale), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (SolidBrush ink = new SolidBrush(Color.FromArgb(0xFA, 0xFB, 0xFC)))
+            g.DrawString(title, font, ink, Px(pad, scale), Px(7, scale));
+        bool hasNote = note != null && note.Length > 0;
+        if (hasNote)
+        {
+            using (Font font = new Font("Microsoft YaHei UI", Px(13, scale), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush ask = new SolidBrush(Color.FromArgb(0xE8, 0xED, 0xF5)))
+                g.DrawString(note, font, ask, Px(pad, scale), Px(32, scale));
+        }
+        if (hint != null && hint.Length > 0)
+        {
+            using (Font font = new Font("Microsoft YaHei UI", Px(13, scale), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush dim = new SolidBrush(Color.FromArgb(0xC2, 0xC8, 0xD2)))
+                g.DrawString(hint, font, dim, Px(pad, scale), Px(hasNote ? 56 : 34, scale));
+        }
+    }
 }

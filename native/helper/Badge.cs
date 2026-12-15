@@ -10,8 +10,6 @@
 // 宿主每 3 秒推一次状态（helper 的 hud 命令），牌面按秒自己走表；宿主离线时牌子上写明。
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -318,32 +316,7 @@ internal static class SessionBadge
         using (Bitmap buffer = new Bitmap(Math.Max(width, 1), Math.Max(height, 1)))
         {
             using (Graphics g = Graphics.FromImage(buffer))
-            {
-                // 明确网格对齐的 ClearType：默认的 AntiAlias 在深色底上笔画发灰
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.FromArgb(24, 26, 30));
-                using (SolidBrush bar = new SolidBrush(accent))
-                    g.FillRectangle(bar, 0, 0, Px(4), height);
-                using (Pen edge = new Pen(Color.FromArgb(58, 62, 70)))
-                    g.DrawRectangle(edge, 0, 0, width - 1, height - 1);
-                using (Font font = new Font("Microsoft YaHei UI", Px(17), FontStyle.Bold, GraphicsUnit.Pixel))
-                using (SolidBrush ink = new SolidBrush(Color.FromArgb(0xFA, 0xFB, 0xFC)))
-                    g.DrawString(title, font, ink, Px(Margin), Px(7));
-                bool hasNote = note != null && note.Length > 0;
-                if (hasNote)
-                {
-                    using (Font font = new Font("Microsoft YaHei UI", Px(13), FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (SolidBrush ask = new SolidBrush(Color.FromArgb(0xE8, 0xED, 0xF5)))
-                        g.DrawString(note, font, ask, Px(Margin), Px(32));
-                }
-                if (hint != null && hint.Length > 0)
-                {
-                    using (Font font = new Font("Microsoft YaHei UI", Px(13), FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (SolidBrush dim = new SolidBrush(Color.FromArgb(0xC2, 0xC8, 0xD2)))
-                        g.DrawString(hint, font, dim, Px(Margin), Px(hasNote ? 56 : 34));
-                }
-            }
+                OverlayWindow.PaintCard(g, width, height, accent, title, note, hint, Margin, _scale);
             using (Graphics target = Graphics.FromHdc(hdc))
                 target.DrawImageUnscaled(buffer, 0, 0);
         }

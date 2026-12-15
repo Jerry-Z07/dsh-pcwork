@@ -57,13 +57,13 @@
 | `idleCloseSeconds` | `300` | 多久没有操作后自动注销子会话；`0` 表示不自动关闭。设置页可改 |
 | `idleRenewMaxSeconds` | `3600` | 每次续期最多延长多少秒；`0` 表示不能续期，更长的等待要分次续期。设置页可改 |
 | `sessionCtlName` | `pcwork-session-ctl.exe` | 名额查询 / 注销工具，独立于会话服务进程 |
-| `childSessionFile` | `child-session.json` | 旧版会话记录；租约被接管后只在 `open` 时读一次做迁移，随即删除 |
 | `slotLeaseStaleMs` | `30000` | 租约心跳过期多久算「持有者失联」 |
 | `slotHeartbeatMs` | `5000` | 续租心跳间隔 |
 | `slotWaitMs` | `15000` | `open` 默认愿意排多久的队；`0` 表示立刻报 `desktop_busy` |
 | `slotYieldIdleSeconds` | `60` | 有用户在排队、而持有这块桌面的会话已闲置这么久，就提前释放让位；`0` 关闭让位 |
 | `slotQueueMax` | `8` | 排队上限，超过直接报 `desktop_queue_full` |
 | `connectTimeoutMs` / `sessionWaitMs` | `60000` / `90000` | 会话服务就绪与子会话出现的最长等待 |
+| `sidecarCloseTimeoutMs` | `30000` | 关闭独立桌面时等会话服务进程退出的最长时间 |
 
 ### 画面与流
 
@@ -76,6 +76,7 @@
 | `previewAspect` | `auto` | 预览比例：`auto` 按桌面实际分辨率；`16:9`、`16:10`、`4:3`、`21:9` 固定预览外框比例，画面等比缩放 |
 | `apiRoute` | `/pcwork/api` | 侧栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
+| `viewerName` | `pcwork-viewer.exe` | 宿主会话里的原生观看端进程 |
 | `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有软件编码需要它：NVENC、oneVPL 与 AMF 直连都不解析 ffmpeg，硬件路径起不来时才由 `pcwork-stream` 用它回退；硬件都不可用又没有 ffmpeg 时报 `ffmpeg_missing` |
 | `streamCodec` | `h264` | 画面编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
 | `streamTransport` | `auto` | 预览传输：`auto` 先试 WebRTC，连不上或没有通道时用 WebCodecs；`webcodecs` 直接连 `viewer.ws` 解码，不试 WebRTC。设置页可改，新连接按新值选路 |

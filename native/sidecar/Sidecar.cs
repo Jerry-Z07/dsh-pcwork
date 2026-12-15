@@ -67,8 +67,6 @@ internal static partial class PcworkSidecar
 
     // ---- 运行期状态 ----
     private static IntPtr _hwnd = IntPtr.Zero;
-    // PCW_CHILD_HOST 实验用的父窗口句柄（控件宿主是父窗口下的 WS_CHILD 子窗口）
-    private static IntPtr _hostParent = IntPtr.Zero;
     private static IntPtr _pAx = IntPtr.Zero;
     private static IntPtr _pClient9 = IntPtr.Zero;
     private static int _displayWidth;
@@ -148,15 +146,6 @@ internal static partial class PcworkSidecar
 
     [DllImport("atl100.dll", CharSet = CharSet.Unicode)]
     private static extern int AtlAxGetControl(IntPtr hWnd, out IntPtr ppUnk);
-
-    // 建影子会话前先拿一个「会话电源请求」，这里用等价的 SetThreadExecutionState 验证，
-    // 判定它是否是控件选择子会话传输的前置条件。
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern uint SetThreadExecutionState(uint flags);
-
-    [DllImport("ole32.dll")]
-    private static extern int CoCreateInstance(ref Guid clsid, IntPtr pUnkOuter, uint dwClsContext,
-        ref Guid riid, out IntPtr ppv);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName,
@@ -242,11 +231,6 @@ internal static partial class PcworkSidecar
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     private static extern bool WTSLogoffSession(IntPtr server, uint sessionId, bool wait);
-
-    // 子会话传输创建（winsta.dll 未文档化导出）。只在 PCW_PROBE_CT=1 的诊断路径里调用，
-    // 用来判断 termsrv 是否拒绝本进程的传输创建请求。
-    [DllImport("winsta.dll", SetLastError = true, EntryPoint = "WinStationCreateChildSessionTransport")]
-    private static extern bool WinStationCreateChildSessionTransport(out IntPtr handle, out uint sessionId);
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     private static extern bool WTSQuerySessionInformationW(IntPtr server, uint sessionId, int infoClass,

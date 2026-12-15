@@ -968,8 +968,8 @@ static std::string AdapterName(IDXGIAdapter1 *adapter)
     return Narrow(desc.Description);
 }
 
-/** 找驱动当前显示器的适配器；多 GPU 机器上抓帧和编码要落在一块卡上。 */
-static com_ptr<IDXGIAdapter1> FindAdapterForMonitor(HMONITOR monitor, UINT *index = nullptr)
+template <typename Matches>
+static com_ptr<IDXGIAdapter1> FindAdapter(Matches matches, UINT *index = nullptr)
 {
     com_ptr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return {};
@@ -977,36 +977,35 @@ static com_ptr<IDXGIAdapter1> FindAdapterForMonitor(HMONITOR monitor, UINT *inde
     {
         com_ptr<IDXGIAdapter1> adapter;
         if (factory->EnumAdapters1(adapterIndex, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
+        if (!matches(adapter.get())) continue;
+        if (index != nullptr) *index = adapterIndex;
+        return adapter;
+    }
+    return {};
+}
+
+/** 找驱动当前显示器的适配器；多 GPU 机器上抓帧和编码要落在一块卡上。 */
+static com_ptr<IDXGIAdapter1> FindAdapterForMonitor(HMONITOR monitor, UINT *index = nullptr)
+{
+    return FindAdapter([monitor](IDXGIAdapter1 *adapter) {
         for (UINT outputIndex = 0;; ++outputIndex)
         {
             com_ptr<IDXGIOutput> output;
             if (adapter->EnumOutputs(outputIndex, output.put()) == DXGI_ERROR_NOT_FOUND) break;
             DXGI_OUTPUT_DESC desc = {};
-            if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor == monitor)
-            {
-                if (index != nullptr) *index = adapterIndex;
-                return adapter;
-            }
+            if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor == monitor) return true;
         }
-    }
-    return {};
+        return false;
+    }, index);
 }
 
 static com_ptr<IDXGIAdapter1> FindAdapterByVendor(UINT vendorId, UINT *index = nullptr)
 {
-    com_ptr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return {};
-    for (UINT adapterIndex = 0;; ++adapterIndex)
-    {
-        com_ptr<IDXGIAdapter1> adapter;
-        if (factory->EnumAdapters1(adapterIndex, adapter.put()) == DXGI_ERROR_NOT_FOUND) break;
+    return FindAdapter([vendorId](IDXGIAdapter1 *adapter) {
         DXGI_ADAPTER_DESC1 desc = {};
-        if (FAILED(adapter->GetDesc1(&desc))) continue;
-        if (desc.VendorId != vendorId || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
-        if (index != nullptr) *index = adapterIndex;
-        return adapter;
-    }
-    return {};
+        if (FAILED(adapter->GetDesc1(&desc))) return false;
+        return desc.VendorId == vendorId && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0;
+    }, index);
 }
 
 /** 编码器后端对应的显卡厂商；认不出时返回 0，表示按显示器适配器走。 */

@@ -9,8 +9,6 @@
 //   4. 自己一条线程跑消息泵：broker 的主线程在处理管道请求，画面不能因为某个动作卡住就停摆。
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -193,30 +191,7 @@ internal static class Hud
         }
 
         using (Graphics g = Graphics.FromHwnd(hwnd))
-        {
-            // 明确网格对齐的 ClearType：默认的 AntiAlias 在深色底上笔画发灰
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.FromArgb(24, 26, 30));
-            using (SolidBrush bar = new SolidBrush(accent))
-                g.FillRectangle(bar, 0, 0, Px(4), height);
-            using (Pen edge = new Pen(Color.FromArgb(58, 62, 70)))
-                g.DrawRectangle(edge, 0, 0, width - 1, height - 1);
-            // 字号按像素给，避免 pt → px 出现小数 em 让笔画发糊
-            using (Font font = new Font("Microsoft YaHei UI", Px(17), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(0xFA, 0xFB, 0xFC)))
-                g.DrawString(title, font, ink, Px(14), Px(7));
-            bool hasNote = note != null && note.Length > 0;
-            if (hasNote)
-            {
-                using (Font font = new Font("Microsoft YaHei UI", Px(13), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (SolidBrush ask = new SolidBrush(Color.FromArgb(0xE8, 0xED, 0xF5)))
-                    g.DrawString(note, font, ask, Px(14), Px(32));
-            }
-            using (Font font = new Font("Microsoft YaHei UI", Px(13), FontStyle.Regular, GraphicsUnit.Pixel))
-            using (SolidBrush dim = new SolidBrush(Color.FromArgb(0xC2, 0xC8, 0xD2)))
-                g.DrawString(hint, font, dim, Px(14), Px(hasNote ? 56 : 34));
-        }
+            OverlayWindow.PaintCard(g, width, height, accent, title, note, hint, 14, _scale);
     }
 
     /// <summary>把牌子摆到目标窗口所在显示器的右上角，尺寸按这块显示器的 DPI 定。</summary>

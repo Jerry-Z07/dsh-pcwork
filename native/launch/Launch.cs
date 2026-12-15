@@ -9,8 +9,6 @@
 //   pcwork-launch.exe --status      只读自检（服务状态 / 管道连通 / 版本）
 //   pcwork-launch.exe --uninstall   卸载：停服务、删服务、杀残留、删数据目录，然后逐项验证
 //   pcwork-launch.exe --service     由 SCM 调用，不要手跑
-//   pcwork-launch.exe --decrypt-credential <blob> [--dpapi-entropy <e>]
-//                                   以当前用户身份解 DPAPI 凭据，输出 base64（插件本地调用）
 //
 // 管道协议（一行一个 JSON 请求，一行一个 JSON 应答）：
 //   → {"op":"ping"}
@@ -73,7 +71,6 @@ internal static partial class Launch
         if (Array.IndexOf(args, "--uninstall") >= 0) return Uninstall();
         if (Array.IndexOf(args, "--status") >= 0) return Status();
         if (Array.IndexOf(args, "--activate") >= 0) return ActivateMode(args);
-        if (Array.IndexOf(args, "--decrypt-credential") >= 0) return DecryptCredentialMode(args);
         Console.WriteLine("pcwork-launch " + Version);
         Console.WriteLine("  --install    安装（需要管理员）");
         Console.WriteLine("  --repair     幂等重装");
@@ -82,44 +79,6 @@ internal static partial class Launch
         Console.WriteLine("  --activate <AUMID> [--report <path>]  激活打包应用（需在目标会话里以 Medium 运行）");
         return 2;
     }
-
-    // 以当前用户身份解 DPAPI 凭据，供插件在本地调用。
-    // 为什么需要这条：SYSTEM 服务里 ImpersonateLoggedOnUser 之后 CryptUnprotectData 会去
-    // 系统 profile 下找 master key（实测 error=2），拿不到用户自己的 Protect 目录；
-    // 在用户自己的进程里解就没有这个问题。输出 base64，避免控制台编码把密码弄坏。
-    private static int DecryptCredentialMode(string[] args)
-    {
-        string path = ValueOf(args, "--decrypt-credential");
-        if (string.IsNullOrEmpty(path))
-        {
-            Console.Error.WriteLine("missing --decrypt-credential <path>");
-            return 2;
-        }
-        string entropy = ValueOf(args, "--dpapi-entropy");
-        if (string.IsNullOrEmpty(entropy)) entropy = "PCWork.v1";
-        try
-        {
-            byte[] blob = File.ReadAllBytes(path);
-            byte[] plain = System.Security.Cryptography.ProtectedData.Unprotect(blob,
-                Encoding.UTF8.GetBytes(entropy), System.Security.Cryptography.DataProtectionScope.CurrentUser);
-            Console.Out.WriteLine(Convert.ToBase64String(plain));
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine("decrypt failed: " + ex.Message);
-            return 5;
-        }
-    }
-
-    private static string ValueOf(string[] args, string name)
-    {
-        for (int i = 0; i < args.Length - 1; i++) if (args[i] == name) return args[i + 1];
-        return null;
-    }
-
-
-
 
     // 打包应用激活：由会话内的 Medium 子进程执行（SYSTEM 自己调 IAAM 会被拒）
     private static string HandleActivate(string json, string aumid)

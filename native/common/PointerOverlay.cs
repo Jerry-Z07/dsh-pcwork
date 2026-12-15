@@ -342,17 +342,6 @@ internal static class PointerOverlay
         Wake();
     }
 
-    internal static void Hide()
-    {
-        lock (Sync)
-        {
-            _visible = false;
-            _ghost = false;
-            _holdUntilMs = 0;
-        }
-        Wake();
-    }
-
     /// <summary>抓帧期间同步收起；避免某些抓屏路径把覆盖层带进 agent 的快照。</summary>
     internal static void SuspendForShot()
     {

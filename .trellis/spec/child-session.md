@@ -15,7 +15,8 @@
 2. **到达 Medium 的唯一可靠方式是服务投递 `launch`。**
    `pcwork-launch` 的 `SpawnInSession` 在 `DuplicateTokenEx` 之后显式
    `SetIntegrity(token, "medium")`，与调用方级别无关：Low 宿主也能拿到 Medium 子进程。
-   `spawn-token` 走 WTS 完整令牌 → High → 必然失败，只在 `pcwork-launch.exe` 的直接 CLI 里保留诊断能力，插件配置不接受。
+   `spawn-token` 走 WTS 完整令牌 → High，会话服务的传输路线不采用它，插件配置的 `serviceDelivery` 也不接受。
+   提权执行与高权限输入中继仍用 `spawn-token` 把 `--exec-once` / `--input-relay` helper 投进子会话。
    本地直起（不经服务）在 DSH 沙箱宿主里不可用，见「未闭合」一节。
 
 3. **被投递的 exe 不能放在带 Low 标签的目录里。**
@@ -50,7 +51,7 @@
    活着与否看持有者留在租约里的探活管道（`alivePipe`）：连得上就是在，回 `ENOENT` 说明进程没了。
    不能只看 pid：pid 会被同机的其他进程复用，`process.kill(pid, 0)` 对复用者照样成功，
    死进程就会被一直判成活的，名额再也回收不了。没有管道字段的是旧版租约，退回看 pid。
-   `child-session.json` 只是旧版的第二份真相，`open` 读一次做迁移后删除，不再写。
+   `child-session.json` 是旧版记录，当前版本不再读写，归属只看租约。
    关停期间 `holder.state` 是 `closing`：那时 helper 端点已经不可用、流已停，`status` 看起来和崩溃残留一样，
    状态字段就是用来分开这两件事的。
    独占必须自带让位：`desktop_busy` 里带持有者的自动释放倒计时（`etaMs`），持有者闲置超过
