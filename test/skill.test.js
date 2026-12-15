@@ -76,6 +76,14 @@ test('查工具表抛错时按没有处理', () => {
   assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', caller('s-1')))
 })
 
+test('PTC 会话里 skill 是 run_code 的绑定，闸门照样生效', () => {
+  const gate = createSkillGate({ ctx: { tools: { get: (name) => (name === 'run_code' ? { name: 'run_code' } : undefined) } } })
+  gate.enable()
+  assert.throws(() => gate.guard('pcwork_session', 'open', caller('s-1')), { code: 'skill_required' })
+  gate.mark('s-1')
+  assert.doesNotThrow(() => gate.guard('pcwork_session', 'open', caller('s-1')))
+})
+
 test('注册的条目带目录描述与正文，描述不超宿主截断上限', () => {
   const { ctx, registrations } = fakeContext()
   const gate = createSkillGate({ ctx: hostWithSkillTool })
@@ -154,6 +162,25 @@ test('skill 工具调用把回执记到对应会话', () => {
   fire('session/event', { id: 's-4' }, { type: 'tool/call', data: { name: 'skill', arguments: JSON.stringify({ name: 'other-skill' }) } })
   assert.equal(gate.has('s-3'), false)
   assert.equal(gate.has('s-4'), false)
+})
+
+test('PTC 子调用回执同样记下 skill 回执，失败的调用不算', () => {
+  const { ctx, fire } = fakeContext()
+  const gate = createSkillGate({ ctx: hostWithSkillTool })
+  registerDesktopSkill({ ctx, gate })
+
+  fire('session/event', { id: 's-1' }, { type: 'tool/ptc-dispatch', data: { name: 'skill', arguments: { name: SKILL_NAME }, isError: false } })
+  assert.equal(gate.has('s-1'), true)
+  fire('session/event', { id: 's-2' }, { type: 'tool/ptc-dispatch', data: { name: 'skill', arguments: { name: SKILL_NAME }, isError: true } })
+  assert.equal(gate.has('s-2'), false)
+  fire('session/event', { id: 's-3' }, { type: 'tool/ptc-dispatch', data: { name: 'skill', arguments: { name: 'other-skill' } } })
+  assert.equal(gate.has('s-3'), false)
+})
+
+test('正文写明 PTC 会话怎样连着调用，以及截取画面后用 read_image 看图', () => {
+  const content = contentOf({})
+  assert.match(content, /run_code 程序里按顺序 await/)
+  assert.match(content, /read_image/)
 })
 
 test('/pcwork-desktop 手势注入的正文同样算读过', async () => {

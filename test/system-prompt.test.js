@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerSystemPrompt } from '../lib/system-prompt.js'
 
-function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300, idleRenewMaxSeconds: 3600 }, cua } = {}) {
+function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300, idleRenewMaxSeconds: 3600 }, cua, exposes } = {}) {
   const sections = []
   const ctx = {
     tools: { get: (name) => (tools.includes(name) ? { name } : undefined) },
@@ -17,7 +17,7 @@ function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300,
       })
     },
   }
-  registerSystemPrompt(ctx, () => applied, cua)
+  registerSystemPrompt(ctx, () => applied, cua, exposes === undefined ? undefined : { exposes })
   assert.equal(sections.length, 1)
   return sections[0].text({ scope: 'scope', toolSet: undefined })
 }
@@ -77,4 +77,24 @@ test('CUA 的 provider 没注册上时维持原来的主桌面写法', () => {
   const text = render({ tools: ALL, cua: { available: () => false } })
   assert.match(text, /desktop:"main" 是用户正在使用的主桌面/)
   assert.ok(!text.includes('cua_run_code'))
+})
+
+test('PTC 会话只列出 run_code，系统提示按开关认它绑定的 PCWork 工具', () => {
+  const exposed = new Set(['exposeSessionTool', 'exposeExecTool', 'exposeInputTool'])
+  const text = render({ tools: ['run_code'], exposes: (flag) => exposed.has(flag) })
+  assert.match(text, /做完事立刻 pcwork_session close/)
+  assert.match(text, /pcwork_exec/)
+  assert.match(text, /pcwork_wait/)
+  assert.match(text, /pcwork-desktop/)
+})
+
+test('PTC 会话里关掉开关后不再提对应的工具', () => {
+  const text = render({ tools: ['run_code'], exposes: (flag) => flag === 'exposeSessionTool' })
+  assert.match(text, /做完事立刻 pcwork_session close/)
+  assert.ok(!text.includes('pcwork_exec'))
+  assert.ok(!text.includes('pcwork_wait'))
+})
+
+test('PTC 会话里会话工具被关掉时不产出段落', () => {
+  assert.equal(render({ tools: ['run_code'], exposes: () => false }), '')
 })
