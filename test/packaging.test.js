@@ -37,3 +37,10 @@ test('npm pack 的前置输出不影响 JSON 解析', () => {
 test('npm pack 输出没有 files 时抛错', () => {
   assert.throws(() => parsePackReport('{"dsh-pcwork":{}}'), /缺少 files/)
 })
+
+test('锁文件只记录可移植的 tarball 地址', () => {
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'))
+  const urls = Object.values(lock.packages ?? {}).map((entry) => entry?.resolved).filter(Boolean)
+  const bad = urls.filter((url) => !url.startsWith('https://registry.npmjs.org/'))
+  assert.deepEqual(bad, [], `package-lock.json 只能写 https://registry.npmjs.org/ 地址：${bad.slice(0, 3).join('、')}`)
+})

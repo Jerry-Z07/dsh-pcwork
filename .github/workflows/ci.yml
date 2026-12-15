@@ -10,10 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 本机装包走华为云镜像，CI 换回 npmjs。replace-registry-host 会把 lockfile 里的 tarball 域名改写成这里配置的源。
+# 本机装包走华为云镜像，CI 换回 npmjs。锁文件不记录 resolved 地址，各自按配置的源解析。
 env:
   NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
-  NPM_CONFIG_REPLACE_REGISTRY_HOST: always
   NPM_CONFIG_FUND: 'false'
   NPM_CONFIG_AUDIT: 'false'
 
