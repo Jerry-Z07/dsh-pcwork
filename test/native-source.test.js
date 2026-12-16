@@ -86,3 +86,13 @@ test('观看端窗口过程不处理 WM_IME_NOTIFY', () => {
   const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
   assert.doesNotMatch(source, /case WM_IME_NOTIFY/, '这个通知由组合窗与候选窗的 Set 调用回送，不能在里面重新定位')
 })
+
+test('观看端未接管时不把鼠标移动发给桌面', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  const move = source.match(/case WM_MOUSEMOVE:[\s\S]{0,400}?return 0;/)
+  assert.ok(move, '窗口过程应处理 WM_MOUSEMOVE')
+  assert.match(move[0], /control != (?:Viewer::)?ControlState::User/, '控制权不在用户手里时直接返回，不记录待投递位置')
+  const step = source.match(/if \(pendingMoveX >= 0\)[\s\S]{0,240}?pendingMoveX = -1;/)
+  assert.ok(step, '主循环应投递待发的鼠标位置')
+  assert.match(step[0], /control == (?:Viewer::)?ControlState::User/, '投递前应再确认控制权在用户手里')
+})

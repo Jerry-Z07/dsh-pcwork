@@ -589,6 +589,7 @@ struct Viewer
         if (control == ControlState::User)
         {
             SendControlLine("release");
+            pendingMoveX = -1;
         }
         else
         {
@@ -602,6 +603,12 @@ struct Viewer
     {
         control = next;
         controlPending = false;
+        // 控制权回到 Agent 后丢弃等待投递的位置，避免交还后桌面光标再跳一次。
+        if (next == ControlState::Agent)
+        {
+            pendingMoveX = -1;
+            pendingMoveY = -1;
+        }
         UpdateControlBar();
     }
 
@@ -1238,7 +1245,8 @@ struct Viewer
         PollInput();
         if (pendingMoveX >= 0)
         {
-            SendMove(pendingMoveX, pendingMoveY);
+            // 轮询桥消息时控制权可能已经交还，等待中的位置只在用户持有时投递。
+            if (control == ControlState::User) SendMove(pendingMoveX, pendingMoveY);
             pendingMoveX = -1;
         }
         if (conn == INVALID_SOCKET)
@@ -1298,6 +1306,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     }
     case WM_MOUSEMOVE:
     {
+        // 未接管时鼠标在窗口里只是悬停，不把位置发给桌面，否则独立桌面的光标会跟着动。
+        if (g_viewer.control != Viewer::ControlState::User) return 0;
         // 只记最新位置，由主循环按帧投递；每个消息都发一条会让远端输入队列越积越长。
         g_viewer.pendingMoveX = GET_X_LPARAM(lparam);
         g_viewer.pendingMoveY = GET_Y_LPARAM(lparam);
