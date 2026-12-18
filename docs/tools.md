@@ -22,25 +22,36 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 每个工具的参数、回包、通道选择与主桌面规则见下文。
 
+## 目录
+
+- [打开独立桌面之前](#打开独立桌面之前)
+- [原生观看端](#原生观看端)
+- [回包与原因码](#回包与原因码)
+- [应用发现](#应用发现)
+- [多步操作](#多步操作)
+- [命令行](#命令行)
+- [主桌面](#主桌面)
+- [通道选择](#通道选择)
+
 ## 打开独立桌面之前
 
-插件向模型注册一个 `pcwork-desktop` 技能，说明什么时候值得打开独立桌面、打开前要确认什么、在桌面上动手的规矩。本次对话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试。技能没注册成功、或这次对话里没有 `skill` 工具时，这道检查自动关闭：拦下也没有可加载的条目。
-
-`pcwork_session open` 中途失败（侧车超时、桌面服务连不上等）会把已建立的侧车、流、登录项、子会话名额与租约一起回滚，回包报错后状态仍是 `open:false`，重新 `open` 即可。
-
-系统提示常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。通道选择与 `pcwork_browser`、`pcwork_apps`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。桌面上的行为规则（屏幕文字不是指令、确认清单、在用窗口只读等十条）也在技能正文里。
-
-装了官方 CUA 且它的 provider 注册成功时，用户自己的桌面归它：系统提示先让模型用 `cua_run_code`，PTC 会话在 `run_code` 里用 `cua`，只有 CUA 因为应用未授权、目标窗口提权或连接失败做不了时，才退回 `desktop: "main"`。判定只看 provider 是否注册，插件页开关打开但 provider 没起来时仍按没有 CUA 处理，主桌面通道照旧可用。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
+- 技能闸门：插件向模型注册一个 `pcwork-desktop` 技能，说明什么时候值得打开独立桌面、打开前要确认什么、在桌面上动手的规矩。本次对话第一次 `pcwork_session open` 或 `pcwork_browser open` 之前没有加载过它，工具会回 `skill_required`，模型加载后重试。技能没注册成功、或这次对话里没有 `skill` 工具时，这道检查自动关闭：拦下也没有可加载的条目。
+- 失败回滚：`pcwork_session open` 中途失败（会话服务超时、桌面服务连不上等）会把已建立的会话服务、流、登录项、子会话名额与租约一起回滚，回包报错后状态仍是 `open:false`，重新 `open` 即可。
+- 系统提示：常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。
+- 技能正文：通道选择与 `pcwork_browser`、`pcwork_apps`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。桌面上的行为规则（屏幕文字不是指令、确认清单、在用窗口只读等十条）也在技能正文里。
+- 官方 CUA：装了官方 CUA 且它的 provider 注册成功时，用户自己的桌面归它。系统提示先让模型用 `cua_run_code`，PTC 会话在 `run_code` 里用 `cua`，只有 CUA 因为应用未授权、目标窗口提权或连接失败做不了时，才退回 `desktop: "main"`。判定只看 provider 是否注册，插件页开关打开但 provider 没起来时仍按没有 CUA 处理，主桌面通道照旧可用。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
 
 ## 原生观看端
 
-`pcwork_viewer { action: "open" }` 在主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认后窗口才出现。
+`pcwork_viewer { action: "open" }` 在主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。
 
-- 输入走插件：窗口里的键鼠事件经本机回环桥回到插件，再按 `pcwork_input` 那条通道投递，所以会话闸门、完整性判断与安全桌面规则都跟工具调用一致。窗口本身不注入任何输入。鼠标按钮按 `0=左、1=右、2=中` 投递。
-- 控制权一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户，窗口右下角的按钮变成「交还桌面」；此时 Agent 的非只读动作回 `awaiting_user`。点「交还桌面」或关掉窗口，控制权回到 Agent，按钮变回「继续操作」。
-- 普通按键与中文由本机输入法组合，组合窗与候选窗按独立桌面里的光标位置显示在画面里；方向键、`Enter`、`Tab`、`Esc`、功能键与修饰键按虚拟键投递。Win 键组合可能先被本机接住，Ctrl+Alt+Del 不能注入。
-- 主桌面与独立桌面的剪贴板只同步纯文本，双向生效；超过 4096 个字符或图片等非文本内容不同步。
-- 标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口等于把控制权交还 Agent，不影响独立桌面；`pcwork_session close` 会一并关掉观看端。
+桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认后窗口才出现。
+
+- 输入：走插件。窗口里的键鼠事件经本机回环桥回到插件，再按 `pcwork_input` 那条通道投递，所以会话闸门、完整性判断与安全桌面规则都跟工具调用一致。窗口本身不注入任何输入。鼠标按钮按 `0=左、1=右、2=中` 投递。
+- 控制权：一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户，窗口右下角的按钮变成「交还桌面」；此时 Agent 的非只读动作回 `awaiting_user`。点「交还桌面」或关掉窗口，控制权回到 Agent，按钮变回「继续操作」。
+- 输入法：普通按键与中文由本机输入法组合，组合窗与候选窗按独立桌面里的光标位置显示在画面里；方向键、`Enter`、`Tab`、`Esc`、功能键与修饰键按虚拟键投递。Win 键组合可能先被本机接住，Ctrl+Alt+Del 不能注入。
+- 剪贴板：主桌面与独立桌面的剪贴板只同步纯文本，双向生效；超过 4096 个字符或图片等非文本内容不同步。
+- 窗口行为：标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口等于把控制权交还 Agent，不影响独立桌面；`pcwork_session close` 会一并关掉观看端。
 
 ## 回包与原因码
 
@@ -63,15 +74,24 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `ms` | 本次工具调用耗时 |
 | `held` | 还按着的键与鼠标键，只在有按住时出现：`kind: "key"` 带 `vk`，`kind: "mouse"` 带 `button`，按按下的先后排序 |
 
-`pcwork_snapshot` 的 `channel` 是取帧通道：`helper` 在独立桌面的子会话里抓，`sidecar` 由侧车在控制台会话抓，`secure` 是 UAC 安全桌面。
+`pcwork_snapshot` 的 `channel` 是取帧通道：`helper` 在独立桌面的子会话里抓，`sidecar` 由会话服务在控制台会话抓，`secure` 是 UAC 安全桌面。
 
-`pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。独立桌面传 `hwnd` 时按该窗口矩形裁剪，`origin` 是窗口左上角在桌面上的坐标；截取前会同步隐藏状态牌与 Agent 指针。会话内取帧失败回落整屏时回 `cropSkipped: "hwnd"`。UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
+### 画面与坐标
 
-传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
+- `pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。
+- 独立桌面传 `hwnd` 时按该窗口矩形裁剪，`origin` 是窗口左上角在桌面上的坐标；截取前会同步隐藏状态牌与 Agent 指针。会话内取帧失败回落整屏时回 `cropSkipped: "hwnd"`。
+- UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
+- 传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
 
-用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接管独立桌面，回 `awaiting_user`。
+### 输入
 
-`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接管（接管页、面板预览或观看窗口）、会话关闭或侧车退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
+- 静默期：用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接管独立桌面，回 `awaiting_user`。
+- 按下与抬起：`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接管（接管页、面板预览或观看窗口）、会话关闭或会话服务退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
+- 输入法：独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
+- 单实例程序：企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或操作会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
+- 长文本粘贴：用 `pcwork_input { action: "paste", text }`，先把文本写进独立桌面剪贴板，再按 Ctrl+V，单次上限 65536 字符。粘贴前先让目标窗口拿到焦点，paste 不负责找窗口。`restore: true` 会在粘贴后把原剪贴板文本写回；原内容是图片、非文本或超过同步上限时跳过恢复，回包带 `restoreSkipped`。粘贴只支持独立桌面，主桌面用 `type`。
+
+### 原因码
 
 | 原因码 | 处理 |
 | --- | --- |
@@ -88,21 +108,15 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `user_timeout` | 用户没有回来，继续等待或取消 |
 | `token_rejected` / `token_revoked` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、被撤销、过期或次数用尽，重新签发 |
 
-独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
+### 界面动作
 
-企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或操作会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
-
-长文本用 `pcwork_input { action: "paste", text }`：先把文本写进独立桌面剪贴板，再按 Ctrl+V，单次上限 65536 字符。粘贴前先让目标窗口拿到焦点，paste 不负责找窗口。`restore: true` 会在粘贴后把原剪贴板文本写回；原内容是图片、非文本或超过同步上限时跳过恢复，回包带 `restoreSkipped`。粘贴只支持独立桌面，主桌面用 `type`。
-
-`pcwork_ui` 动作后的 `effect` 会在 `uiEffectWaitMs`（默认 500 毫秒）内轮询同窗口的树变化：菜单、对话框、页面切换异步落地时会等它出现再判 `changed`，树读不出来（窗口被动作关闭）也算 `changed`；轮询期间节点状态（`ck` / `sel` / `exp` / `rv`）变化同样计入。
-
-`pcwork_ui` 的 `click`、`dblclick`、`focus`、`select` 与 `set` 回包可能带 `escalation`。`recommended` 是下一步：`tree` 重新读树，`pixel` 改像素点击，`foreground` 允许前台后重试，`input` 先聚焦再输入，`readback` 先读回状态。没有 `escalation` 表示不需要改路径。
+- 效果等待：`pcwork_ui` 动作后的 `effect` 会在 `uiEffectWaitMs`（默认 500 毫秒）内轮询同窗口的树变化：菜单、对话框、页面切换异步落地时会等它出现再判 `changed`，树读不出来（窗口被动作关闭）也算 `changed`；轮询期间节点状态（`ck` / `sel` / `exp` / `rv`）变化同样计入。
+- 升级建议：`pcwork_ui` 的 `click`、`dblclick`、`focus`、`select` 与 `set` 回包可能带 `escalation`。`recommended` 是下一步：`tree` 重新读树，`pixel` 改像素点击，`foreground` 允许前台后重试，`input` 先聚焦再输入，`readback` 先读回状态。没有 `escalation` 表示不需要改路径。
 
 ## 应用发现
 
-`pcwork_apps { action: "list" }` 从开始菜单读应用，按名称排序，回包带 `name`、`appId` 与 `kind`（`exe`、`uwp`、`shell`）。`query` 按名称或 AppID 过滤，`limit` 默认 50、上限 200，清单缓存 60 秒，`refresh: true` 跳过缓存。
-
-`pcwork_apps { action: "launch", app: "记事本" }` 按 AppID、精确名称、子串的顺序找应用；命中多个不同 AppID 时回 `app_ambiguous` 和候选，改用 AppID 指定。启动只支持独立桌面；绝对路径的应用直接启动，其余走 `shell:AppsFolder`，失败时再试 AUMID。单实例程序同样要 `ackRisk`。
+- 列表：`pcwork_apps { action: "list" }` 从开始菜单读应用，按名称排序，回包带 `name`、`appId` 与 `kind`（`exe`、`uwp`、`shell`）。`query` 按名称或 AppID 过滤，`limit` 默认 50、上限 200，清单缓存 60 秒，`refresh: true` 跳过缓存。
+- 启动：`pcwork_apps { action: "launch", app: "记事本" }` 按 AppID、精确名称、子串的顺序找应用；命中多个不同 AppID 时回 `app_ambiguous` 和候选，改用 AppID 指定。启动只支持独立桌面；绝对路径的应用直接启动，其余走 `shell:AppsFolder`，失败时再试 AUMID。单实例程序同样要 `ackRisk`。
 
 ## 多步操作
 
@@ -114,15 +128,18 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 需要按中间结果分支或循环 | 写代码，不要用批量调用或 `pcwork_ui_steps` |
 | 五六步以上的界面任务 | `pcwork_task`，管理步数预算、历史与完成证据 |
 
-单元素状态用 `pcwork_ui get` 或 `wait` 读，比每次重读整棵树便宜；`pcwork_ui_steps` 里 `get` 配 `tryMs` 可以轮询，`wait` 步只是等待，不碰界面。
-
-`pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
+- 单元素状态用 `pcwork_ui get` 或 `wait` 读，比每次重读整棵树便宜；`pcwork_ui_steps` 里 `get` 配 `tryMs` 可以轮询，`wait` 步只是等待，不碰界面。
+- `pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
 
 ## 命令行
 
-`pcwork_exec` 在独立桌面里起一个进程。启动带窗口的程序后命令很快以 `exitCode: 0` 结束只说明启动器退出了，GUI 程序仍在独立桌面里运行：确认窗口用 `pcwork_ui probe` 或截取画面，结束它就在界面里关窗或结束对应进程。`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "pwsh"` 改用 `pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入，需要独立桌面里装了 PowerShell 7，缺了不会退回 5.1。`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
+`pcwork_exec` 在独立桌面里起一个进程。启动带窗口的程序后命令很快以 `exitCode: 0` 结束只说明启动器退出了，GUI 程序仍在独立桌面里运行：确认窗口用 `pcwork_ui probe` 或截取画面，结束它就在界面里关窗或结束对应进程。
 
-本机的 `pwsh -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "pwsh"` 走 stdin，不要改用 `-EncodedCommand`。
+- `shell`：`cmd` 的命令文本交给 `cmd /d /s /c`；`shell: "pwsh"` 改用 `pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -`，脚本经 stdin 传入，需要独立桌面里装了 PowerShell 7，缺了不会退回 5.1。
+- 参数：`cwd` 只在目录存在时生效，`timeoutMs` 钳在 1 秒到 `execTimeoutMs` 之间。
+
+> [!NOTE]
+> 本机的 `pwsh -EncodedCommand` 会挂死（宿主直接跑也一样，30 秒无输出）。`shell: "pwsh"` 走 stdin，不要改用 `-EncodedCommand`。
 
 ### 高危命令预筛
 
@@ -132,49 +149,42 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 - 结束 PCWork 自己的进程：`pcwork-sidecar`、`pcwork-session-ctl`、`pcwork-helper`、`pcwork-stream`、`pcwork-viewer`、`pcwork-desktop`、`pcwork-launch`。它们的 pid 插件拿不到，只按映像名比对。
 - 关机与系统关键进程：`shutdown` 的关机类开关、`logoff`、`Restart-Computer`、`Stop-Computer`，以及结束 `winlogon`、`csrss`、`lsass`、`services`、`smss`、`wininit`、`dwm`，这些会让 Windows 注销、重启或蓝屏。
 
-回包带 `ok: false`、`category`、`detail`、命中的 `matched`，以及生效的 `protected` 清单：宿主那一项带 pid，其余只有映像名。`cmd /c`、`powershell -Command`、`call` 这类包装会先剥开再判；`pcwork_ui_steps` 里的 exec 步骤走同一道判定，命中时这一步失败，后面的步骤按 `stopOnError` 处理。
-
-它不是安全边界：编码后的脚本、自己下载的工具、`Get-Process | Stop-Process` 这类写法都绕得过去。挡的是顺手结束宿主或关机这类事故。
-
-降权不是替代方案：低完整性令牌下构建与安装写不了目标目录，exec 一直在会话自己的令牌下跑。
-
-`launch` 对可直接执行的文件（`.exe` / `.cmd` / `.bat`）走 `CreateProcess`，只有 `shell:AppsFolder\…` 这类 shell 目标才走 `ShellExecute`。子会话里没有可用的 shell 时 `ShellExecute` 会一直等下去。
+- 回包带 `ok: false`、`category`、`detail`、命中的 `matched`，以及生效的 `protected` 清单：宿主那一项带 pid，其余只有映像名。
+- `cmd /c`、`powershell -Command`、`call` 这类包装会先剥开再判；`pcwork_ui_steps` 里的 exec 步骤走同一道判定，命中时这一步失败，后面的步骤按 `stopOnError` 处理。
+- 它不是安全边界：编码后的脚本、自己下载的工具、`Get-Process | Stop-Process` 这类写法都绕得过去。挡的是顺手结束宿主或关机这类事故。
+- 降权不是替代方案：低完整性令牌下构建与安装写不了目标目录，exec 一直在会话自己的令牌下跑。
+- `launch` 对可直接执行的文件（`.exe` / `.cmd` / `.bat`）走 `CreateProcess`，只有 `shell:AppsFolder\…` 这类 shell 目标才走 `ShellExecute`。子会话里没有可用的 shell 时 `ShellExecute` 会一直等下去。
 
 ### 提权执行
 
-`pcwork_exec { elevated: true }` 用管理员完整令牌执行命令。通道是已安装的 `pcwork-launch` 服务：它取当前会话用户的链接令牌，在同一个子会话里创建 High 进程，不弹 UAC。回包带 `elevated: true` 与实际的 `il`；启动器没装时回 `elevated_unavailable`。
-
-投递前核对目标会话不是用户此刻的桌面会话：对不上回 `session_is_host_desktop`，宿主会话未知回 `host_session_unknown`，两种都不起进程。老启动器不报宿主会话，升级后要先重装一次启动器。
-
-应用自己触发的 UAC 提示出现在发起提权的那个会话的 Winlogon 桌面上：控制台会话里的提权在主桌面显示，独立桌面里的提权在独立桌面显示，两边互不可见。子会话里的 UAC 出现时，预览面会盖一层安全桌面，可以移动鼠标、点击和输入；控制台会话的 UAC 由用户在主桌面处理。`pcwork_snapshot` 在子会话 UAC 活动期间优先返回这一帧。
+- 通道：`pcwork_exec { elevated: true }` 用管理员完整令牌执行命令。通道是已安装的 `pcwork-launch` 服务：它取当前会话用户的链接令牌，在同一个子会话里创建 High 进程，不弹 UAC。回包带 `elevated: true` 与实际的 `il`；启动器没装时回 `elevated_unavailable`。
+- 会话核对：投递前核对目标会话不是用户此刻的桌面会话。对不上回 `session_is_host_desktop`，宿主会话未知回 `host_session_unknown`，两种都不起进程。老启动器不报宿主会话，升级后要先重装一次启动器。
+- UAC 提示位置：应用自己触发的 UAC 提示出现在发起提权的那个会话的 Winlogon 桌面上。控制台会话里的提权在主桌面显示，独立桌面里的提权在独立桌面显示，两边互不可见。子会话里的 UAC 出现时，预览面会盖一层安全桌面，可以移动鼠标、点击和输入；控制台会话的 UAC 由用户在主桌面处理。`pcwork_snapshot` 在子会话 UAC 活动期间优先返回这一帧。
 
 ### 高权限窗口输入
 
-前台窗口属于 High 进程时，普通 helper 的 `SendInput` 会被 UIPI 丢掉：调用回成功，桌面没有反应。插件会自动改走会话内的 High 中继，回包里的 `channel` 是 `high`。目标点落在提权窗口上的点击与滚轮同样改走这条通道；纯移动光标不受目标窗口影响，只有前台是提权窗口时才换通道。
-
-`pcwork_input { elevated: true }` 强制走这条通道，用于任务管理器这类高完整性窗口。首次调用会在子会话里起一个常驻中继，之后输入经文件队列投递。中继在每条命令前核对桌面：只要当前桌面上出现别的会话的窗口，就回 `elevated_input_wrong_session`，不发出任何键鼠；子会话没有前台窗口时回 `elevated_input_no_foreground`。
+- 自动切换：前台窗口属于 High 进程时，普通 helper 的 `SendInput` 会被 UIPI 丢掉，调用回成功，桌面没有反应。插件会自动改走会话内的 High 中继，回包里的 `channel` 是 `high`。目标点落在提权窗口上的点击与滚轮同样改走这条通道；纯移动光标不受目标窗口影响，只有前台是提权窗口时才换通道。
+- 强制通道：`pcwork_input { elevated: true }` 强制走这条通道，用于任务管理器这类高完整性窗口。首次调用会在子会话里起一个常驻中继，之后输入经文件队列投递。中继在每条命令前核对桌面：只要当前桌面上出现别的会话的窗口，就回 `elevated_input_wrong_session`，不发出任何键鼠；子会话没有前台窗口时回 `elevated_input_no_foreground`。
 
 ### UAC 安全桌面
 
-`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画和接管页都订阅这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
-
-安全桌面上没有普通 helper 的输入桌面，所以 `pcwork_input` 的 `move`、`click`、`type` 在 UAC 活动期间都改走这个 helper，回包里的 `channel` 是 `secure`；UAC 关闭后自动回到普通通道。
-
-媒体通道在安全桌面出现或消失时可能停帧。接管页和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
-
-安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接管票据，两者都没有时回 403。
-
-这条桥只覆盖 UAC 同意窗口。锁屏、安全选项（Ctrl+Alt+Del）和登录界面不在范围内。
+- 监视范围：`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。
+- 抓帧：某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画和接管页都订阅这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
+- 输入：安全桌面上没有普通 helper 的输入桌面，所以 `pcwork_input` 的 `move`、`click`、`type` 在 UAC 活动期间都改走这个 helper，回包里的 `channel` 是 `secure`；UAC 关闭后自动回到普通通道。
+- 停帧恢复：媒体通道在安全桌面出现或消失时可能停帧。接管页和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
+- 端点权限：安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接管票据，两者都没有时回 403。
+- 范围：这条桥只覆盖 UAC 同意窗口。锁屏、安全选项（Ctrl+Alt+Del）和登录界面不在范围内。
 
 ### 后台任务
 
-`run_in_background: true` 立即返回 `kind: "background"` 与 `jobId`，`stdout`、`stderr` 为空，命令继续运行。输出用宿主 `job_output` 按 `jobId` 读取，结束用 `job_kill`；日志写在 `stateDir/exec/<id>/out.log` 与 `err.log`，回包同时带 `stdoutLogPath`、`stderrLogPath`。宿主没有 jobs 服务时退回前台执行，`note` 说明原因。
-
-前台命令到 `timeoutMs` 仍在运行时，`execPromoteOnTimeout` 为真（默认）且宿主有 jobs 的话，进程不杀，工具返回 `kind: "promoted"` 与 `jobId`，之后的输出从命令开头完整可读。关掉 `execPromoteOnTimeout` 则维持旧行为：按进程树结束，回 `timedOut: true`。
+- 启动：`run_in_background: true` 立即返回 `kind: "background"` 与 `jobId`，`stdout`、`stderr` 为空，命令继续运行。输出用宿主 `job_output` 按 `jobId` 读取，结束用 `job_kill`；日志写在 `stateDir/exec/<id>/out.log` 与 `err.log`，回包同时带 `stdoutLogPath`、`stderrLogPath`。宿主没有 jobs 服务时退回前台执行，`note` 说明原因。
+- 超时转入后台：前台命令到 `timeoutMs` 仍在运行时，`execPromoteOnTimeout` 为真（默认）且宿主有 jobs 的话，进程不杀，工具返回 `kind: "promoted"` 与 `jobId`，之后的输出从命令开头完整可读。关掉 `execPromoteOnTimeout` 则维持旧行为：按进程树结束，回 `timedOut: true`。
 
 ### 截断与 spill
 
-`execMaxBytes` 限制回包里每路保留的字节数；超出的部分继续读走以免管道堵塞，但不再进回包。`stdoutTruncated`、`stderrTruncated` 分别表示两路是否被裁，`truncated` 是两者之或。被裁掉的尾部写到 `stateDir/exec/<id>.out.spill` 与 `.err.spill`，真的写出文件时回包带 `stdoutSpillPath`、`stderrSpillPath`；spill 按 `execSpillKeep` 条数保留。
+- `execMaxBytes` 限制回包里每路保留的字节数；超出的部分继续读走以免管道堵塞，但不再进回包。
+- `stdoutTruncated`、`stderrTruncated` 分别表示两路是否被裁，`truncated` 是两者之或。
+- 被裁掉的尾部写到 `stateDir/exec/<id>.out.spill` 与 `.err.spill`，真的写出文件时回包带 `stdoutSpillPath`、`stderrSpillPath`；spill 按 `execSpillKeep` 条数保留。
 
 ### 与 ops_bash 的字段对照
 
@@ -238,17 +248,29 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 | 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
 | 4 | 截取画面 + 坐标 | 画布、自绘界面、老程序，以及前三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
 
-CDP 的用法：`pcwork_browser` 回包带 `cdpUrl`、`attachCommand` 与 `attachNote`，照 `attachCommand` 接上后，把整段流程一次跑完；`attachNote` 写明连接之后怎么继续，以及只用 `pcwork_snapshot` 与 `pcwork_input` 做像素操作时不需要 `attachCommand`。端口以回包为准，用户自己的 Chrome 常常占着 9333。驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
+### CDP
 
-UIA 先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
+`pcwork_browser` 回包带 `cdpUrl`、`attachCommand` 与 `attachNote`，照 `attachCommand` 接上后，把整段流程一次跑完；`attachNote` 写明连接之后怎么继续，以及只用 `pcwork_snapshot` 与 `pcwork_input` 做像素操作时不需要 `attachCommand`。端口以回包为准，用户自己的 Chrome 常常占着 9333。
 
-`tree` 按节点深度缩进，可操作节点行首带 `*`，默认不输出矩形；一页默认 8000 字符，末尾给下一页的 `offset`，`limit` 可在 1000-40000 之间调。要按矩形做像素点击时传 `compact: false`。`query` 只回匹配节点，`count` 是访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的匹配行数。不可见节点（`IsOffscreen` 或哨兵矩形）默认过滤，回包带 `filteredOffscreen` 说明隐藏了几个；要检查隐藏控件时传 `includeOffscreen: true`，这些行末尾标 `offscreen`。节点还带 `ck`（Toggle 状态，`"mixed"` 为不确定）、`sel`（是否选中）、`exp`（是否展开）与 `rv`（RangeValue 数值），用于增量与动作效果比较。
+驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
 
-`tree` 的节点带 `cut` 与 `cc` 时表示该节点还有未展开的子级，回包同时给 `cut` 总数与 `complete=false`。用 `root: "<token>"` 从该节点下钻，只遍历它的子树；`root` 失效时回退整窗并带 `degraded=true`。同一窗口、同一 `query` / `depth` / `maxNodes` / `root` 连续读取可传 `since: "latest"` 或上次的 snapshot id，只回 `+` 新增、`~` 变化、`-` 删除三类行，`sinceStatus` 说明是否降级为全量读。
+### UIA
 
-UIA 语义点击走元素引用，`click`、`dblclick`、`focus`、`select` 分别对应默认动作、双击、聚焦与选中；`click` 不再拿 `ExpandCollapse` 兜底。动作前会重新读一次元素矩形并检查可见性，元素失效回 `stale_ref`，不可见回 `offscreen`，不再用旧矩形点偏。它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用动作前的当前矩形，`mode` 一定要看：`invoke` / `value` / `focus` / `select` 可靠，`pixel` 只当兜底。
+先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
 
-`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value`、`patterns`，以及元素支持的状态：`checked`（Toggle 的 On/Off，Indeterminate 时改给 `toggleState: "indeterminate"`）、`selected`（SelectionItem）、`expanded`（ExpandCollapse）与 `rangeValue`（RangeValue）；token 对不上回 `unresolved`，元素已失效回 `stale_ref`，两种都带 `detail` 与 `hint`。`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
+#### 界面树
+
+- 缩进与分页：`tree` 按节点深度缩进，可操作节点行首带 `*`，默认不输出矩形；一页默认 8000 字符，末尾给下一页的 `offset`，`limit` 可在 1000-40000 之间调。要按矩形做像素点击时传 `compact: false`。
+- 查询与过滤：`query` 只回匹配节点，`count` 是访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的匹配行数。不可见节点（`IsOffscreen` 或哨兵矩形）默认过滤，回包带 `filteredOffscreen` 说明隐藏了几个；要检查隐藏控件时传 `includeOffscreen: true`，这些行末尾标 `offscreen`。节点还带 `ck`（Toggle 状态，`"mixed"` 为不确定）、`sel`（是否选中）、`exp`（是否展开）与 `rv`（RangeValue 数值），用于增量与动作效果比较。
+- 截断与增量：`tree` 的节点带 `cut` 与 `cc` 时表示该节点还有未展开的子级，回包同时给 `cut` 总数与 `complete=false`。用 `root: "<token>"` 从该节点下钻，只遍历它的子树；`root` 失效时回退整窗并带 `degraded=true`。同一窗口、同一 `query` / `depth` / `maxNodes` / `root` 连续读取可传 `since: "latest"` 或上次的 snapshot id，只回 `+` 新增、`~` 变化、`-` 删除三类行，`sinceStatus` 说明是否降级为全量读。
+
+#### 元素动作
+
+- 语义点击：UIA 语义点击走元素引用，`click`、`dblclick`、`focus`、`select` 分别对应默认动作、双击、聚焦与选中；`click` 不再拿 `ExpandCollapse` 兜底。动作前会重新读一次元素矩形并检查可见性，元素失效回 `stale_ref`，不可见回 `offscreen`，不再用旧矩形点偏。它和 `tree` 之间只保留最近 4 份快照，更早的 token 会回 `snapshot_expired`。像素回退用动作前的当前矩形，`mode` 一定要看：`invoke` / `value` / `focus` / `select` 可靠，`pixel` 只当兜底。
+- 单元素读取：`get` 读单个元素的 `name`、`type`、`aid`、`enabled`、`offscreen`、`rect`、`value`、`patterns`，以及元素支持的状态：`checked`（Toggle 的 On/Off，Indeterminate 时改给 `toggleState: "indeterminate"`）、`selected`（SelectionItem）、`expanded`（ExpandCollapse）与 `rangeValue`（RangeValue）；token 对不上回 `unresolved`，元素已失效回 `stale_ref`，两种都带 `detail` 与 `hint`。
+- 等待：`wait` 按 `predicate`（`exists` / `enabled` / `visible` / `offscreen` / `value` / `name`）轮询到 `timeoutMs`，回 `satisfied` 与 `actual`，不重读整棵树。
+
+### 通道建议
 
 `pcwork_route` 按静态特征、一次 probe 与历史成功率给建议。拿不准时先问它，不要靠记忆猜。配方记在 `stateDir/recipes/<app>.json`，优先级高于静态表；`record` 要带 `target` 与 `channel`，`target` 同时是配方键。
 
@@ -285,7 +307,5 @@ pcwork_input launch（CreateProcess）         612 ms
 慢在回合数，不在 I/O。像素通道每做一步都要先看一眼图才知道下一步点哪里，N 步就是 N 次推理；有稳定引用之后，整段流程能写成一个脚本一次跑完。
 
 </details>
-
----
 
 返回 [README](../README.md)。

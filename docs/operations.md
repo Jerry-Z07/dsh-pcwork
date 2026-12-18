@@ -2,17 +2,24 @@
 
 打不开独立桌面、名额被占用、启动器服务，以及独立桌面的使用限制。
 
-返回 [README](../README.md) 查看安装与工具概览。常见安装与凭据问题见 [常见问题](faq.md)。
+## 目录
+
+- [打不开独立桌面](#打不开独立桌面)
+- [启动器服务](#启动器服务)
+- [会话帧率上限](#会话帧率上限)
+- [名额被占用](#名额被占用)
+- [日志](#日志)
+- [使用限制](#使用限制)
 
 ## 打不开独立桌面
 
-先看侧栏面板的状态卡，它会写当前缺什么、下一步点哪个按钮。已经装好但打开失败时，按顺序看下面几项。
+先看侧栏面板的状态卡，它会写当前缺什么、下一步点哪个按钮。已经装好但打开失败时，按顺序核对以下内容。
 
 ### 启动器服务
 
 PCWork 用一个 Windows 后台服务把程序送进独立桌面。服务名 `pcwork-launch`，装在 `%ProgramData%\PCWork\bin`，通过命名管道 `\\.\pipe\pcwork-launch` 接收请求。
 
-面板的「安装并开启」和「更新启动器」会处理安装与升级；也可以手工运行：
+面板的「安装并开启」和「更新启动器」会处理安装与升级；也可以手工运行（在 `%ProgramData%\PCWork\bin` 下执行，之后不再赘述）：
 
 ```text
 pcwork-launch.exe --install
@@ -21,25 +28,34 @@ pcwork-launch.exe --uninstall
 pcwork-launch.exe --status
 ```
 
-`--status` 会给出下一步：没装过用 `--install`；装了但已停止用 `--repair`；在跑但管道不通，先重试再 `--repair`；能力列表缺 `spawn`，用 `--install` 更新。服务意外退出时，Windows 会按 5 秒、10 秒、30 秒的间隔重启。安装与修复会把崩溃转储登记到 `%ProgramData%\PCWork\dumps`，只有未处理异常才生成转储。
+- `--status` 会给出下一步：没装过用 `--install`；装了但已停止用 `--repair`；在跑但管道不通，先重试再 `--repair`；能力列表缺 `spawn`，用 `--install` 更新。
+- 服务意外退出时，Windows 会按 5 秒、10 秒、30 秒的间隔重启。
+- 安装与修复会把崩溃转储登记到 `%ProgramData%\PCWork\dumps`，只有未处理异常才生成转储。
 
 ### 会话帧率上限
 
-面板的安装与更新会先弹确认框，其中「把远程会话帧率上限提高到 60 fps」默认勾选。勾选后安装器在 `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations` 下写 `DWMFRAMEINTERVAL = 15`（十进制毫秒），远程会话的合成上限从 30 fps 提到 60 fps。注册表里已有这个值时勾选框锁住，安装器也不覆盖；卸载时只删除安装器自己写的那一次。写入后要重启电脑才生效。
+面板的安装与更新会先弹确认框，其中「把远程会话帧率上限提高到 60 fps」默认勾选。
 
+> [!WARNING]
+> 此项修改会影响全局 RDP 会话的帧率上限。
+
+- 勾选后安装器在 `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations` 下写 `DWMFRAMEINTERVAL = 15`（十进制毫秒），远程会话的合成上限从 30 fps 提到 60 fps。
+- 注册表里已有这个值时勾选框锁住，安装器也不覆盖；卸载时只删除安装器自己写的那一次。
+- 写入后要重启电脑才生效。
 手工执行时加 `--frame-rate-boost`：
 
 ```text
 pcwork-launch.exe --install --frame-rate-boost
 ```
 
-
 ### 名额被占用
 
 Windows 同时只允许一个子会话。远程控制软件、另一个用户或残留会话占着名额时，打开会失败：
 
-- `child_session_occupied`：名额正被别的程序或用户占用，也可能是自己在设置页的「高级」选项卡打开「关闭时保留子会话」（`keepSessionWhenClosed`）留下的断开会话。先断开或关闭占用方；自己留下时用 `pcwork-session-ctl.exe logoff --expect <会话号> --wait-ms 15000` 注销。
-- `child_session_ghost`：会话表里查不到占用方，但名额还没释放。重启电脑后再试。
+| 原因码 | 含义与处理 |
+| --- | --- |
+| `child_session_occupied` | 名额正被别的程序或用户占用，也可能是自己在设置页的「高级」选项卡打开「关闭时保留子会话」（`keepSessionWhenClosed`）留下的断开会话。先断开或关闭占用方；自己留下时用 `pcwork-session-ctl.exe logoff --expect <会话号> --wait-ms 15000` 注销。 |
+| `child_session_ghost` | 会话表里查不到占用方，但名额还没释放。重启电脑后再试。 |
 
 在设置页的「高级」选项卡打开「强制关闭被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
 
@@ -47,7 +63,12 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 
 ### 日志
 
-日志在 `<stateDir>/logs`。`sidecar.log` 记录子会话建立过程，`helper-*.log` 记录独立桌面里的桌面服务。把日志和面板上的错误码一起提供，便于定位。日志字段与判读见[本地开发](development.md#子会话建立失败)。
+日志在 `<stateDir>/logs`。
+
+- `sidecar.log` 记录子会话建立过程。
+- `helper-*.log` 记录独立桌面里的桌面服务。
+
+把日志和面板上的错误码一起提供，便于定位。日志字段与判读见[本地开发](development.md#子会话建立失败)。
 
 ## 使用限制
 
@@ -74,8 +95,6 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 - 子会话里的浏览器继承同一份 HKCU 代理设置。`ProxyServer=127.0.0.1:80` 不可用时会 `net::ERR_TUNNEL_CONNECTION_FAILED`，需要单独给 `--proxy-server` 或 `--no-proxy-server`。
 - 浏览器运行在子会话里，注销子会话会一起结束它；`pcwork_browser close` 先发 WM_CLOSE，让 Chrome 正常退出刷 profile，退不掉才强杀进程树。
 
----
-
-测试与原生构建见[本地开发](development.md)。
+测试与原生构建见[本地开发](development.md)。常见安装与凭据问题见 [常见问题](faq.md)。
 
 返回 [README](../README.md)。

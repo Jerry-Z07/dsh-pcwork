@@ -1,27 +1,30 @@
 # 常见问题
 
-安装、使用、系统与凭据的常见问题。
+安装、使用、系统与凭据的常见问题。安装步骤与工具概览见 [README](../README.md)。
 
-返回 [README](../README.md) 查看安装与工具概览。
+## 目录
+
+- [安装](#安装)
+- [使用](#使用)
+- [系统](#系统)
+- [凭据](#凭据)
 
 ## 安装
 
 ### 安装后提示缺少原生程序
 
-面板提示缺少原生程序，通常是插件安装不完整。状态里会写 `binaries_missing` 和缺失的文件名。重新安装插件：
-
-```bash
-dsh plugin --profile web remove dsh-pcwork
-dsh plugin --profile web add dsh-pcwork
-```
-
+面板提示缺少原生程序，通常是插件安装不完整。状态里会写 `binaries_missing` 和缺失的文件名，重新安装插件即可。
 npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才需要先构建，见 README 的[构建](../README.md#构建)。
 
 ### 「安装并开启」会对系统做什么
 
 会打开 Windows 的远程桌面服务，并安装启动器服务，让 PCWork 能在本机创建独立桌面。Windows 防火墙默认仍拦外部 3389，外部连不进来。
 
-具体会：把启动器装到 `%ProgramData%\PCWork\bin`，把 `TermService` 设为自动启动，并写 `fDenyTSConnections=0`。
+具体会：
+
+- 把启动器装到 `%ProgramData%\PCWork\bin`。
+- 把 `TermService` 设为自动启动。
+- 写 `fDenyTSConnections=0`。
 
 ### 面板里没有「安装并开启」或「更新启动器」按钮
 
@@ -43,7 +46,9 @@ npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才
 
 默认 Agent 停止操作 5 分钟后，PCWork 会自动关闭独立桌面，释放 Windows 子会话。状态牌会显示自动关闭倒计时；后台命令还在跑时不会关。重新打开即可。
 
-要改时长，在设置菜单的 PCWork 项目里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。只这一次要跨过空闲窗口，让 Agent 调 `pcwork_session renew` 续期。见[配置项](configuration.md#子会话与租约)。
+要改时长，在设置菜单的 PCWork 项目里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。
+
+只这一次要跨过空闲窗口，让 Agent 调 `pcwork_session renew` 续期。见[配置项](configuration.md#子会话与租约)。
 
 ### 远程控制软件连上后看不到自己的桌面
 

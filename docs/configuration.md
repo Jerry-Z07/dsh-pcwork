@@ -2,21 +2,34 @@
 
 设置菜单改常用的桌面模式、画面、尺寸与会话时长，「高级」选项卡放浏览器、子会话策略与凭据。「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
 
-返回 [README](../README.md) 查看安装与工具概览。
+## 目录
+
+- [设置](#设置)
+- [配置项](#配置项)
+- [HTTP API](#http-api)
+- [生命周期](#生命周期)
+- [埋点](#埋点)
+- [画质与带宽](#画质与带宽)
 
 ## 设置
 
-桌面模式、画面编码、帧率、画面尺寸、预览比例、画中画、预览传输、桌面尺寸、空闲自动关闭与单次续期上限在设置菜单（默认快捷键 `Ctrl+Alt+,`）的 PCWork 项目「基础」选项卡里改，改动后可以逐项恢复默认。
-「高级」选项卡放浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道、登录密码与密码环境变量。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
+设置菜单默认快捷键 `Ctrl+Alt+,`，入口在 DSH 设置菜单的 PCWork 项目里。
 
-- 保存后立刻写入 profile，不用重启宿主；各选项的生效时机见下面几条。
+- 「基础」选项卡：桌面模式、画面编码、帧率、画面尺寸、预览比例、画中画、预览传输、桌面尺寸、空闲自动关闭与单次续期上限，改动后可以逐项恢复默认。
+- 「高级」选项卡：浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道、登录密码与密码环境变量。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
+
+各项的生效时机：
+
+- 保存后立刻写入 profile，不用重启宿主。
 - 空闲自动关闭与单次续期上限保存后立即作用于当前会话；空闲自动关闭为 `0` 时不会自动关闭。
 - 画面编码、帧率、画面尺寸改动会重启预览编码；会话没开时先记下，下次打开时采用。
 - 预览比例只改变预览外框，保存后立即生效，不重启编码。
 - 预览传输决定怎么接画面：自动先试 WebRTC，连不上改用 WebCodecs；本机连接时 WebCodecs 少一层抖动缓冲，延迟更低。重新打开预览生效。
 - 桌面模式决定观看与接管走哪条路：窗口模式用原生观看端，预览页、画中画与预览传输不出现；网页模式在浏览器里看预览页、画中画与接管页。保存后下一次开窗生效。
 - 桌面尺寸选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
-- 设置页只在配置里有唯一的 `pcwork` 条目（包名 `dsh-pcwork`）时出现。
+
+> [!NOTE]
+> 设置页只在配置里有唯一的 `pcwork` 条目（包名 `dsh-pcwork`）时出现。
 
 ## 配置项
 
@@ -161,7 +174,15 @@
 | `POST /pcwork/api/snapshot` | 截取一帧落盘，返回 `{ path, width, height, sessionId, capturedAt, url }` |
 | `GET /pcwork/api/snapshot/latest` | 最近一次截取的画面（PNG，带 `x-pcwork-captured-at`），没截取过就 404 |
 
-失败一律是 `{"error":{"code":"…","message":"…"}}`。常见错误码：`unauthorized` / `forbidden`（认证）、`invalid_request`（400）、`method_not_allowed`（405）、`unknown_endpoint` / `snapshot_missing`（404）、`session_closed` / `helper_unavailable`（409）、`credential_unavailable` / `preview_unavailable`（503）、`platform_unsupported`（501）。
+失败一律是 `{"error":{"code":"…","message":"…"}}`。常见错误码：
+
+- `unauthorized` / `forbidden`：认证失败。
+- `invalid_request`：400。
+- `method_not_allowed`：405。
+- `unknown_endpoint` / `snapshot_missing`：404。
+- `session_closed` / `helper_unavailable`：409。
+- `credential_unavailable` / `preview_unavailable`：503。
+- `platform_unsupported`：501。
 
 ## 生命周期
 
@@ -172,15 +193,32 @@
 5. `pcwork_session close`：断开 helper，删登录项，停流进程，关会话服务，注销子会话，释放租约。
 6. 没有用户调用 `close` 时宿主兜底：`idleCloseSeconds`（默认 300 秒）内没有宿主活动就自动执行第 5 步。`pcwork_session renew` 可以把这条兜底的截止时间往后推，单次上限 `idleRenewMaxSeconds`；续期只推迟自动注销，不改变让位规则，也不会缩短之后的普通活动。
 
-全局只允许一个活跃子会话。只调用 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。租约从 `open` 到 `close` 任务级独占，其他 Agent 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。`desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
+全局只允许一个活跃子会话。只调用 `Disconnect` 会留下 `Disc` 空闲会话并一直占着名额，必须 `WTSLogoffSession` 才释放。
 
-桌面归别的对话时，`pcwork_session close` 默认不动它，回 `desktop_busy`，`details.holder` 给出占用者的对话标题与宿主；要关得显式带 `force: true`，它会注销持有者的子会话并打断那个对话正在做的事。面板在占用状态下只保留关闭按钮，确认框写明关的是谁的桌面。租约里没有活持有者（进程已退出、心跳过期）时不需要 `force`，直接收回。
+- 租约从 `open` 到 `close` 任务级独占，其他 Agent 的 `open` 在 `slotWaitMs` 内拿不到就报 `desktop_busy`，错误里带当前持有者、队位与重试间隔。
+- 心跳 5 秒一次，30 秒没续算失联，但失联不等于可以夺：持有者可能只是在跑长命令。
+- `desktop: "main"` 不参与租约，名额被其他程序占着时照样能用。
 
-`keepSessionWhenClosed=true` 只用于排障。`close` 仍然让会话服务退出，但不调用 `WTSLogoffSession`，被保留的子会话停在断开状态并继续占用唯一名额。插件不会在下次 `open` 时重连它，名额预检会报 `child_session_occupied`；恢复需要用户注销该会话，把选项改回 `false` 只影响之后的 `close`。
+桌面归别的对话时：
+
+- `pcwork_session close` 默认不动它，回 `desktop_busy`，`details.holder` 给出占用者的对话标题与宿主。要关得显式带 `force: true`，它会注销持有者的子会话并打断那个对话正在做的事。
+- 面板在占用状态下只保留关闭按钮，确认框写明关的是谁的桌面。
+- 租约里没有活持有者（进程已退出、心跳过期）时不需要 `force`，直接收回。
+
+`keepSessionWhenClosed=true` 只用于排障：
+
+- `close` 仍然让会话服务退出，但不调用 `WTSLogoffSession`，被保留的子会话停在断开状态并继续占用唯一名额。
+- 插件不会在下次 `open` 时重连它，名额预检会报 `child_session_occupied`；恢复需要用户注销该会话，把选项改回 `false` 只影响之后的 `close`。
 
 ## 埋点
 
-每次工具调用往 `metricsFile` 追加一行 JSON（`metricsEnabled: false` 关掉）。字段：`ts` / `tool` / `action` / `ok` / `ms`，失败时带 `error`（原因码）、`detail`（错误说明）、`details`（结构化上下文）与 `stack`；能确定的再加 `channel` / `app` / `mode`，`probe` 命中缓存时还有 `cached: true`。工具正常返回失败信封时也记 `ok: false`，不会记成成功。写完就返回，不拖慢调用；调用本身失败也照样记一行。
+每次工具调用往 `metricsFile` 追加一行 JSON，`metricsEnabled: false` 可关掉。
+
+- 固定字段：`ts` / `tool` / `action` / `ok` / `ms`。
+- 失败时加 `error`（原因码）、`detail`（错误说明）、`details`（结构化上下文）与 `stack`。
+- 能确定的再加 `channel` / `app` / `mode`，`probe` 命中缓存时还有 `cached: true`。
+- 工具正常返回失败信封时也记 `ok: false`，不会记成成功。
+- 写完就返回，不拖慢调用；调用本身失败也照样记一行。
 
 <details>
 <summary>查询示例</summary>
@@ -200,7 +238,11 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 
 ## 画质与带宽
 
-面板按 `streamCodec` 和当前 GPU 选择编码后端。NVENC 可用的 H.264/HEVC/AV1 都走 GPU 零拷贝链路：WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。NVENC 启动失败时先试 Intel oneVPL 直连（`libvpl.dll`，编码表面由运行时分配，每帧在 GPU 内拷贝一次），再给 H.264 试 Microsoft AVC DX12 MFT，都失败则退 ffmpeg；HEVC/AV1 没有 MFT 后备，直接退 ffmpeg，并在 `stream.log` 写明原因。AMD 和软件兜底仍由 ffmpeg 编码，保留 CPU 回读。
+面板按 `streamCodec` 和当前 GPU 选择编码后端。
+
+- NVIDIA：NVENC 可用的 H.264/HEVC/AV1 都走 GPU 零拷贝链路。WGC 或 GDI 画面经 VideoProcessor 转 NV12，直接交给 NVENC（`nvEncodeAPI64.dll`）。
+- NVENC 启动失败：先试 Intel oneVPL 直连（`libvpl.dll`，编码表面由运行时分配，每帧在 GPU 内拷贝一次），再给 H.264 试 Microsoft AVC DX12 MFT，都失败则退 ffmpeg；HEVC/AV1 没有 MFT 后备，直接退 ffmpeg，并在 `stream.log` 写明原因。
+- AMD 和软件兜底：仍由 ffmpeg 编码，保留 CPU 回读。
 
 | GPU | 编码后端 | 零拷贝 | 说明 |
 | --- | --- | --- | --- |
@@ -209,7 +251,10 @@ cat ~/.dsh/pcwork/metrics.jsonl | jq -s '[.[] | select(.tool=="pcwork_ui" and .a
 | Intel | oneVPL（`*_qsv`） | 是 | 硬件编码，GPU 内拷贝到编码表面 |
 | 无硬件编码器 | `libx264`（ffmpeg） | 否 | 软件编码 |
 
-AMD 的 `*_amf` 走 AMF 直连（`amfrt64.dll` 随驱动安装），Intel 的 `*_qsv` 走 oneVPL 直连。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。CBR 实测：
+AMD 的 `*_amf` 走 AMF 直连（`amfrt64.dll` 随驱动安装），Intel 的 `*_qsv` 走 oneVPL 直连。所有 ffmpeg 路径由 `pcwork-stream` 调 ffmpeg 编码，宿主把编码输出原样转给浏览器。H.264/HEVC 是 Annex-B，AV1 是裸 OBU，都不下发 `description`，由 WebCodecs 按 Annex-B / low-overhead 位流解码。
+
+<details>
+<summary>CBR 实测</summary>
 
 | 编码 | 条件 | 出帧 | 带宽 |
 | --- | --- | --- | --- |
@@ -217,14 +262,20 @@ AMD 的 `*_amf` 走 AMF 直连（`amfrt64.dll` 随驱动安装），Intel 的 `*
 | `hevc_nvenc` | 1280×720、30 fps、8 Mbps | 9 fps（画面变化少） | 0.6–2.3 Mbps |
 | `av1_nvenc` | 1920×1080、60 fps、8 Mbps | 35–45 fps | 4–7 Mbps |
 
-`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC、Intel QSV 与 AMD AMF 走 GPU 直连，失败后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。面板、画中画与接管页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
+</details>
 
-截取画面按需进行。`pcwork_snapshot` 先让独立桌面的 helper 在子会话里 BitBlt 抓一帧，1920×1080 下单次约 30 ms；helper 没连上或抓不到时退回 `/shot.png`，由侧车在控制台会话 `PrintWindow` 抓一帧原始像素再编 PNG，2560×1440 下抓帧约 60 ms、PNG 编码约 15 ms。两条通道都适合取证据读小字，`channel` 字段说明这一帧走的是哪条。预览画面走 WebSocket；WebRTC 与 WebCodecs 的取舍见[设置](#设置)一节的「预览传输」。
+- `auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC、Intel QSV 与 AMD AMF 走 GPU 直连，失败后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。
+- 面板、画中画与接管页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
+
+<details>
+<summary>抓帧与缩放</summary>
+
+截取画面按需进行。`pcwork_snapshot` 先让独立桌面的 helper 在子会话里 BitBlt 抓一帧，1920×1080 下单次约 30 ms；helper 没连上或抓不到时退回 `/shot.png`，由会话服务在控制台会话 `PrintWindow` 抓一帧原始像素再编 PNG，2560×1440 下抓帧约 60 ms、PNG 编码约 15 ms。两条通道都适合取证据读小字，`channel` 字段说明这一帧走的是哪条。预览画面走 WebSocket；WebRTC 与 WebCodecs 的取舍见[设置](#设置)一节的「预览传输」。
 
 `POST /stream` 改编码、帧率或画面尺寸都会重启流进程：WGC 捕获锁死启动时的尺寸，改分辨率只能换进程。GPU 直连路径的分辨率缩放由 VideoProcessor 做，其它路径在 ffmpeg 里做（`-vf scale=W:H:flags=fast_bilinear`），采集仍按桌面原尺寸。抓帧按 `streamFps` 节流，WGC 只在像素变化时出帧，静止桌面没有帧可发；`PreviewStream` 缓存最后一个关键帧，新订阅者加入时先补发它。
 
 采集优先用 WGC；进程令牌为 Low 时 `CreateForMonitor` 会返回 `0x80070005`，自动退回 GDI BitBlt，链路照样出流。GDI 读的是桌面 DC，抓不到 GPU 合成层，WebGL/Canvas 区域会退化成页面背景，帧率也低，只是保底路径。`pcwork-stream` 启动日志里的 `integrity=` 可以直接看出当前是哪一种令牌。
 
----
+</details>
 
 返回 [README](../README.md)。
