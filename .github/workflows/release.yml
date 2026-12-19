@@ -37,12 +37,16 @@ jobs:
           node-version: '24.22.3'
           cache: npm
 
+      - name: 升级 npm 到支持 Trusted Publishing 的版本
+        shell: pwsh
+        run: npm install -g npm@11.21.3
+
       - name: 确认 npm 支持 Trusted Publishing
         shell: pwsh
         run: |
           $version = (npm --version).Trim()
-          if ([version]$version -lt [version]'11.5.1') {
-            throw "npm $version 不支持 Trusted Publishing，需要 11.5.1 或更高版本"
+          if ([version]$version -lt [version]'11.21.0') {
+            throw "npm $version 不支持 Trusted Publishing，需要 11.21.0 或更高版本"
           }
 
       - name: 补齐 .NET Framework 4.7.2 目标包
