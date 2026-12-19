@@ -63,8 +63,18 @@ jobs:
       - name: 发版检查
         run: npm run release:check -- --tagged
 
+      - name: 检查发布环境
+        shell: pwsh
+        run: |
+          Write-Host "node: $(node --version)"
+          Write-Host "npm: $(npm --version)"
+          Write-Host "OIDC url set: $([bool]$env:ACTIONS_ID_TOKEN_REQUEST_URL)"
+          Write-Host "OIDC token set: $([bool]$env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)"
+
       - name: 发布到 npm
         shell: pwsh
+        env:
+          NPM_CONFIG_LOGLEVEL: verbose
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
