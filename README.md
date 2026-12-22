@@ -78,6 +78,8 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 
 2. 在 DSH 侧边栏打开 PCWork，按面板提示完成「设置登录密码」「安装并开启」或「更新启动器」。按钮只在对应项缺失时出现。
 
+   首次打开会出现三步向导：登录密码、管理员安装、选择浏览器方式。浏览器可以选独立桌面里的 Chrome（CDP）、Chrome/Edge 里的 WorkBuddy 或 MiniMax Code 扩展，或已安装的 dsh-browser。扩展模式复用浏览器登录态，只操作本会话创建的标签组；原厂 host 已注册时不覆盖。
+
 > [!TIP]
 > 可以在更新弹窗中勾选勾选「把远程会话帧率上限提高到 60 fps」以获得更好的远程体验，此项会更改注册表，重启电脑后生效。
 
@@ -118,7 +120,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令与等界面不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | 打开、关闭、查看或交给用户操作。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
+| `pcwork_browser` | CDP 模式打开、关闭、查看或交给用户操作；扩展模式支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |

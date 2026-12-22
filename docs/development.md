@@ -78,6 +78,8 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 
 `test/session-keep-session.test.js` 用假会话服务与预置租约覆盖 `keepSessionWhenClosed` 的 `close` 收尾和新实例的 `child_session_occupied`，不启动真实会话控制工具与会话服务。真实断开子会话的状态，以及 `resetSession:false` 与 `_preexistingSessionId` 的重连路径，不在单元测试覆盖范围内，也没有 `test:live` 用例。
 
+`test/browser-ext-*.test.js` 与 `test/browser-mode.test.js` 覆盖浏览器扩展的 native messaging 帧、回环桥、host 安装账本、MiniMax / WorkBuddy 协议与会话隔离；`test/onboarding.test.js` 覆盖首次引导状态机。这些测试不启动真实浏览器、不写注册表；真实 Chrome/Edge 扩展的验收仍需人工完成。
+
 发版前跑 `npm run release:check`：
 
 - 裸跑：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。

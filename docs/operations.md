@@ -95,6 +95,12 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 - 子会话里的浏览器继承同一份 HKCU 代理设置。`ProxyServer=127.0.0.1:80` 不可用时会 `net::ERR_TUNNEL_CONNECTION_FAILED`，需要单独给 `--proxy-server` 或 `--no-proxy-server`。
 - 浏览器运行在子会话里，注销子会话会一起结束它；`pcwork_browser close` 先发 WM_CLOSE，让 Chrome 正常退出刷 profile，退不掉才强杀进程树。
 
+### 浏览器扩展 host 清理
+
+- `browserMode=extension` 时，PCWork 只在原厂 host 不存在的情况下写 `HKCU\Software\Google\Chrome\NativeMessagingHosts` 或 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts` 下自己的条目，指向 `stateDir/browser-ext/` 的 wrapper 和 manifest。原厂注册项和扩展不动。
+- 停用或卸载 PCWork 会删除自己写过的键与文件；如果键已经被别的程序改成另一个路径，只保留不删。
+- 原厂客户端自己的 browser-mcp.exe 或 MiniMax relay 只被当作本机入口调用；PCWork 不替换它们，不杀它们的进程。
+
 测试与原生构建见[本地开发](development.md)。常见安装与凭据问题见 [常见问题](faq.md)。
 
 返回 [README](../README.md)。

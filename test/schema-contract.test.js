@@ -231,11 +231,13 @@ test('pcwork_apps 能列应用与按名称启动，启动只接虚拟桌面', ()
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
 })
 
-test('pcwork_browser 的动作齐全，且能指定桌面', () => {
+test('pcwork_browser 的 CDP 与扩展动作齐全，且能指定桌面', () => {
   const tool = tools.get('pcwork_browser')
-  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['close', 'handoff', 'open', 'resume', 'status'])
+  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), [
+    'click', 'close', 'fill', 'handoff', 'navigate', 'open', 'press', 'resume', 'screenshot', 'scroll', 'snapshot', 'status', 'tabs', 'wait',
+  ])
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
-  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs']) {
+  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs', 'tabId', 'ref', 'text', 'key', 'direction', 'amount', 'selector']) {
     assert.ok(tool.parameters.properties[name], `pcwork_browser 缺少参数 ${name}`)
   }
 })

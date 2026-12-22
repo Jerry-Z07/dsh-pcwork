@@ -123,4 +123,8 @@ PCWork 在 Web GUI 右侧提供侧栏面板、画中画、接管窗口与状态�
 
 </details>
 
+## 首次设置向导
+
+安装后首次打开 PCWork 时会显示三步向导：先填写当前 Windows 账户的登录密码（只存 DPAPI 密文，不是 PIN），再确认一次 UAC 安装启动器，最后选择浏览器方式（独立桌面里的 Chrome、我的浏览器扩展、dsh-browser 或暂不使用）。关闭表示稍后继续；升级前已配置好的用户不重复弹。浏览器方式之后保存到 `browserMode` 与 `browserExtension`。
+
 返回 [README](../README.md)。

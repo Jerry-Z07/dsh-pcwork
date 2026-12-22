@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
-const CHUNK_ORDER = ['shared', 'stream', 'pip', 'panel', 'settings']
+const CHUNK_ORDER = ['shared', 'stream', 'pip', 'panel', 'settings', 'onboarding']
 
 function readClientFile(name) {
   return readFileSync(new URL(`../lib/${name}`, import.meta.url), 'utf8')

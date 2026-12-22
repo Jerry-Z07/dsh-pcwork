@@ -10,7 +10,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | 打开、关闭、查看浏览器，或交给用户接管。默认在独立桌面，`desktop: "main"` 在主桌面里开，`visible: false` 无头。 |
+| `pcwork_browser` | 浏览器操作。CDP 模式打开、关闭、查看浏览器，或交给用户接管；扩展模式还支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
 | `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
@@ -253,6 +253,16 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 `pcwork_browser` 回包带 `cdpUrl`、`attachCommand` 与 `attachNote`，照 `attachCommand` 接上后，把整段流程一次跑完；`attachNote` 写明连接之后怎么继续，以及只用 `pcwork_snapshot` 与 `pcwork_input` 做像素操作时不需要 `attachCommand`。端口以回包为准，用户自己的 Chrome 常常占着 9333。
 
 驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
+
+### 浏览器扩展模式
+
+`browserMode=extension` 时，`pcwork_browser open` 为当前会话创建标签组，之后 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait` 都只操作本会话的标签页。每个 `ownerOf(exec)` 是一个会话；跨会话 `tabId` 回 `tab_not_owned`。`handoff` 把登录或验证码交回用户，`close` 结束会话并收尾自己创建的标签组。
+
+扩展来自 Chrome 或 Edge 商店：WorkBuddy 或 MiniMax Code。原厂客户端或 host 已经存在时使用它自己的入口；没有原厂 host 时 PCWork 写 `HKCU` 的 native messaging 清单，指向插件自带的 Node host。PCWork 不改厂商扩展或原厂注册项。没有连接、断开或协议不兼容时回原因，不自动切换 CDP。
+
+WorkBuddy 的 `browser-mcp.exe` 需要客户端运行的 BrowserProviderRouter 管道；客户端关闭后当前实现回 `extension_not_connected`，不会拿原生 host 的只读管道当入口。MiniMax 的 relay 是扩展拉起的原生 host，客户端关闭后仍可调用。
+
+`browserMode=dsh-browser` 时，用户浏览器由 dsh-browser 的 `browser_*` 工具负责，PCWork 不登记 `browserUse`，也不安装扩展 host；`pcwork_browser` 只保留独立桌面的 CDP 浏览器。dsh-browser 已占用 `browser-native` 而用户选择 PCWork 时会显示 `provider-conflict`，需要先在插件管理停用 dsh-browser。
 
 ### UIA
 
