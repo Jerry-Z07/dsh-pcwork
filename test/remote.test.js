@@ -306,6 +306,27 @@ test('非 JSON / 未知类型 / 二进制 / 超大消息分别按 1008、1008、
   assert.equal(fourth.closed.code, 1009)
 })
 
+test('WebSocket 文本帧直接按原始字节限长并解码中文', (t) => {
+  const frame = Buffer.from(JSON.stringify({ type: 'text', text: '中文😀' }), 'utf8')
+  assert.ok(frame.length > frame.toString('utf8').length)
+
+  const accepted = makeSession({ maxMessageBytes: frame.length })
+  t.after(() => accepted.session.dispose())
+  const viewer = fakeViewer()
+  accepted.session.attachViewer(viewer)
+  viewer.deliver({ type: 'ready' })
+  accepted.source.meta(100, 100)
+  viewer.raw(frame, false)
+  assert.deepEqual(accepted.sink.calls.at(-1), ['text', '中文😀'])
+
+  const rejected = makeSession({ maxMessageBytes: frame.length - 1 })
+  t.after(() => rejected.session.dispose())
+  const oversized = fakeViewer()
+  rejected.session.attachViewer(oversized)
+  oversized.raw(frame, false)
+  assert.equal(oversized.closed.code, 1009)
+})
+
 test('输入令牌桶：超出速率丢弃，时间推进后恢复', (t) => {
   let clock = 0
   const { session, source, sink } = makeSession({ now: () => clock, inputRate: 2 })

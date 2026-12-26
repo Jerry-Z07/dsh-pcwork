@@ -2,7 +2,7 @@
 // 外加一条：/state 轮询不能把会话的空闲计时推后
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { createApiHandler } from '../lib/api.js'
 
 const options = {
@@ -129,6 +129,32 @@ test('POST /stream 把校验后的参数交给会话层', async () => {
       stream: { alive: true, settings: { codec: 'hevc', fps: 60, width: 1920, height: 1080 } },
     })
     assert.deepEqual(calls, [{ codec: 'hevc', fps: 60, width: 1920, height: 1080 }])
+  } finally {
+    await close()
+  }
+})
+
+test('POST 请求体跨多个数据块时仍完整拼回 JSON', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const body = Buffer.from(JSON.stringify({ codec: 'h264', padding: '中文'.repeat(50_000) }), 'utf8')
+    const status = await new Promise((resolve, reject) => {
+      const request = httpRequest(`${base}/pcwork/api/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': body.length },
+      }, (response) => {
+        response.resume()
+        response.on('end', () => resolve(response.statusCode))
+      })
+      request.on('error', reject)
+      for (let offset = 0; offset < body.length; offset += 4096) {
+        request.write(body.subarray(offset, offset + 4096))
+      }
+      request.end()
+    })
+    assert.equal(status, 200)
+    assert.deepEqual(calls, [{ codec: 'h264' }])
   } finally {
     await close()
   }

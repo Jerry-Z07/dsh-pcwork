@@ -627,3 +627,70 @@ test('openSession 侧车启动超时后回滚并释放租约', async (t) => {
   assert.equal(status.slot.token, undefined)
   assert.ok(logoffCalls.some((request) => request.expect === 10), '回滚应按迟到会话号注销')
 })
+
+test('closeSession 侧车关闭失败仍按已关闭收尾并释放租约', async (t) => {
+  const proto = ChildSessionCtl.prototype
+  const original = { status: proto.status, token: proto.token, logoff: proto.logoff }
+  proto.status = async () => ({ ok: true, enabled: true, childSessionId: 0, enumerated: null })
+  proto.token = async () => ({ il: 'Medium', elevated: false })
+  const logoffCalls = []
+  proto.logoff = async (request) => {
+    logoffCalls.push(request)
+    return { ok: true, loggedOff: true, skipped: false }
+  }
+  t.after(() => {
+    proto.status = original.status
+    proto.token = original.token
+    proto.logoff = original.logoff
+  })
+
+  const sidecar = {
+    closed: false,
+    sessionId: 7,
+    onExit: () => () => {},
+    async start() { return { port: 1234, sessionId: 7 } },
+    async status() { return { desktopWidth: 1280, desktopHeight: 800, width: 1, frames: 1 } },
+    async close() { throw new Error('侧车关闭失败') },
+  }
+  const helper = { connected: true, close() {}, async request() { return {} } }
+  const stream = {
+    pid: 12345,
+    alive: true,
+    stats: () => ({ alive: true }),
+    async open() {},
+    async close() {},
+  }
+  const { sessions, options } = await makeSessions(t, [], {
+    createSidecar: () => sidecar,
+    createStream: () => stream,
+    launchStream: async () => ({ pid: stream.pid }),
+    helper,
+    run: async () => ({ stdout: '' }),
+    spawnHelper: async () => undefined,
+  }, {
+    passwordMode: 'none',
+    keepRunWhenClosed: true,
+    sessionHud: false,
+    firstFrameWaitMs: 0,
+    slotWaitMs: 0,
+    sessionAttempts: 1,
+    streamPath: join(tmpdir(), 'pcwork-missing-stream.exe'),
+    streamProbeMs: 1,
+  })
+
+  await sessions.openSession({ owner: 'agent-a' })
+  assert.equal(sessions.open, true)
+  const observer = new DesktopLease({ dir: options.leaseDir })
+  assert.equal((await observer.snapshot()).holder.owner, 'agent-a')
+
+  await assert.rejects(() => sessions.closeSession(), /侧车关闭失败/)
+
+  assert.equal(sessions.open, false)
+  const closed = await observer.snapshot()
+  assert.equal(closed.holder, null)
+  assert.equal(closed.lastClose.by, 'agent')
+  assert.ok(logoffCalls.some((request) => request.expect === 7))
+  const status = await sessions.status({ touch: false })
+  assert.equal(status.open, false)
+  assert.equal(status.closing, undefined)
+})

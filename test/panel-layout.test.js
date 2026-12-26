@@ -452,3 +452,182 @@ test('注册表里已有帧率设置时锁住勾选框，并写明不再修改',
   assert.equal(box.props.disabled, true)
   assert.match(textOf(dialog), /已有该设置（15 ms），不再修改/)
 })
+
+test('安装确认框支持 Escape、焦点循环与关闭后焦点恢复', () => {
+  const document = {
+    activeElement: null,
+    listeners: new Map(),
+    querySelector() { return null },
+    createElement() { return { dataset: {} } },
+    head: { appendChild() {} },
+    addEventListener(type, listener) { this.listeners.set(type, listener) },
+    removeEventListener(type, listener) {
+      if (this.listeners.get(type) === listener) this.listeners.delete(type)
+    },
+  }
+  const installState = { ...SETUP_STATE, setup: { ...SETUP_STATE.setup, state: 'launcher_missing', next: ['install'] } }
+  const hooks = createDialogHooks(document, installState)
+  const client = createClientLoader({ globals: { document }, react: hooks.react, primitives: {} }).client
+  const component = client.__testing.PcworkPanel
+  const render = () => hooks.render(() => component({ visible: true, sessionId: 'conv-a' }))
+  let tree = render()
+  let installEffect = tree.effects[1]
+  let cleanup = installEffect.effect()
+  const trigger = findRaw(tree.tree, (node) => node.type === 'button' && textOfRaw(node) === '安装并开启')[0]
+  assert.ok(trigger, '启动器缺失时显示确认入口')
+  const triggerRef = trigger.props.ref
+  trigger.props.onClick({ currentTarget: triggerRef.current })
+
+  tree = render()
+  installEffect = tree.effects[1]
+  cleanup?.()
+  cleanup = installEffect.effect()
+  const dialog = findRaw(tree.tree, byClass('pcw-modal-card'))[0]
+  const controls = dialog.querySelectorAll('button:not(:disabled), input:not(:disabled)')
+  assert.equal(document.activeElement, controls[controls.length - 1], '打开时焦点落在主要操作')
+
+  document.activeElement = controls[controls.length - 1]
+  let prevented = false
+  document.listeners.get('keydown')({ key: 'Tab', shiftKey: false, preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(document.activeElement, controls[0], 'Tab 从末项回到首项')
+
+  prevented = false
+  document.activeElement = controls[0]
+  document.listeners.get('keydown')({ key: 'Tab', shiftKey: true, preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(document.activeElement, controls[controls.length - 1], 'Shift+Tab 从首项回到末项')
+
+  document.listeners.get('keydown')({ key: 'Escape', preventDefault() {} })
+  tree = render()
+  cleanup?.()
+  assert.equal(findRaw(tree.tree, byClass('pcw-modal-card')).length, 0, 'Escape 关闭确认框')
+  assert.equal(document.activeElement, triggerRef.current, '关闭后焦点回到打开按钮')
+  assert.equal(document.listeners.has('keydown'), false, '关闭后移除键盘监听')
+})
+
+function findRaw(node, predicate, found = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return found
+  if (predicate(node)) found.push(node)
+  for (const child of Array.isArray(node.children) ? node.children : [node.children]) findRaw(child, predicate, found)
+  return found
+}
+
+function textOfRaw(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  return (Array.isArray(node.children) ? node.children : [node.children]).map(textOfRaw).join('')
+}
+
+function createDialogHooks(document, initialState) {
+  const values = []
+  values[0] = initialState
+  const refs = []
+  let hookIndex = 0
+  let effects = []
+
+  const createElement = (type, props, ...children) => {
+    const node = { type, props: props ?? {}, children: children.flat().filter((child) => child !== null && child !== undefined && typeof child !== 'boolean'), parent: null, focus() {} }
+    if (node.props.ref !== undefined) node.props.ref.current = node
+    node.focus = () => { activeDocument.activeElement = node }
+    node.contains = (candidate) => findRaw(node, (child) => child === candidate).length > 0
+    node.closest = (selector) => {
+      let parent = node
+      while (parent !== null) {
+        if (selector === '[role="dialog"]' && parent.props.role === 'dialog') return parent
+        parent = parent.parent
+      }
+      return null
+    }
+    node.querySelectorAll = () => findRaw(node, (child) =>
+      child.type === 'button' || child.type === 'input').filter((child) => child.props.disabled !== true)
+    for (const child of node.children) {
+      if (child !== null && typeof child === 'object') child.parent = node
+    }
+    return node
+  }
+  const activeDocument = document
+
+  return {
+    react: {
+      createElement,
+      useState(initial) {
+        const index = hookIndex++
+        if (!(index in values)) values[index] = initial
+        return [values[index], (next) => { values[index] = typeof next === 'function' ? next(values[index]) : next }]
+      },
+      useRef(initial) {
+        const index = hookIndex++
+        if (!(index in refs)) refs[index] = { current: initial }
+        return refs[index]
+      },
+      useCallback(callback) { hookIndex += 1; return callback },
+      useMemo(callback) { hookIndex += 1; return callback() },
+      useEffect(effect, deps) { effects.push({ effect, deps }) },
+    },
+    render(component) {
+      hookIndex = 0
+      effects = []
+      return { tree: component(), effects }
+    },
+  }
+}
+
+test('面板隐藏时暂停状态轮询，重新可见后立刻刷新并恢复节拍', async () => {
+  const requests = []
+  const timers = new Map()
+  let nextTimerId = 0
+  const effects = []
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: (initial) => ({ current: initial }),
+    useCallback: (callback) => callback,
+    useEffect: (effect, deps) => effects.push({ effect, deps }),
+  }
+  const client = createClientLoader({
+    globals: {
+      fetch: async (url) => {
+        requests.push(url)
+        return { ok: true, status: 200, json: async () => ({ open: false, supported: true }) }
+      },
+      setTimeout: (callback, delay) => {
+        nextTimerId += 1
+        timers.set(nextTimerId, { callback, delay })
+        return nextTimerId
+      },
+      clearTimeout: (id) => timers.delete(id),
+    },
+    react,
+    primitives: {},
+  }).client
+  const render = (visible) => {
+    effects.length = 0
+    client.__testing.PcworkPanel({ visible, sessionId: 'conv-a' })
+    return effects[0]
+  }
+  const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+  const hidden = render(false)
+  assert.deepEqual(Array.from(hidden.deps), [false])
+  assert.equal(hidden.effect(), undefined)
+  await flush()
+  assert.equal(requests.length, 0, '隐藏的面板不请求状态')
+  assert.equal(timers.size, 0, '隐藏的面板不挂轮询定时器')
+
+  const shown = render(true)
+  assert.deepEqual(Array.from(shown.deps), [true], '可见性变化要让 React 重新执行轮询 effect')
+  const stop = shown.effect()
+  await flush()
+  assert.deepEqual(requests, ['/pcwork/api/state'], '重新可见时立刻刷新一次')
+  assert.deepEqual([...timers.values()].map((timer) => timer.delay), [2000])
+
+  const first = timers.entries().next().value
+  timers.delete(first[0])
+  first[1].callback()
+  await flush()
+  assert.equal(requests.length, 2, '之后按 2 秒节拍继续刷新')
+
+  stop()
+  assert.equal(timers.size, 0, '隐藏或卸载时清掉下一次轮询')
+})

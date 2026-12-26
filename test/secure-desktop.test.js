@@ -279,6 +279,33 @@ test('dispose 带 token 停止启动器侧桥', async (t) => {
   assert.equal(stop.payload.token, calls.find((call) => call.payload.op === 'secure-arm').payload.token)
 })
 
+test('dispose 不等待进行中的装载，装载落地后补停且只停一次', async (t) => {
+  let releaseArm
+  let armStarted
+  const gate = new Promise((resolve) => { releaseArm = resolve })
+  const started = new Promise((resolve) => { armStarted = resolve })
+  const { bridge, calls } = await makeBridge(t, async (payload) => {
+    if (payload.op === 'secure-arm') {
+      armStarted()
+      await gate
+    }
+    return armed()
+  })
+  bridge.noteSession(1)
+  const warming = bridge.warm()
+  await started
+  const first = bridge.dispose()
+  const second = bridge.dispose()
+  await Promise.all([first, second])
+  assert.equal(calls.filter((call) => call.payload.op === 'secure-stop').length, 0)
+  releaseArm()
+  await warming
+  assert.equal(calls.filter((call) => call.payload.op === 'secure-arm').length, 1)
+  assert.equal(calls.filter((call) => call.payload.op === 'secure-stop').length, 1)
+  assert.equal((await bridge.state()).available, false)
+  assert.equal(calls.filter((call) => call.payload.op === 'secure-arm').length, 1)
+})
+
 test('安全桌面页只按父页面 hello 给出的 origin 回包', () => {
   const html = securePage({ apiRoute: '/pcwork/api' })
   assert.match(html, /pcwork-secure/)

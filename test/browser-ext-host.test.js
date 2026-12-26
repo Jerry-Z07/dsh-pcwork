@@ -44,6 +44,20 @@ test('流式读取器把逐块到达的帧交给回调', () => {
   assert.deepEqual(errors, [])
 })
 
+test('流式读取器一次切出多帧，并保留跨块的下一条尾帧', () => {
+  const bytes = Buffer.concat([
+    encodeNativeMessage({ n: 1 }),
+    encodeNativeMessage({ n: 2 }),
+    encodeNativeMessage({ n: 3, text: '你好' }),
+  ])
+  const got = []
+  const read = createNativeMessageReader((value) => got.push(value))
+  read(bytes.subarray(0, bytes.length - 3))
+  assert.deepEqual(got, [{ n: 1 }, { n: 2 }])
+  read(bytes.subarray(bytes.length - 3))
+  assert.deepEqual(got, [{ n: 1 }, { n: 2 }, { n: 3, text: '你好' }])
+})
+
 test('令牌比较与回环地址校验不接受外来的值', () => {
   const token = newBridgeToken()
   assert.equal(tokenMatches(token, token), true)

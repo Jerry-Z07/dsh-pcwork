@@ -187,6 +187,22 @@ test('输入汇：带修饰键的点击先按住修饰键，抬起之后才松�
     [['keydown', 16], ['mousedown', 'left'], ['mouseup', 'left'], ['keyup', 16]])
 })
 
+test('输入汇：release 丢弃尚未发出的合并移动，收尾后不再移动鼠标', async () => {
+  const { input, sink } = makeSink()
+  let open
+  input.gate = new Promise((resolve) => { open = resolve })
+  sink.pointer({ action: 'move', x: 1, y: 1 })
+  sink.pointer({ action: 'move', x: 2, y: 2 })
+  const released = sink.release()
+  open()
+  input.gate = null
+  await released
+  await sink.flush()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await sink.flush()
+  assert.deepEqual(input.calls.map(([command, params]) => [command, params.x, params.y]), [['move', 1, 1]])
+})
+
 test('输入汇：release 清空按下表，重复调用不再发命令', async () => {
   const { input, sink } = makeSink()
   sink.pointer({ action: 'down', x: 5, y: 6, button: 'middle' })

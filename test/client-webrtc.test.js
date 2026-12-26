@@ -128,7 +128,7 @@ function createVideo({ withFrameCallback = false } = {}) {
 }
 
 /** 加载 client 入口，返回 __testing 与所有可观测的假对象。 */
-function loadClient({ withPeerConnection = true, withVideoDecoder = false, withVideoFrameCallback = false, previewKey = 'test key' } = {}) {
+function loadClient({ withPeerConnection = true, withVideoDecoder = false, withVideoFrameCallback = false, previewKey = 'test key', rejectConfigure = false } = {}) {
   const timers = createTimers()
   const frames = createFrames()
   const clock = { now: 1_000_000 }
@@ -137,6 +137,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
   const videos = []
   const decoders = []
   const appended = []
+  const configureFailure = { reject: rejectConfigure }
 
   class FakeWebSocket {
     constructor(url) {
@@ -187,6 +188,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
     }
 
     configure(config) {
+      if (configureFailure.reject) throw new TypeError('unsupported config')
       this.config = config
       this.configured.push(config)
       this.state = 'configured'
@@ -324,6 +326,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
     peers,
     videos,
     decoders,
+    configureFailure,
     appended,
     canvas: createCanvas(),
   }
@@ -363,6 +366,25 @@ test('offer 返回 answer，候选双向转发', async () => {
   assert.deepEqual(env.sockets[0].sent.at(-1), { type: 'candidate', candidate: 'local-cand', mid: '0' })
 
   assert.equal(fellBack, false)
+  stop()
+})
+
+test('offer 后先到的候选等远端 SDP 就绪后再加入', async () => {
+  const env = loadClient()
+  const stop = env.api.connectWebRtc(env.canvas, '/pcwork/preview/webrtc.ws', {
+    onFallback: () => assert.fail('不应回退'),
+  })
+  const socket = env.sockets[0]
+  socket.open()
+  socket.emit({ type: 'offer', sdp: 'offer-sdp' })
+  socket.emit({ type: 'candidate', candidate: 'early-cand', mid: '0' })
+  await flush()
+
+  const peer = env.peers[0]
+  assert.equal(peer.remoteDescription.sdp, 'offer-sdp')
+  assert.equal(peer.candidates.length, 1)
+  assert.equal(peer.candidates[0].candidate, 'early-cand')
+  assert.equal(peer.candidates[0].sdpMid, '0')
   stop()
 })
 
@@ -786,6 +808,65 @@ test('connectPreview 按 dequeue 背压进入 needKey，只解关键帧并请求
   assert.equal(decoder.decoded.length, 3)
   assert.equal(decoder.decoded[2].type, 'delta')
   assert.deepEqual(errors, [null])
+  stop()
+})
+
+test('connectPreview 解码器故障后请求新配置并重建', async () => {
+  const env = loadClient({ withVideoDecoder: true })
+  const errors = []
+  const stop = env.api.connectPreview(env.canvas, '/pcwork/preview/stream.ws', {
+    onError: (message) => errors.push(message),
+  })
+  const socket = env.sockets[0]
+  const send = (bytes) => socket.onmessage({
+    data: Uint8Array.from(bytes).buffer,
+  })
+  socket.open()
+  socket.emit({ type: 'config', codec: 'avc1.640028', fps: 30 })
+  await flush()
+
+  const failed = env.decoders[0]
+  failed.state = 'closed'
+  failed.init.error(new Error('decode failed'))
+  assert.equal(failed.closed, true)
+  assert.deepEqual(socket.sent.at(-1), { type: 'config' })
+  assert.equal(errors.at(-1), '画面解码失败，重新打开预览。')
+
+  socket.emit({ type: 'config', codec: 'avc1.640028', fps: 30 })
+  await flush()
+  const rebuilt = env.decoders[1]
+  assert.notEqual(rebuilt, failed)
+  assert.equal(rebuilt.state, 'configured')
+  assert.equal(errors.at(-1), null)
+
+  send([0x00, 0x41])
+  assert.equal(rebuilt.decoded.length, 0, '重建后先等关键帧')
+  send([0x01, 0x65])
+  assert.equal(rebuilt.decoded.length, 1)
+  assert.equal(rebuilt.decoded[0].type, 'key')
+  stop()
+})
+
+test('connectPreview 配置解码器失败后清掉半初始化状态', async () => {
+  const env = loadClient({ withVideoDecoder: true, rejectConfigure: true })
+  const errors = []
+  const stop = env.api.connectPreview(env.canvas, '/pcwork/preview/stream.ws', {
+    onError: (message) => errors.push(message),
+  })
+  const socket = env.sockets[0]
+  socket.open()
+  socket.emit({ type: 'config', codec: 'avc1.640028', fps: 30 })
+  await flush()
+
+  const failed = env.decoders[0]
+  assert.equal(failed.closed, true, '配置失败后关闭未启用的解码器')
+  assert.match(errors.at(-1), /H\.264/)
+  assert.equal(env.timers.entries.length, 0, '失败配置不应留下背压或重配定时器')
+
+  env.configureFailure.reject = false
+  socket.emit({ type: 'config', codec: 'avc1.640028', fps: 30 })
+  await flush()
+  assert.equal(env.decoders[1].state, 'configured', '后续配置能重新建立解码器')
   stop()
 })
 

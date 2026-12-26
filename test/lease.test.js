@@ -4,9 +4,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, utimes, writeFile, mkdir } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir, hostname } from 'node:os'
 import { join } from 'node:path'
-import { DesktopLease, HOST_OWNER, alivePipeOf, hostAlive, hostAliveExact, isLockBusy, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
+import { DesktopLease, HOST_OWNER, acquireReclaimGate, alivePipeOf, hostAlive, hostAliveExact, isLockBusy, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
 
 const DEAD = `${hostname()}:999999:1`
 const ELSEWHERE = `another-host:4242:1`
@@ -232,6 +233,44 @@ test('临界区里崩掉留下的陈锁会被清掉，后来的照样能取', as
   assert.equal(again?.code, 'desktop_busy')
 })
 
+test('同一个租约目录的陈锁回收闸只放一个进程进去', async (t) => {
+  const dir = await workspace(t)
+  const gates = await Promise.all([acquireReclaimGate(dir), acquireReclaimGate(dir), acquireReclaimGate(dir)])
+  const held = gates.find((gate) => gate !== null)
+  assert.equal(gates.filter((gate) => gate !== null).length, 1)
+  t.after(() => new Promise((resolve) => {
+    if (held?.listening) held.close(() => { resolve() })
+    else resolve()
+  }))
+
+  await new Promise((resolve) => { held.close(resolve) })
+  const next = await acquireReclaimGate(dir)
+  assert.notEqual(next, null)
+  await new Promise((resolve) => { next.close(resolve) })
+})
+
+test('多个请求同时回收陈旧锁时，只有一个能拿到租约', async (t) => {
+  const dir = await workspace(t)
+  await writeFile(join(dir, 'desktop.lock'), JSON.stringify({ pid: 999999, at: Date.now() - 60000 }), 'utf8')
+  const contenders = Array.from({ length: 6 }, (_, index) => lease(dir, hostIdOf(`race-${index}`)))
+  t.after(async () => { await Promise.all(contenders.map((item) => item.close())) })
+
+  const results = await Promise.allSettled(contenders.map((item, index) => item.take({ owner: `agent-${index}` })))
+  const winners = results
+    .map((result, index) => result.status === 'fulfilled' ? { index, value: result.value } : null)
+    .filter((winner) => winner !== null)
+  assert.equal(winners.length, 1)
+  for (const result of results) {
+    if (result.status === 'rejected') assert.equal(result.reason?.code, 'desktop_busy')
+  }
+
+  const state = JSON.parse(await readFile(join(dir, 'desktop.json'), 'utf8'))
+  assert.equal(state.generation, 1)
+  assert.equal(state.holder.owner, `agent-${winners[0].index}`)
+  assert.equal(state.holder.token, winners[0].value.token)
+  assert.equal(state.queue.length, 0)
+})
+
 test('排队有上限，满了就直说排不下，不无限膨胀', async (t) => {
   const dir = await workspace(t)
   const a = lease(dir, hostIdOf('a'))
@@ -327,6 +366,33 @@ test('探活看管道：持有者关掉管道就算不在了，pid 被别的进�
   // pid 还活着（就是本进程），只有管道没了
   assert.equal(hostAlive(a.hostId), true)
   assert.equal(await hostAliveExact(a.hostId, state.holder.alivePipe), false)
+})
+
+test('探活管道建不起来时不写管道名，活着的持有者不会被判死', async (t) => {
+  if (process.platform !== 'win32') return t.skip('命名管道只在 Windows 上')
+  const dir = await workspace(t)
+  const ownerHostId = hostIdOf('pipe-conflict')
+  const pipe = alivePipeOf(ownerHostId)
+  const blocker = createServer((socket) => { socket.destroy() })
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject)
+    blocker.listen(pipe, resolve)
+  })
+  t.after(() => new Promise((resolve) => {
+    if (blocker.listening) blocker.close(() => resolve())
+    else resolve()
+  }))
+
+  const a = lease(dir, ownerHostId)
+  const held = await a.take({ owner: 'agent-a' })
+  await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })
+  const state = JSON.parse(await readFile(join(dir, 'desktop.json'), 'utf8'))
+  assert.equal(state.holder.alivePipe, undefined, '监听失败后不能记录无法连接的管道')
+
+  await new Promise((resolve) => { blocker.close(() => resolve()) })
+  const snapshot = await lease(dir, hostIdOf('observer')).snapshot()
+  assert.equal(snapshot.holderAlive, true)
+  assert.equal(judgeStaleClaim({ holder: snapshot.holder, alive: snapshot.holderAlive, slotId: 7 }), 'hold')
 })
 
 test('持有者进程留下的空壳：管道没了就判成死进程，会话号对得上就能收回', async (t) => {

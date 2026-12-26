@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readMiniMaxRelayState, MiniMaxVendorConnection } from '../lib/browser-ext/minimax-vendor.js'
 import { findWorkBuddyMcp, findWorkBuddyProviderEndpoint, WorkBuddyMcpClient, WorkBuddyVendorAdapter } from '../lib/browser-ext/workbuddy-vendor.js'
+import { createLineSplitter } from '../lib/line-reader.js'
 
 class FakeMiniMaxSocket extends EventEmitter {
   constructor() { super(); this.writes = []; this.destroyed = false }
@@ -42,6 +43,53 @@ test('读 MiniMax relay 的 pipe 状态，并用 token 作为另一个 client �
   assert.equal(JSON.parse(socket.writes[1]).tool, 'version')
   connection.fail(new Error('done'))
   assert.equal(connection.connected, false)
+})
+
+test('按行分帧保留跨块的多字节 UTF-8，并把同一块里的多行一次切完', () => {
+  const lines = []
+  const split = createLineSplitter((line) => lines.push(line))
+  const payload = Buffer.from('{"text":"你好"}\r\n\n{"group":"a"}\n{"tail":1}\n')
+  const inside = payload.indexOf(Buffer.from('好')) + 1
+  split(payload.subarray(0, inside))
+  split(payload.subarray(inside))
+  split('{"text":"再见"}\n')
+  assert.deepEqual(lines, ['{"text":"你好"}', '{"group":"a"}', '{"tail":1}', '{"text":"再见"}'])
+})
+
+test('MiniMax relay 的响应跨 TCP 块传输时仍能还原中文', async () => {
+  const runDir = await mkdtemp(join(tmpdir(), 'pcwork-mm-split-'))
+  await writeFile(join(runDir, 'pipe-id'), 'b'.repeat(32), 'utf8')
+  await writeFile(join(runDir, 'browser-edge.json'), JSON.stringify({ browser: 'edge', token: 'secret-token' }), 'utf8')
+  class SplitSocket extends EventEmitter {
+    write(line) {
+      const message = JSON.parse(line)
+      if (message.type === 'auth') {
+        queueMicrotask(() => this.emit('data', Buffer.from(`${JSON.stringify({ type: 'auth-ok' })}\n`)))
+        return true
+      }
+      const bytes = Buffer.from(`${JSON.stringify({ id: message.id, ok: true, result: { text: '你好' } })}\n`)
+      const inside = bytes.indexOf(Buffer.from('好')) + 1
+      queueMicrotask(() => {
+        this.emit('data', bytes.subarray(0, inside))
+        this.emit('data', bytes.subarray(inside))
+      })
+      return true
+    }
+    destroy() { this.emit('close') }
+  }
+  let socket
+  const connection = await MiniMaxVendorConnection.connect({
+    runDir,
+    browser: 'edge',
+    timeoutMs: 1000,
+    createSocket: () => {
+      socket = new SplitSocket()
+      queueMicrotask(() => socket.emit('connect'))
+      return socket
+    },
+  })
+  assert.deepEqual(await connection.call('version', {}), { text: '你好' })
+  connection.fail(new Error('done'))
 })
 
 test('findWorkBuddyMcp 先找原厂 host 同目录，再找 runtime 目录', async () => {

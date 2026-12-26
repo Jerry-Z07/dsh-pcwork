@@ -20,3 +20,75 @@ test('onboarding chunk 导出组件并挂到 shell.overlay', () => {
   assert.equal(registered.spec.id, 'pcwork-onboarding')
   assert.equal(registered.component, onboarding.PcworkOnboardingOverlay)
 })
+
+test('首次设置读取失败后可见错误并可重试进入向导', async () => {
+  let calls = 0
+  const hooks = createHookReact()
+  const { loadChunk } = createClientLoader({
+    globals: {
+      fetch: async () => {
+        calls += 1
+        if (calls === 1) throw new TypeError('Failed to fetch')
+        return { ok: true, json: async () => ({ done: false, step: 'password' }) }
+      },
+    },
+    react: hooks.react,
+  })
+  const component = loadChunk('onboarding').PcworkOnboardingOverlay
+
+  let tree = hooks.render(component)
+  hooks.effects[0]()
+  await new Promise((resolve) => setImmediate(resolve))
+  tree = hooks.render(component)
+
+  assert.equal(textOf(tree).includes('连不上本地服务，刷新页面后重试。'), true)
+  const retry = findAll(tree, (node) => node.type === 'button').find((node) => textOf(node) === '重试')
+  assert.ok(retry, '读取失败后显示重试按钮')
+
+  await retry.props.onClick()
+  tree = hooks.render(component)
+
+  assert.equal(calls, 2)
+  assert.equal(textOf(tree).includes('先填写当前 Windows 账户的登录密码。'), true)
+  assert.equal(textOf(tree).includes('连不上本地服务，刷新页面后重试。'), false)
+})
+
+function createHookReact() {
+  const values = []
+  const effects = []
+  let hookIndex = 0
+
+  return {
+    effects,
+    react: {
+      createElement(type, props, children) { return { type, props: props ?? {}, children } },
+      useState(initial) {
+        const index = hookIndex
+        hookIndex += 1
+        if (!(index in values)) values[index] = initial
+        return [values[index], (next) => { values[index] = typeof next === 'function' ? next(values[index]) : next }]
+      },
+      useEffect(effect) { effects.push(effect) },
+      useCallback(callback) { return callback },
+    },
+    render(component) {
+      hookIndex = 0
+      return component()
+    },
+  }
+}
+
+function findAll(node, predicate, found = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return found
+  if (predicate(node)) found.push(node)
+  const children = Array.isArray(node.children) ? node.children : [node.children]
+  for (const child of children) findAll(child, predicate, found)
+  return found
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  const children = Array.isArray(node.children) ? node.children : [node.children]
+  return children.map(textOf).join('')
+}

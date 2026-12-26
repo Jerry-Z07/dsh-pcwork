@@ -253,6 +253,7 @@ async function openFakeStream(extra = {}) {
     stream,
     commands,
     write: (flags, payload, capturedAt) => peer.write(framed(flags, payload, capturedAt)),
+    writeRaw: (bytes) => peer.write(bytes),
     async close() {
       await stream.close()
       peer?.destroy()
@@ -260,6 +261,29 @@ async function openFakeStream(extra = {}) {
     },
   }
 }
+
+test('TCP 分片的帧头与载荷可跨块重组，粘连帧保持顺序', async () => {
+  const seen = []
+  const fake = await openFakeStream({ onAccessUnit: (flags, accessUnit, capturedAt) => {
+    seen.push({ flags, bytes: Buffer.from(accessUnit), capturedAt })
+  } })
+  try {
+    const first = framed(0x00, AU_DELTA, CAPTURED_AT + 33)
+    const second = framed(0x01, AU_KEY, CAPTURED_AT + 66)
+    const joined = Buffer.concat([first, second])
+    for (const [start, end] of [[0, 1], [1, 6], [6, 12], [12, 14], [14, 19], [19, first.length - 1], [first.length - 1, joined.length]]) {
+      fake.writeRaw(joined.subarray(start, end))
+      await tick(5)
+    }
+    assert.deepEqual(seen.map(({ flags, bytes, capturedAt }) => ({ flags, bytes: [...bytes], capturedAt })), [
+      { flags: 0x01, bytes: [...AU_KEY], capturedAt: CAPTURED_AT },
+      { flags: 0x00, bytes: [...AU_DELTA], capturedAt: CAPTURED_AT + 33 },
+      { flags: 0x01, bytes: [...AU_KEY], capturedAt: CAPTURED_AT + 66 },
+    ])
+  } finally {
+    await fake.close()
+  }
+})
 
 test('发给浏览器的帧带采集时刻，载荷从第 9 字节开始', async () => {
   const seen = []

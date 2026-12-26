@@ -76,6 +76,74 @@ test('start：先 enable、量尺寸、截首帧，再开推流；首帧与尺�
   source.stop()
 })
 
+test('start 等待选页时 stop 直接取消，不再创建 CDP 连接', async () => {
+  let resolvePage
+  let created = 0
+  const source = new CdpFrameSource({
+    port: 9222,
+    pickPage: () => new Promise((resolve) => { resolvePage = resolve }),
+    createConnection: () => {
+      created += 1
+      return fakeConnection()
+    },
+  })
+  const starting = source.start(recordFrames())
+  source.stop()
+  resolvePage({ webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' })
+  await starting
+  assert.equal(created, 0)
+})
+
+test('start 等待连接打开时 stop 关闭连接，打开后不再发送 CDP 命令', async () => {
+  let resolveOpen
+  let openStarted
+  const opened = new Promise((resolve) => { openStarted = resolve })
+  const connection = fakeConnection()
+  connection.open = () => {
+    openStarted()
+    return new Promise((resolve) => { resolveOpen = resolve })
+  }
+  const source = new CdpFrameSource({
+    port: 9222,
+    pickPage: async () => ({ webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' }),
+    createConnection: () => connection,
+  })
+  const starting = source.start(recordFrames())
+  await opened
+  source.stop()
+  resolveOpen()
+  await starting
+  assert.equal(connection.closed, true)
+  assert.deepEqual(connection.sent, [])
+})
+
+test('start 等待 Page.enable 时 stop 停止后续启动步骤', async () => {
+  let resolveEnable
+  let enableStarted
+  const enabling = new Promise((resolve) => { enableStarted = resolve })
+  const connection = fakeConnection()
+  connection.send = (method, params) => {
+    connection.sent.push({ method, params })
+    if (method === 'Page.enable') {
+      enableStarted()
+      return new Promise((resolve) => { resolveEnable = resolve })
+    }
+    return Promise.resolve({})
+  }
+  const source = new CdpFrameSource({
+    port: 9222,
+    pickPage: async () => ({ webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' }),
+    createConnection: () => connection,
+  })
+  const starting = source.start(recordFrames())
+  await enabling
+  source.stop()
+  resolveEnable({})
+  await starting
+  assert.deepEqual(connection.sent.map((call) => call.method), ['Page.enable'])
+  assert.equal(connection.closed, true)
+})
+
 test('screencastFrame：立即 ack，尺寸变化才再发 meta，JPEG 照发', async () => {
   const { source, connection } = fakeSource()
   const state = recordFrames()

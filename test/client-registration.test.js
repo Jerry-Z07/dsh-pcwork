@@ -656,3 +656,189 @@ test('画中画目标：手动模式只在用户点过显示之后出现', () =>
   assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'manual', true, closed)), [browser], '点过显示也要跳过已经关掉的')
   assert.deepEqual(Array.from(pipVisibleTargets([desktop, browser], 'auto', false, closed)), [browser], '自动模式按关掉的记录过滤')
 })
+
+test('画中画显示错误时用 alert 区域播报', () => {
+  const preset = new Map([
+    [1, {
+      id: 'desktop',
+      since: '2026-01-01T00:00:00.000Z',
+      label: '独立桌面',
+      kind: 'desktop',
+      agent: { name: 'agent' },
+      session: { title: '修登录' },
+    }],
+    [3, '画中画没能弹出，重试一次。'],
+  ])
+  let stateIndex = 0
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const index = stateIndex
+      stateIndex += 1
+      return [preset.has(index) ? preset.get(index) : initial, () => {}]
+    },
+    useEffect: () => {},
+    useRef: (initial) => ({ current: initial }),
+  }
+  const { chunks } = createClientLoader({ globals: { window: {} }, react, primitives: {} })
+  const tree = chunks.pip.PcworkPipOverlay()
+  const errors = []
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child)
+      return
+    }
+    if (node === null || typeof node !== 'object') return
+    if (String(node.props?.className ?? '').split(/\s+/).includes('pcw-pip-empty')) errors.push(node)
+    for (const child of Array.isArray(node.children) ? node.children : [node.children]) walk(child)
+  }
+  walk(tree)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].props.role, 'alert', '动态错误要交给读屏器立即播报')
+  assert.equal(errors[0].children[0], '画中画没能弹出，重试一次。')
+})
+
+test('画中画轮询恢复时清掉轮询错误，保留流错误', async () => {
+  const target = {
+    id: 'desktop',
+    since: '2026-01-01T00:00:00.000Z',
+    label: '独立桌面',
+    kind: 'desktop',
+    agent: { name: 'agent' },
+    session: { title: '修登录' },
+    width: 1280,
+    height: 720,
+  }
+  const watchReplies = [
+    { ok: false, status: 500, payload: null },
+    { ok: true, status: 200, payload: { mode: 'auto', targets: [target] } },
+    { ok: false, status: 500, payload: null },
+    { ok: true, status: 200, payload: { mode: 'auto', targets: [target] } },
+  ]
+  let replyIndex = 0
+  const hooks = createPipHooks()
+  const timers = new Map()
+  let timerId = 0
+  const { chunks } = createClientLoader({
+    globals: {
+      fetch: async (url) => {
+        if (url === '/pcwork/api/window') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, url: '/handoff' }) }
+        }
+        assert.equal(url, '/pcwork/api/watch')
+        const reply = watchReplies[replyIndex]
+        replyIndex += 1
+        return { ok: reply.ok, status: reply.status, json: async () => reply.payload }
+      },
+      setTimeout: (callback) => {
+        timerId += 1
+        timers.set(timerId, callback)
+        return timerId
+      },
+      clearTimeout: (id) => { timers.delete(id) },
+      window: {
+        open: () => null,
+      },
+    },
+    react: hooks.react,
+    primitives: {},
+  })
+  const component = chunks.pip.PcworkPipOverlay
+  const initial = hooks.render(component)
+  const cleanups = [initial.effects[0](), initial.effects[1]()]
+
+  try {
+    await waitFor(() => hooks.states[4] === '本地服务出错了，重试一次。')
+    chunks.pip.requestPipShow()
+    await waitFor(() => hooks.states[1] === target && hooks.states[4] === null)
+
+    const recovered = hooks.render(component).tree
+    assert.deepEqual(pipErrorTexts(recovered), [], '轮询恢复后轮询错误消失')
+    const takeOver = findAllNodes(recovered, (node) => node?.type === 'button' && textOfNode(node) === '接管桌面')[0]
+    assert.ok(takeOver, '有当前目标时显示接管按钮')
+
+    takeOver.props.onClick()
+    await waitFor(() => hooks.states[3] === '浏览器拦下了新窗口：允许弹出窗口后重试')
+    assert.deepEqual(pipErrorTexts(hooks.render(component).tree), ['浏览器拦下了新窗口：允许弹出窗口后重试'])
+
+    chunks.pip.requestPipShow()
+    await waitFor(() => hooks.states[4] === '本地服务出错了，重试一次。')
+    assert.deepEqual(pipErrorTexts(hooks.render(component).tree), ['浏览器拦下了新窗口：允许弹出窗口后重试'], '流错误优先显示')
+
+    chunks.pip.requestPipShow()
+    await waitFor(() => hooks.states[4] === null)
+    assert.equal(hooks.states[3], '浏览器拦下了新窗口：允许弹出窗口后重试', '轮询恢复不能清掉流错误')
+    assert.deepEqual(pipErrorTexts(hooks.render(component).tree), ['浏览器拦下了新窗口：允许弹出窗口后重试'])
+  } finally {
+    for (const cleanup of cleanups) cleanup?.()
+  }
+})
+
+function createPipHooks() {
+  const states = []
+  const refs = []
+  let stateIndex = 0
+  let refIndex = 0
+  let effects = []
+
+  return {
+    states,
+    react: {
+      createElement(type, props, ...children) {
+        return { type, props: props ?? {}, children: children.length === 1 ? children[0] : children }
+      },
+      useState(initial) {
+        const index = stateIndex
+        stateIndex += 1
+        if (!(index in states)) states[index] = initial
+        return [states[index], (next) => {
+          states[index] = typeof next === 'function' ? next(states[index]) : next
+        }]
+      },
+      useEffect(effect) {
+        effects.push(effect)
+      },
+      useRef(initial) {
+        const index = refIndex
+        refIndex += 1
+        if (!(index in refs)) refs[index] = { current: initial }
+        return refs[index]
+      },
+    },
+    render(component) {
+      stateIndex = 0
+      refIndex = 0
+      effects = []
+      const tree = component()
+      return { tree, effects }
+    },
+  }
+}
+
+async function waitFor(predicate) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (predicate()) return
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.fail('等待画中画状态更新超时')
+}
+
+function findAllNodes(node, predicate, found = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return found
+  if (predicate(node)) found.push(node)
+  const children = Array.isArray(node.children) ? node.children : [node.children]
+  for (const child of children) findAllNodes(child, predicate, found)
+  return found
+}
+
+function textOfNode(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  const children = Array.isArray(node.children) ? node.children : [node.children]
+  return children.map(textOfNode).join('')
+}
+
+function pipErrorTexts(tree) {
+  return findAllNodes(tree, (node) => String(node.props?.className ?? '').split(/\s+/).includes('pcw-pip-empty'))
+    .map(textOfNode)
+}

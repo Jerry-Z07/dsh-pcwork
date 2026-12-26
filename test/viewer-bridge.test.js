@@ -353,6 +353,77 @@ test('非文本与超长剪贴板不推送', async (t) => {
   await assert.rejects(reader.next(80), /超时/)
 })
 
+test('剪贴板慢读保持单飞，完成后继续轮询', async (t) => {
+  let calls = 0
+  let active = 0
+  let maxActive = 0
+  let finishFirstRead
+  let firstReadStarted
+  const started = new Promise((resolve) => { firstReadStarted = resolve })
+  const clipboard = {
+    async read() {
+      calls += 1
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      if (calls === 1) {
+        firstReadStarted()
+        await new Promise((resolve) => { finishFirstRead = resolve })
+      }
+      active -= 1
+      return { seq: 1, hasText: true, length: 0, text: '' }
+    },
+  }
+  const { bridge, port, token } = await setup({ clipboard, clipboardPollMs: 5 })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  socket.write(`${token}\n`)
+  await started
+
+  await delay(50)
+  assert.equal(calls, 1)
+  assert.equal(maxActive, 1)
+
+  finishFirstRead()
+  const deadline = Date.now() + 500
+  while (calls < 2 && Date.now() < deadline) await delay(5)
+  assert.ok(calls >= 2, '完成慢读后应继续轮询')
+  assert.equal(maxActive, 1)
+})
+
+test('重连后旧剪贴板读取结果不会写入新连接', async (t) => {
+  const reads = []
+  const clipboard = {
+    read() {
+      return new Promise((resolve) => reads.push(resolve))
+    },
+  }
+  const { bridge, port, token } = await setup({ clipboard, clipboardPollMs: 5 })
+  t.after(() => bridge.close())
+  const first = await dial(port)
+  first.write(`${token}\n`)
+  const readDeadline = Date.now() + 500
+  while (reads.length < 1 && Date.now() < readDeadline) await delay(5)
+  assert.equal(reads.length, 1)
+  const firstClosed = new Promise((resolve) => first.once('close', resolve))
+  first.destroy()
+  await firstClosed
+
+  const second = await dial(port)
+  t.after(() => second.destroy())
+  const reader = lineReader(second)
+  second.write(`${token}\n`)
+  await delay(30)
+  assert.equal(reads.length, 1, '前一条读取结束前不应启动并发读取')
+
+  reads[0]({ seq: 2, hasText: true, length: 5, text: 'stale' })
+  await assert.rejects(reader.next(60), /超时/)
+  const reconnectDeadline = Date.now() + 500
+  while (reads.length < 2 && Date.now() < reconnectDeadline) await delay(5)
+  assert.equal(reads.length, 2)
+  reads[1]({ seq: 3, hasText: true, length: 0, text: '' })
+})
+
 test('右键与中键按观看端的编号映射，不再互相顶替', async (t) => {
   const { bridge, calls, port, token } = await setup()
   t.after(() => bridge.close())

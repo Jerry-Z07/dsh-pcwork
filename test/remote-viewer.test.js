@@ -24,6 +24,14 @@ test('WebRTC 信令关闭总是清掉旧引用，重建前重置残留连接', (
   assert.match(html, /failRtc\(\);\s*\n\s*var url = new URL\('\.\.\/webrtc\.ws'/)
 })
 
+test('WebRTC 候选早于远端 SDP 时先排队，就绪后再加入', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /var rtcCandidates = \[\];/)
+  assert.match(html, /if \(rtcPc\.remoteDescription === null\) rtcCandidates\.push\(candidate\);/)
+  assert.match(html, /var queued = rtcCandidates\.splice\(0\);\s*\n\s*queued\.forEach\(function \(candidate\) \{ addRtcCandidate\(rtcPc, candidate\); \}\);/)
+  assert.match(html, /rtcPc = null;\s*\n\s*rtcCandidates = \[\];/)
+})
+
 test('媒体通道掉线后回退兼容模式，并在状态栏说明', () => {
   const html = remoteViewerPage()
   assert.match(html, /var wasActive = rtcActive;/)
@@ -97,6 +105,16 @@ test('视频解码走共享背压控制器，内联源码可解析', () => {
   const match = html.match(/<script>([\s\S]*?)<\/script>/)
   assert.notEqual(match, null)
   assert.doesNotThrow(() => new Function(match[1]))
+})
+
+test('JPEG 解码跟不上时只保留最新一帧', () => {
+  const html = remoteViewerPage()
+  assert.match(html, /var jpegPending = null;\s*\n\s*var jpegDecoding = false;/)
+  assert.match(html, /jpegPending = bytes\.subarray\(1\);/)
+  assert.match(html, /if \(!jpegDecoding\) \{\s*\n\s*jpegDecoding = true;\s*\n\s*void drainJpeg\(\);/)
+  assert.match(html, /while \(jpegPending !== null\)/)
+  assert.match(html, /jpegPending = null;\s*\n\s*try \{\s*\n\s*var bitmap = await createImageBitmap/)
+  assert.doesNotMatch(html, /decoding = decoding\.then/)
 })
 
 test('安全桌面出现时冻结主画面接管状态，退出后交回点击重新接管', () => {

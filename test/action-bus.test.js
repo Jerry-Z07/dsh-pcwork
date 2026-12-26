@@ -24,6 +24,20 @@ function busFor(backends) {
   return createActionBus({ backends, defaultDeadlineMs: 200 })
 }
 
+test('成功回包没有观测号时只查询一次当前观测', async () => {
+  let observations = 0
+  const virtual = fakeBackend({
+    observe: () => {
+      observations += 1
+      return `obs-${observations}`
+    },
+    run: async () => ({ ok: true }),
+  })
+  const result = await busFor({ virtual }).dispatch({ command: 'click' })
+  assert.equal(observations, 1)
+  assert.equal(result.observation, 'obs-1')
+})
+
 test('默认落在 virtual 后端，信封字段齐全', async () => {
   const virtual = fakeBackend()
   const result = await busFor({ virtual }).dispatch({ command: 'click', params: { x: 1, y: 2 } })
@@ -85,6 +99,14 @@ test('主桌面上的高危动作要用户确认，虚拟桌面不拦', async ()
   const allowed = await busFor({ main, virtual }).dispatch({ ...request, desktop: 'virtual' })
   assert.equal(allowed.ok, true)
   assert.equal(virtual.calls.length, 1)
+})
+
+test('超出 32 位上限的 deadline 不会溢出成 1ms 立即超时', async () => {
+  const virtual = fakeBackend({
+    run: () => new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 10)),
+  })
+  const result = await busFor({ virtual }).dispatch({ command: 'click', deadlineMs: 2_147_483_648 })
+  assert.equal(result.ok, true)
 })
 
 test('超过 deadline 回 blocked', async () => {

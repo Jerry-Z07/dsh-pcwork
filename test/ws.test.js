@@ -2,6 +2,7 @@
 // 因为它要验证的正是浏览器不会告诉我们的那些帧头细节。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { acceptKey, rejectUpgrade, WsConnection } from '../lib/ws.js'
@@ -12,12 +13,30 @@ const ACCEPT = 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
 function masked(opcode, payload) {
   const mask = Buffer.from([0x11, 0x22, 0x33, 0x44])
   const body = Buffer.from(payload)
-  const frame = Buffer.alloc(2 + 4 + body.length)
+  const header = body.length < 126 ? 2 : body.length < 65536 ? 4 : 10
+  const frame = Buffer.alloc(header + 4 + body.length)
   frame[0] = opcode
-  frame[1] = 0x80 | body.length
-  mask.copy(frame, 2)
-  for (let index = 0; index < body.length; index += 1) frame[6 + index] = body[index] ^ mask[index & 3]
+  if (body.length < 126) {
+    frame[1] = 0x80 | body.length
+  } else if (body.length < 65536) {
+    frame[1] = 0x80 | 126
+    frame.writeUInt16BE(body.length, 2)
+  } else {
+    frame[1] = 0x80 | 127
+    frame.writeBigUInt64BE(BigInt(body.length), 2)
+  }
+  mask.copy(frame, header)
+  for (let index = 0; index < body.length; index += 1) {
+    frame[header + 4 + index] = body[index] ^ mask[index & 3]
+  }
   return frame
+}
+
+class FakeSocket extends EventEmitter {
+  writableLength = 0
+  setNoDelay() {}
+  write() { return true }
+  end() { this.emit('close') }
 }
 
 /** 收集 socket 上的字节，直到出现指定标记（握手用的响应头） */
@@ -164,6 +183,28 @@ test('接管页 opt-in 后收到客户端文本与二进制，帧上限按连接
     { text: 'hello', isBinary: false },
     { text: '\u0001\u0002\u0003', isBinary: true },
   ])
+})
+
+test('跨 TCP 块的大帧与粘在一起的下一帧都按原始顺序还原', () => {
+  const first = Buffer.alloc(4096, 0x61)
+  first[0] = 0x01
+  first[2047] = 0x02
+  const wire = Buffer.concat([masked(0x82, first), masked(0x81, 'next')])
+  const socket = new FakeSocket()
+  const messages = []
+  new WsConnection(socket, {
+    allowClientData: true,
+    maxClientFrame: 8192,
+    onmessage: (payload, binary) => messages.push({ payload: Buffer.from(payload), binary }),
+  })
+  for (let offset = 0; offset < wire.length; offset += 113) {
+    socket.emit('data', wire.subarray(offset, Math.min(wire.length, offset + 113)))
+  }
+  assert.equal(messages.length, 2)
+  assert.equal(messages[0].binary, true)
+  assert.deepEqual(messages[0].payload, first)
+  assert.equal(messages[1].binary, false)
+  assert.equal(messages[1].payload.toString('utf8'), 'next')
 })
 
 test('接管页的客户端帧超过上限时回 1009', async (t) => {
