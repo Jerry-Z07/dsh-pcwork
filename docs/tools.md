@@ -169,7 +169,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 ### UAC 安全桌面
 
 - 监视范围：`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。
-- 抓帧：某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画和接管页都订阅这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
+- 抓帧：某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画、接管页与原生观看端窗口都显示这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
 - 输入：安全桌面上没有普通 helper 的输入桌面，所以 `pcwork_input` 的 `move`、`click`、`type` 在 UAC 活动期间都改走这个 helper，回包里的 `channel` 是 `secure`；UAC 关闭后自动回到普通通道。
 - 停帧恢复：媒体通道在安全桌面出现或消失时可能停帧。接管页和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
 - 端点权限：安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接管票据，两者都没有时回 403。

@@ -463,6 +463,62 @@ test('begin 与 release 转成控制权切换并回执', async (t) => {
   assert.deepEqual(seen, [{ holder: 'user', reason: 'viewer' }, { holder: 'agent', reason: 'viewer' }])
 })
 
+test('安全桌面出现时推状态与帧，按 seq 去重，消失时推收起', async (t) => {
+  let info = { active: false }
+  let frame = Buffer.from([0xff, 0xd8, 0x01])
+  const { bridge, port, token } = await setup({
+    securePollMs: 10,
+    secure: {
+      state: async () => info,
+      frame: async () => frame,
+    },
+  })
+  t.after(() => bridge.close())
+  const socket = await dial(port)
+  t.after(() => socket.destroy())
+  const reader = lineReader(socket)
+  socket.write(`${token}\n`)
+  await delay(50)
+  await assert.rejects(reader.next(60), /超时/)
+
+  info = { active: true, width: 1920, height: 1080, seq: 1 }
+  assert.equal(await reader.next(), 'S 1 1920 1080')
+  assert.equal(await reader.next(), 'F /9gB')
+
+  // 同一 seq 不重复推帧
+  await assert.rejects(reader.next(80), /超时/)
+  info = { active: true, width: 1920, height: 1080, seq: 2 }
+  frame = Buffer.from([0xff, 0xd8, 0x02])
+  assert.equal(await reader.next(), 'F /9gC')
+
+  info = { active: false }
+  assert.equal(await reader.next(), 'S 0')
+  await assert.rejects(reader.next(60), /超时/)
+})
+
+test('观看端重连后重新推当前安全桌面状态与帧', async (t) => {
+  const { bridge, port, token } = await setup({
+    securePollMs: 10,
+    secure: {
+      state: async () => ({ active: true, width: 1280, height: 800, seq: 4 }),
+      frame: async () => Buffer.from([0xff, 0xd8, 0x03]),
+    },
+  })
+  t.after(() => bridge.close())
+  const first = await dial(port)
+  first.write(`${token}\n`)
+  await delay(40)
+  first.destroy()
+  await delay(40)
+
+  const second = await dial(port)
+  t.after(() => second.destroy())
+  const reader = lineReader(second)
+  second.write(`${token}\n`)
+  assert.equal(await reader.next(), 'S 1 1280 800')
+  assert.equal(await reader.next(), 'F /9gD')
+})
+
 test('控制权被拒时把当前持有者推回去，按钮据此复位', async (t) => {
   const { bridge, port, token } = await setup({
     onControl: async () => ({ ok: false, holder: 'user' }),

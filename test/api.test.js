@@ -450,6 +450,7 @@ test('非 Windows 宿主：/state 报平台不可用，动作端点回 platform_
       open: false,
       apiRoute: '/pcwork/api',
       previewRoute: '/pcwork/preview',
+      previewKey: 'k'.repeat(32),
       previewMode: 'client',
       streamUrl: '/pcwork/preview/stream.ws',
       webRtcUrl: '/pcwork/preview/webrtc.ws',

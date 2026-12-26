@@ -22,7 +22,7 @@
 
 9. **信令与控制面只绑 loopback。** `webrtc.ws` 复用 `#secureTicketOk` 校验；预览与安全桌面路由不接受外部地址。日志和回包里不出现 token、密码或窗口内容。
 
-10. **客户端一律用宿主注入的绝对 ws 地址。** 宿主的 `isSameAuthorityOrigin` 只认 http/https，`dsh-app://app` 这类自定义 Origin 过不了闸门；桌面外壳只对主窗口里目标是宿主 origin 的 `ws://127.0.0.1/*` 改写 `Origin` 并补 cookie。所以地址由 `__DSH_TRANSPORT__.streamBaseUrl` 拼成绝对地址，不用 `location.origin`。
+10. **客户端一律用宿主注入的绝对 ws 地址。** 宿主的 `isSameAuthorityOrigin` 只认 http/https，`dsh-app://app` 这类自定义 Origin 过不了闸门；桌面外壳只对主窗口里目标是宿主 origin 的 `ws://127.0.0.1/*` 改写 `Origin` 并补 cookie。所以地址由 `__DSH_TRANSPORT__.streamBaseUrl` 拼成绝对地址，不用 `location.origin`。预览凭据 `previewKey` 由 `/state` 一并返回，客户端每次取状态都用最新值覆盖页面里注入的旧值：宿主重启后旧页面不刷新，`webrtc.ws` 的 `k` 与安全桌面 iframe 才不会被 403 拒绝。
 
 11. **桌面端预览页与接管页经回环镜像打开。** 外壳的 `allowedNavigation` 拒绝宿主端口上的 loopback 地址，内置浏览器只能加载镜像端口。镜像只转发 `<previewRoute>/` 前缀；`<previewRoute>/enter?k=<previewKey>&to=<path>` 用宿主签发的 launch token 换 cookie 后 303 到目标。转发时 Host 保持镜像权威，Origin 与 Host 同权威，因此不改写任何头。镜像不加新端点、不放宽宿主围栏，凭据只有 `previewKey`。launch token 只从宿主 `webserver/entry-url` 事件取（`lib/host-entry.js`），0.3 起连接服务不再提供 `authenticatedUrl`；事件在 `dsh web` 默认配置下发一次，拿不到入口地址时镜像与桌面端「在浏览器中打开」退回不带凭据的普通地址。
 
@@ -39,3 +39,5 @@
 17. **两套观看端共用状态字段、关键帧与输入语义。** 原生 `viewerStatus` 报 `transport=raw`、`decode=hardware|software|none`、`backend` 与 `fallbackReason`，路径由观看端经输入桥的 `s path=…` 行回传；网页端报 `transport=webrtc|websocket`、`decode=webrtc|webcodecs`、`fallbackReason`（`onPath` 的第二个参数），不把浏览器内部后端写成 `hardware`。关键帧请求仍按第 5 条走同一个流进程：原生连上和硬解回退后各发一字节，网页轨道打开后发一字节，NVENC 在下一帧强制 IDR，其它编码器仍靠 2 秒 GOP。原生输入桥把 `m/d/u/w/k/K/t` 映射到宿主的 `move/mousedown/mouseup/wheel/keydown/keyup/type`，网页端走同一组动作。
 
 18. **观看端窗口过程不能在 `WM_IME_NOTIFY` 里重新定位组合窗。** `ImmSetCompositionWindow` 与 `ImmSetCandidateWindow` 会同步回送 `IMN_SETCOMPOSITIONWINDOW` / `IMN_SETCANDIDATEPOS`，也就是 `WM_IME_NOTIFY`；在这个通知里再调 `ApplyImePosition` 就是无限递归，约九百层后栈溢出（`0xC00000FD`），进程被系统直接结束，窗口表现为打开即消失。只在组合开始与组合变化时定位，光标更新、尺寸变化、移动各走自己的调用点。窗口过程里任何会回送消息的调用都要能终止。
+
+19. **窗口模式的安全桌面由输入桥推给原生观看端。** 面板与画中画在窗口模式不连流，安全桌面画面经 `lib/viewer-bridge.js` 的 `S <active> <w> <h>` 与 `F <base64 JPEG>` 行推给 `pcwork-viewer.exe`，观看端用 WIC 解成 BGRA 覆盖在流画面上；输入仍走同一条 input 路由，由 `#secureInput` 转给安全桌面 helper。安全桌面消失后观看端断开并重连原帧通道，取回最近的关键帧组。

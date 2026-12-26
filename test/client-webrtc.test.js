@@ -128,7 +128,7 @@ function createVideo({ withFrameCallback = false } = {}) {
 }
 
 /** 加载 client 入口，返回 __testing 与所有可观测的假对象。 */
-function loadClient({ withPeerConnection = true, withVideoDecoder = false, withVideoFrameCallback = false, previewKey = 'test key', rejectConfigure = false } = {}) {
+function loadClient({ withPeerConnection = true, withVideoDecoder = false, withVideoFrameCallback = false, previewKey = 'test key', rejectConfigure = false, state = null } = {}) {
   const timers = createTimers()
   const frames = createFrames()
   const clock = { now: 1_000_000 }
@@ -297,6 +297,7 @@ function loadClient({ withPeerConnection = true, withVideoDecoder = false, withV
       document,
       __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:9/' },
       pcworkBoot: { previewKey },
+      ...(state === null ? {} : { fetch: async () => ({ ok: true, status: 200, json: async () => state }) }),
       setTimeout: timers.setTimeout,
       clearTimeout: timers.clearTimeout,
       requestAnimationFrame: frames.requestAnimationFrame,
@@ -605,6 +606,20 @@ test('connectDesktopStream 在 WebRTC 不可用时回退 WebCodecs', () => {
   assert.equal(env.sockets.length, 1)
   assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/stream.ws')
   assert.deepEqual(errors, [])
+  stop()
+})
+
+test('宿主重启后 /state 带回的新预览凭据用于信令连接', async () => {
+  const env = loadClient({ state: { previewKey: 'fresh-key' }, previewKey: 'stale-key' })
+  await env.api.fetchState()
+  assert.equal(env.api.boot().previewKey, 'fresh-key')
+  const stop = env.api.connectDesktopStream(env.canvas, {
+    webRtcUrl: '/pcwork/preview/webrtc.ws',
+    webRtcAvailable: true,
+    streamUrl: '/pcwork/preview/stream.ws',
+    handlers: {},
+  })
+  assert.equal(env.sockets[0].url, 'ws://127.0.0.1:9/pcwork/preview/webrtc.ws?k=fresh-key')
   stop()
 })
 

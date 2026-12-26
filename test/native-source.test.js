@@ -87,6 +87,14 @@ test('观看端窗口过程不处理 WM_IME_NOTIFY', () => {
   assert.doesNotMatch(source, /case WM_IME_NOTIFY/, '这个通知由组合窗与候选窗的 Set 调用回送，不能在里面重新定位')
 })
 
+test('观看端接收安全桌面状态与帧，退出后重连原帧通道', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  assert.match(source, /line\[0\] == 'S'/, '解析桥的安全桌面状态行')
+  assert.match(source, /line\[0\] == 'F'/, '解析桥的安全桌面帧行')
+  const closed = source.match(/secure desktop closed[\s\S]{0,400}?CloseConnection\(\);/)
+  assert.ok(closed, '安全桌面消失后断开原帧连接以补发关键帧组')
+})
+
 test('观看端未接管时不把鼠标移动发给桌面', () => {
   const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
   const move = source.match(/case WM_MOUSEMOVE:[\s\S]{0,400}?return 0;/)

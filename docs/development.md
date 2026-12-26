@@ -140,6 +140,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 - 状态：`viewerStatus` 通过输入桥的 `s path=…` 行报 `transport=raw`、`decode=hardware|software`、`backend` 与 `fallbackReason`；网页端的对应字段见 [streaming.md](../.trellis/spec/streaming.md) 第 17 条。
 - 输入法：观看端保留本机输入法组合。窗口每 200ms 向输入桥发 `y`，helper 的 `caret` 先读焦点线程的 Win32 光标，读不到再用 UIA 焦点元素的文本选区或元素矩形，回桌面屏幕像素；观看端按桌面到客户区的比例换算后，用 `ImmSetCompositionWindow` 与 `ImmSetCandidateWindow` 把组合窗与候选窗摆到画面里的输入点旁。helper 的 `type` 在焦点窗口的输入法带 `IME_PROP_ACCEPT_WIDE_VKEY` 时，向焦点窗口投 `WM_INPUTLANGCHANGEREQUEST`，临时切到不会处理注入 Unicode 的布局，输入完切回并卸载临时加载的美式键盘；回包的 `ime` 字段记录 `switched` 或 `unmanaged`。
 - 流重启：流重启会重新分配原帧端口，`lib/viewer-bridge.js` 用 `p <port>` 与 `g <width> <height>` 把新端口和桌面尺寸发回观看端，观看端清掉没收完的半帧字节后重连。
+- 安全桌面：窗口模式下面板与画中画不连流，桥用 `S <active> <w> <h>` 推状态、按 seq 用 `F <base64 JPEG>` 推帧；观看端用 WIC 解成 BGRA 覆盖显示，`viewer.log` 记 `secure desktop active`、`secure frame` 与 `secure desktop closed`。消失后断开并重连原帧通道，让流进程补发最近的关键帧组。
 - 空闲回收：要同时数面板 WS、WebRTC 与原生观看端进程，漏掉后者会在 30 秒后停流，画面停在最后一帧。
 
 </details>
@@ -198,7 +199,7 @@ WGC 需要 Medium 及以上完整性。用工作区路径直接运行 `pcwork-st
 
 - 信任路径：启动器安装时会把 `pcwork-helper.exe` 复制到 `C:\ProgramData\PCWork\bin`。安全桌面的 helper 由 SYSTEM 在 `winsta0\Winlogon` 启动，只从这个受信任路径取，不能执行用户目录里的副本。面板安装会把两件一起复制到临时目录再提权，安装器只从自己旁边找 helper。
 - 输入端点：安全桌面页的点击和键盘走 `POST <apiRoute>/secure/input`。预览路由只接 GET/HEAD，把输入挂在预览路由下会被宿主回 405；改输入端点时要同时改 `securePage` 里的 `apiRoute`。
-- 验证步骤：打开独立桌面，在子会话里执行 `Start-Process notepad -Verb RunAs`。预览页应显示安全桌面；点「是」或「否」后，`consent.exe` 退出，helper 停止，覆盖层自动收起。
+- 验证步骤：打开独立桌面，在子会话里执行 `Start-Process notepad -Verb RunAs`。预览页与原生观看端窗口都应显示安全桌面；点「是」或「否」后，`consent.exe` 退出，helper 停止，覆盖层自动收起。
 - 已验证范围：2026-11-29 已用 session 26 实测通过，2026-12-06 用 session 24 复测了抓帧、鼠标点击「是」和 Alt+Y；面板和画中画所在的 `dsh-app://app` 跨 origin 路径还需要在真实 DSH 面板再验证一次。
 
 安全桌面实现的约束：

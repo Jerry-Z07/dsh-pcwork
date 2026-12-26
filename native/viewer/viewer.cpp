@@ -14,6 +14,7 @@
 #include <d3d11.h>
 #include <dxgi1_6.h>
 #include <windowsx.h>
+#include <wincodec.h>
 #include <cstdio>
 #include <cstdarg>
 #include <cstdlib>
@@ -32,6 +33,8 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace
 {
@@ -46,6 +49,8 @@ constexpr int kControlButtonId = 1;
 // 剪贴板只同步纯文本，码元转十六进制后单行约 25KB。
 constexpr size_t kMaxClipboardUnits = 4096;
 constexpr double kClipboardPollMs = 500.0;
+// 桥上行缓冲上限：安全桌面的 base64 JPEG 帧可能到几百 KB。
+constexpr size_t kMaxBridgeBuffer = 8 * 1024 * 1024;
 
 int HexNibble(char c)
 {
@@ -163,6 +168,97 @@ bool RecvExact(SOCKET conn, void *buffer, size_t size)
     return true;
 }
 
+int Base64Value(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+bool DecodeBase64(const char *text, size_t size, std::vector<BYTE> &out)
+{
+    out.clear();
+    out.reserve(size * 3 / 4 + 3);
+    int buffer = 0;
+    int bits = 0;
+    for (size_t i = 0; i < size; i++)
+    {
+        const char c = text[i];
+        if (c == '=') break;
+        const int value = Base64Value(c);
+        if (value < 0) continue;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            out.push_back((BYTE)((buffer >> bits) & 0xff));
+        }
+    }
+    return !out.empty();
+}
+
+/** 安全桌面的 JPEG 帧经 WIC 解成 BGRA 像素，尺寸对齐到流帧缓冲，呈现时直接上传纹理。 */
+bool DecodeJpegToBgra(const std::vector<BYTE> &jpeg, UINT targetWidth, UINT targetHeight, std::vector<BYTE> &out)
+{
+    static winrt::com_ptr<IWICImagingFactory> factory;
+    if (!factory)
+    {
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put()))))
+            return false;
+    }
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, jpeg.size());
+    if (memory == nullptr) return false;
+    void *locked = GlobalLock(memory);
+    if (locked == nullptr)
+    {
+        GlobalFree(memory);
+        return false;
+    }
+    memcpy(locked, jpeg.data(), jpeg.size());
+    GlobalUnlock(memory);
+    winrt::com_ptr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(memory, TRUE, stream.put())))
+    {
+        GlobalFree(memory);
+        return false;
+    }
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.put())))
+        return false;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, frame.put()))) return false;
+    UINT width = 0, height = 0;
+    if (FAILED(frame->GetSize(&width, &height)) || width == 0 || height == 0) return false;
+    if (targetWidth == 0 || targetHeight == 0)
+    {
+        targetWidth = width;
+        targetHeight = height;
+    }
+    winrt::com_ptr<IWICBitmapScaler> scaler;
+    IWICBitmapSource *source = frame.get();
+    if (width != targetWidth || height != targetHeight)
+    {
+        if (FAILED(factory->CreateBitmapScaler(scaler.put()))) return false;
+        if (FAILED(scaler->Initialize(frame.get(), targetWidth, targetHeight, WICBitmapInterpolationModeLinear))) return false;
+        source = scaler.get();
+    }
+    winrt::com_ptr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(converter.put()))) return false;
+    if (FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return false;
+    out.resize((size_t)targetWidth * targetHeight * 4);
+    if (FAILED(converter->CopyPixels(nullptr, targetWidth * 4, (UINT)out.size(), out.data())))
+    {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
 /** 控制条用的界面字体：按窗口 DPI 建一次，中文按钮才不会缩成小字 */
 HFONT UiFont(HWND hwnd)
 {
@@ -224,6 +320,15 @@ struct Viewer
     // 鼠标移动只保留最新位置，在主循环里按帧投递，避免高频事件堆成输入队列。
     int pendingMoveX = -1;
     int pendingMoveY = -1;
+    // 安全桌面（UAC）：出现时盖住流画面，状态与 JPEG 帧由输入桥推来
+    bool secureActive = false;
+    int secureWidth = 0;
+    int secureHeight = 0;
+    std::vector<BYTE> secureFrame;
+    bool secureImageReady = false;
+    bool secureDirty = false;
+    bool secureFrameLogged = false;
+    bool secureDecodeFailed = false;
     H264Decoder decoder;
     std::vector<BYTE> payload;
     std::vector<BYTE> frame;
@@ -796,10 +901,22 @@ struct Viewer
         SendRaw("y\n");
     }
 
-    /** 桥回来的行：c 剪贴板、C 光标、p 原帧端口、g 桌面尺寸。 */
+    /** 桥回来的行：c 剪贴板、C 光标、p 原帧端口、g 桌面尺寸、S 安全桌面状态、F 安全桌面帧。 */
     void HandleBridgeLine(const std::string &line)
     {
         if (line.empty()) return;
+        if (line[0] == 'S' && (line.size() == 1 || line[1] == ' '))
+        {
+            int active = 0, width = 0, height = 0;
+            if (sscanf(line.c_str(), "S %d %d %d", &active, &width, &height) >= 1)
+                SetSecureState(active == 1, width, height);
+            return;
+        }
+        if (line[0] == 'F' && line.size() > 2 && line[1] == ' ')
+        {
+            SetSecureFrame(line.c_str() + 2, line.size() - 2);
+            return;
+        }
         if (line[0] == 'C' && (line.size() == 1 || line[1] == ' '))
         {
             caretPending = false;
@@ -885,7 +1002,7 @@ struct Viewer
     void PollInput()
     {
         if (input == INVALID_SOCKET) return;
-        char chunk[1024];
+        char chunk[65536];
         for (;;)
         {
             u_long available = 0;
@@ -902,7 +1019,7 @@ struct Viewer
                 return;
             }
             inputBuffer.append(chunk, (size_t)received);
-            if (inputBuffer.size() > kMaxClipboardUnits * 6 + 1024)
+            if (inputBuffer.size() > kMaxBridgeBuffer)
             {
                 closesocket(input);
                 input = INVALID_SOCKET;
@@ -1014,6 +1131,62 @@ struct Viewer
     {
         FlushText();
         SendLine("%s %u", down ? "k" : "K", vk);
+    }
+
+    /** 桥的 S 行：安全桌面出现或消失。消失后重连原帧通道，拿回最近的关键帧组。 */
+    void SetSecureState(bool active, int width, int height)
+    {
+        if (active)
+        {
+            secureActive = true;
+            secureWidth = width;
+            secureHeight = height;
+            secureFrameLogged = false;
+            secureDecodeFailed = false;
+            Log("secure desktop active %dx%d", width, height);
+            return;
+        }
+        if (!secureActive) return;
+        secureActive = false;
+        secureFrame.clear();
+        secureImageReady = false;
+        secureDirty = false;
+        gpuFrame = nullptr;
+        Log("secure desktop closed");
+        // 桌面静止时流不会再出帧：断开重连让原帧通道补发最近的关键帧组
+        CloseConnection();
+        lastConnectAt = 0;
+    }
+
+    /** 桥的 F 行：base64 JPEG 解成与流帧同尺寸的 BGRA，等主循环呈现。 */
+    void SetSecureFrame(const char *base64, size_t length)
+    {
+        if (!secureActive) return;
+        std::vector<BYTE> jpeg;
+        if (!DecodeBase64(base64, length, jpeg)) return;
+        if (width == 0 || height == 0)
+        {
+            if (secureWidth <= 0 || secureHeight <= 0) return;
+            if (!EnsureSize((UINT)secureWidth, (UINT)secureHeight)) return;
+        }
+        std::vector<BYTE> decoded;
+        if (!DecodeJpegToBgra(jpeg, width, height, decoded))
+        {
+            if (!secureDecodeFailed)
+            {
+                secureDecodeFailed = true;
+                Log("secure frame decode failed bytes=%zu", jpeg.size());
+            }
+            return;
+        }
+        if (!secureFrameLogged)
+        {
+            secureFrameLogged = true;
+            Log("secure frame %ux%u", width, height);
+        }
+        secureFrame.swap(decoded);
+        secureImageReady = true;
+        secureDirty = true;
     }
 
     bool Connect()
@@ -1238,6 +1411,39 @@ struct Viewer
         }
     }
 
+    /** 安全桌面帧直接写进交换链缓冲，不更新传输延迟统计。 */
+    void PresentSecure()
+    {
+        if (swapChain == nullptr || !secureImageReady) return;
+        if (secureFrame.size() != (size_t)width * height * 4) return;
+        if (waitable != nullptr) WaitForSingleObject(waitable, 0);
+        backBuffer = nullptr;
+        if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put())))) return;
+        const UINT viewWidth = ViewWidth();
+        const UINT viewHeight = ViewHeight();
+        if (viewWidth == width && viewHeight == height)
+        {
+            context->UpdateSubresource(backBuffer.get(), 0, nullptr, secureFrame.data(), width * 4, 0);
+        }
+        else
+        {
+            context->UpdateSubresource(frameTexture.get(), 0, nullptr, secureFrame.data(), width * 4, 0);
+            D3D11_BOX box = {};
+            box.right = viewWidth;
+            box.bottom = viewHeight;
+            box.back = 1;
+            context->CopySubresourceRegion(backBuffer.get(), 0, 0, 0, 0, frameTexture.get(), 0, &box);
+        }
+        const HRESULT presentHr = swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        if (FAILED(presentHr))
+        {
+            Log("secure present failed hr=0x%08lX", (unsigned long)presentHr);
+            if (useH264) decoder.OnDeviceLost();
+            UpdateViewerStatus();
+            CloseGraphics();
+        }
+    }
+
     void Step()
     {
         PollClipboard();
@@ -1248,6 +1454,11 @@ struct Viewer
             // 轮询桥消息时控制权可能已经交还，等待中的位置只在用户持有时投递。
             if (control == ControlState::User) SendMove(pendingMoveX, pendingMoveY);
             pendingMoveX = -1;
+        }
+        if (secureActive && secureDirty)
+        {
+            secureDirty = false;
+            PresentSecure();
         }
         if (conn == INVALID_SOCKET)
         {
@@ -1261,9 +1472,18 @@ struct Viewer
             dropped++;
             return;
         }
-        if (status == 0) return;
-        if (swapChain == nullptr) return;
-        Present();
+        if (status > 0)
+        {
+            if (secureActive)
+            {
+                // 安全桌面盖着时丢弃这一帧的 GPU 纹理引用，退出后重连拿新的关键帧组
+                gpuFrame = nullptr;
+            }
+            else if (swapChain != nullptr)
+            {
+                Present();
+            }
+        }
     }
 };
 
@@ -1431,6 +1651,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 int main(int argc, char **argv)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::string title = "PCWork 观看端", logPath, codec = "bgra", decode = "auto";
     int port = 0;
     int width = 0, height = 0, bridgePort = 0;
@@ -1542,5 +1763,6 @@ done:
     Log("viewer stop frames=%lld dropped=%lld", g_viewer.frames, g_viewer.dropped);
     if (g_log) fclose(g_log);
     WSACleanup();
+    CoUninitialize();
     return 0;
 }
