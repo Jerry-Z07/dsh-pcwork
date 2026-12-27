@@ -148,11 +148,27 @@ test('观看端真进程：中文横幅、按钮与中文路径日志按 UTF-16 
 
 test('观看端顶部提示条与视频子窗口分层，画面不被横幅遮挡且坐标按视频区换算', () => {
   const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
-  assert.match(source, /CreateWindowExW\(0, videoCls\.lpszClassName, L"", WS_CHILD \| WS_VISIBLE/, '视频在独立子窗口里')
+  assert.match(source, /CreateWindowExW\(WS_EX_NOREDIRECTIONBITMAP, videoCls\.lpszClassName, L"", WS_CHILD \| WS_VISIBLE/, '视频在独立无重定向面的子窗口里')
   assert.match(source, /SetWindowPos\(videoHwnd, nullptr, 0, top, width, height/, '视频子窗口放在提示条下方')
-  assert.match(source, /const HWND target = videoHwnd != nullptr \? videoHwnd : hwnd;[\s\S]{0,120}?CreateSwapChainForHwnd\(device\.get\(\), target/, '交换链建在视频子窗口上')
+  assert.match(source, /CreateSwapChainForComposition\(device\.get\(\), &desc/, '视频子窗口用 DirectComposition 交换链')
+  assert.match(source, /CreateTargetForHwnd\(videoHwnd, TRUE, dcompTarget\.put\(\)\)/, 'DirectComposition 目标绑定到视频子窗口')
   assert.match(source, /GetClientRect\(videoHwnd != nullptr \? videoHwnd : hwnd, &client\)/, '鼠标坐标按视频子窗口客户区换算')
   assert.match(source, /\(LONG\)\(viewHeight \* scale\) \+ BannerHeightPx\(\)/, 'FitWindow 把提示条高度计入客户区')
+})
+
+test('观看端视频子窗口与主窗口不擦背景、不关 DComp 链路，防止静止时黑屏偶闪', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  assert.match(source, /#include <dcomp\.h>/, '包含 dcomp.h')
+  assert.match(source, /#pragma comment\(lib, "dcomp\.lib"\)/, '链接 dcomp.lib')
+  assert.match(source, /const DWORD mainStyle = WS_OVERLAPPEDWINDOW \| WS_CLIPCHILDREN;/, '主窗口带 WS_CLIPCHILDREN')
+  assert.match(source, /WndProc[\s\S]*?case WM_PAINT:\s*\{\s*PAINTSTRUCT paint = \{\};\s*BeginPaint\(hwnd, &paint\);\s*EndPaint\(hwnd, &paint\);\s*return 0;\s*\}\s*case WM_ERASEBKGND:\s*return 1;/, 'WM_PAINT 只验证区域、WM_ERASEBKGND 直接返回 1，不擦背景')
+  assert.doesNotMatch(source, /cls\.style = CS_HREDRAW \| CS_VREDRAW;/, '主窗口与视频窗口类都不带 CS_HREDRAW/CS_VREDRAW')
+  const presents = source.match(/swapChain->Present\(0, !compositionSwapChain && tearing \? DXGI_PRESENT_ALLOW_TEARING : 0\)/g) || []
+  assert.equal(presents.length, 2, '普通画面与安全桌面两路 Present 在 DComp 下都不传 tearing')
+  const closeStart = source.indexOf('void CloseSwapChain()')
+  const closeEnd = source.indexOf('void CloseGraphics()', closeStart)
+  assert.ok(closeStart >= 0 && closeEnd > closeStart)
+  assert.match(source.slice(closeStart, closeEnd), /videoVisual->SetContent\(nullptr\)[\s\S]*?dcompTarget->SetRoot\(nullptr\)/, '释放交换链前先断开 DirectComposition 引用')
 })
 
 test('观看端 Ctrl+Alt 脱控不被裸修饰键或 AltGr 误触发，吞键记录随物理松开清理', () => {

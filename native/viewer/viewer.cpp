@@ -12,6 +12,7 @@
 #include <imm.h>
 #include <d3d10_1.h>
 #include <d3d11.h>
+#include <dcomp.h>
 #include <dxgi1_6.h>
 #include <windowsx.h>
 #include <wincodec.h>
@@ -31,6 +32,7 @@
 #include "h264_decoder.h"
 
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dcomp.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "imm32.lib")
@@ -305,6 +307,14 @@ struct Viewer
     winrt::com_ptr<ID3D11DeviceContext> context;
     winrt::com_ptr<IDXGISwapChain1> swapChain;
     winrt::com_ptr<IDXGISwapChain2> swapChain2;
+    // 子窗口视频用 DirectComposition 承载交换链：DirectComposition 内容始终合成在窗口 GDI 之上，
+    // 不会像 CreateSwapChainForHwnd 子窗口那样因 WM_PAINT/重定向面更新把画面切回黑屏。
+    winrt::com_ptr<IDCompositionDevice> dcompDevice;
+    winrt::com_ptr<IDCompositionTarget> dcompTarget;
+    winrt::com_ptr<IDCompositionVisual> videoVisual;
+    bool compositionSwapChain = false;
+    float lastScaleX = 0.0f;
+    float lastScaleY = 0.0f;
     winrt::com_ptr<ID3D11Texture2D> backBuffer;
     // 帧比可视区域大时先按帧尺寸上传，再在 GPU 上裁出可视区域，避免逐行拷贝。
     winrt::com_ptr<ID3D11Texture2D> frameTexture;
@@ -484,6 +494,28 @@ struct Viewer
         return true;
     }
 
+    /** 让视觉矩阵把交换链后缓冲精确缩放到视频子窗口客户区；尺寸未变时不重复提交 */
+    void SyncVideoVisualTransform()
+    {
+        if (!compositionSwapChain || !videoVisual || !dcompDevice || !swapChain || videoHwnd == nullptr) return;
+        RECT client = {};
+        if (!GetClientRect(videoHwnd, &client)) return;
+        const int clientW = (int)client.right, clientH = (int)client.bottom;
+        if (clientW <= 0 || clientH <= 0) return;
+        DXGI_SWAP_CHAIN_DESC1 scDesc = {};
+        if (FAILED(swapChain->GetDesc1(&scDesc)) || scDesc.Width == 0 || scDesc.Height == 0) return;
+        const float sx = (float)clientW / (float)scDesc.Width;
+        const float sy = (float)clientH / (float)scDesc.Height;
+        if (sx == lastScaleX && sy == lastScaleY) return;
+        D2D_MATRIX_3X2_F matrix = { sx, 0.0f, 0.0f, sy, 0.0f, 0.0f };
+        if (SUCCEEDED(videoVisual->SetTransform(matrix)))
+        {
+            lastScaleX = sx;
+            lastScaleY = sy;
+            dcompDevice->Commit();
+        }
+    }
+
     bool CreateSwapChain()
     {
         DXGI_SWAP_CHAIN_DESC1 desc = {};
@@ -497,19 +529,56 @@ struct Viewer
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-        if (tearing) desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        compositionSwapChain = false;
+        lastScaleX = lastScaleY = 0.0f;
+
         winrt::com_ptr<IDXGISwapChain1> chain;
-        const HWND target = videoHwnd != nullptr ? videoHwnd : hwnd;
-        HRESULT hr = factory->CreateSwapChainForHwnd(device.get(), target, &desc, nullptr, nullptr, chain.put());
-        if (FAILED(hr))
+        bool bound = false;
+        if (videoHwnd != nullptr)
         {
-            Log("swap chain failed hr=0x%08lX", (unsigned long)hr);
-            return false;
+            // 首选 DirectComposition：子窗口可直接绑定 visual，DWM 不会因 GDI 重绘切回黑色重定向面
+            if (!dcompDevice)
+            {
+                winrt::com_ptr<IDXGIDevice> dxgiDevice;
+                if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))))
+                    DCompositionCreateDevice(dxgiDevice.get(), IID_PPV_ARGS(dcompDevice.put()));
+            }
+            if (dcompDevice &&
+                SUCCEEDED(factory->CreateSwapChainForComposition(device.get(), &desc, nullptr, chain.put())) &&
+                SUCCEEDED(dcompDevice->CreateTargetForHwnd(videoHwnd, TRUE, dcompTarget.put())) &&
+                SUCCEEDED(dcompDevice->CreateVisual(videoVisual.put())))
+            {
+                videoVisual->SetContent(chain.get());
+                dcompTarget->SetRoot(videoVisual.get());
+                if (SUCCEEDED(dcompDevice->Commit()))
+                {
+                    compositionSwapChain = true;
+                    bound = true;
+                }
+            }
+            if (!bound)
+            {
+                Log("composition swap chain fallback hr unavailable");
+                CloseSwapChain();
+                chain = nullptr;
+            }
+        }
+        if (!bound)
+        {
+            desc.Flags |= (tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+            const HWND target = videoHwnd != nullptr ? videoHwnd : hwnd;
+            HRESULT hr = factory->CreateSwapChainForHwnd(device.get(), target, &desc, nullptr, nullptr, chain.put());
+            if (FAILED(hr))
+            {
+                Log("swap chain failed hr=0x%08lX", (unsigned long)hr);
+                return false;
+            }
         }
         if (FAILED(chain->QueryInterface(IID_PPV_ARGS(swapChain2.put())))) return false;
         swapChain2->SetMaximumFrameLatency(1);
         waitable = swapChain2->GetFrameLatencyWaitableObject();
         swapChain = chain;
+        if (compositionSwapChain) SyncVideoVisualTransform();
         D3D11_TEXTURE2D_DESC frameDesc = {};
         frameDesc.Width = width;
         frameDesc.Height = height;
@@ -541,16 +610,27 @@ struct Viewer
     {
         backBuffer = nullptr;
         frameTexture = nullptr;
+        gpuFrame = nullptr;
+        // 先断开 DirectComposition 对交换链的引用再释放交换链，避免延迟销毁与旧视觉引用冲突
+        if (videoVisual != nullptr) videoVisual->SetContent(nullptr);
+        if (dcompTarget != nullptr) dcompTarget->SetRoot(nullptr);
+        if (dcompDevice != nullptr) dcompDevice->Commit();
+        videoVisual = nullptr;
+        dcompTarget = nullptr;
+        compositionSwapChain = false;
+        lastScaleX = lastScaleY = 0.0f;
         swapChain = nullptr;
         swapChain2 = nullptr;
         if (waitable != nullptr) CloseHandle(waitable);
         waitable = nullptr;
-        gpuFrame = nullptr;
+        if (context != nullptr) context->Flush();
     }
 
     void CloseGraphics()
     {
         CloseSwapChain();
+        // DComp 设备绑定具体 D3D 设备：设备一起重建时必须随之重建
+        dcompDevice = nullptr;
         device = nullptr;
         context = nullptr;
         width = height = 0;
@@ -639,7 +719,7 @@ struct Viewer
         return MulDiv(44, dpi > 0 ? dpi : 96, 96);
     }
 
-    /** 视频子窗口铺在提示条下方剩下的客户区，提示条与画面互不重叠 */
+    /** 视频子窗口铺在提示条下方剩下的客户区，提示条与画面互不重叠；几何没变时不重发 SetWindowPos */
     void LayoutVideo()
     {
         if (videoHwnd == nullptr || hwnd == nullptr) return;
@@ -648,7 +728,16 @@ struct Viewer
         const int width = std::max(0, (int)client.right);
         const int top = std::min(BannerHeightPx(), (int)client.bottom);
         const int height = std::max(0, (int)client.bottom - top);
-        SetWindowPos(videoHwnd, nullptr, 0, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT child = {};
+        GetWindowRect(videoHwnd, &child);
+        POINT origin = { 0, 0 };
+        ClientToScreen(hwnd, &origin);
+        if (child.left - origin.x != 0 || child.top - origin.y != top ||
+            (int)(child.right - child.left) != width || (int)(child.bottom - child.top) != height)
+        {
+            SetWindowPos(videoHwnd, nullptr, 0, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        SyncVideoVisualTransform();
     }
 
     /** 物理上某个修饰键已全部松开时，立刻撤掉它对应的脱控吞键记录，绝不残留到下一次按键 */
@@ -1557,7 +1646,7 @@ struct Viewer
             box.back = 1;
             context->CopySubresourceRegion(backBuffer.get(), 0, 0, 0, 0, frameTexture.get(), 0, &box);
         }
-        const HRESULT presentHr = swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        const HRESULT presentHr = swapChain->Present(0, !compositionSwapChain && tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         if (FAILED(presentHr))
         {
             Log("present failed hr=0x%08lX", (unsigned long)presentHr);
@@ -1641,7 +1730,7 @@ struct Viewer
             box.back = 1;
             context->CopySubresourceRegion(backBuffer.get(), 0, 0, 0, 0, frameTexture.get(), 0, &box);
         }
-        const HRESULT presentHr = swapChain->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        const HRESULT presentHr = swapChain->Present(0, !compositionSwapChain && tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         if (FAILED(presentHr))
         {
             Log("secure present failed hr=0x%08lX", (unsigned long)presentHr);
@@ -1902,6 +1991,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         // 组合刚开始时把组合窗与候选窗摆到独立桌面光标旁
         g_viewer.ApplyImePosition(hwnd);
         return DefWindowProc(hwnd, message, wparam, lparam);
+    // 画面由 DirectComposition / 交换链呈现：WM_PAINT 只验证更新区域，绝不用背景刷擦黑
+    case WM_PAINT:
+    {
+        PAINTSTRUCT paint = {};
+        BeginPaint(hwnd, &paint);
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
     case WM_TIMER:
         if (wparam == kTextTimerId)
         {
@@ -2025,12 +2124,12 @@ int wmain(int argc, wchar_t **argv)
 
     WNDCLASSEXW cls = {};
     cls.cbSize = sizeof(cls);
-    cls.style = CS_HREDRAW | CS_VREDRAW;
+    // 交换链窗口不加 CS_HREDRAW/CS_VREDRAW，避免拖动缩放时把整窗标脏引发闪烁
+    cls.style = 0;
     cls.lpfnWndProc = WndProc;
     cls.hInstance = GetModuleHandleW(nullptr);
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    // 首帧到达前客户区是黑的，不是系统默认的白底。
-    cls.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    cls.hbrBackground = nullptr;
     cls.lpszClassName = L"PCWorkViewer";
     if (!RegisterClassExW(&cls))
     {
@@ -2043,8 +2142,10 @@ int wmain(int argc, wchar_t **argv)
     const int initialBannerH = MulDiv(44, initialDpi > 0 ? initialDpi : 96, 96);
     // 初始 1280x720 指视频区尺寸，客户区高度额外加上提示条高度
     RECT initial = { 0, 0, 1280, 720 + initialBannerH };
-    AdjustWindowRectEx(&initial, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_APPWINDOW);
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, wideTitle.c_str(), WS_OVERLAPPEDWINDOW,
+    // WS_CLIPCHILDREN：父窗口任何绘制都不越过视频子窗口区域
+    const DWORD mainStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    AdjustWindowRectEx(&initial, mainStyle, FALSE, WS_EX_APPWINDOW);
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, wideTitle.c_str(), mainStyle,
                                 CW_USEDEFAULT, CW_USEDEFAULT, initial.right - initial.left,
                                 initial.bottom - initial.top, nullptr, nullptr, cls.hInstance, nullptr);
     if (hwnd == nullptr)
@@ -2055,12 +2156,17 @@ int wmain(int argc, wchar_t **argv)
     g_viewer.hwnd = hwnd;
     if (!banner.empty()) g_viewer.bannerTitle = banner;
     if (!action.empty()) g_viewer.actionLabel = action;
-    // 视频独立子窗口承接交换链：铺满提示条下方区域，远端顶部标签栏/地址栏完整可见、点击位置精确
-    WNDCLASSEXW videoCls = cls;
-    videoCls.lpszClassName = L"PCWorkViewerVideo";
+    // 视频独立子窗口承接 DirectComposition 交换链：无 GDI 重定向面、不擦背景，不被横幅遮挡
+    WNDCLASSEXW videoCls = {};
+    videoCls.cbSize = sizeof(videoCls);
+    videoCls.style = 0;
     videoCls.lpfnWndProc = WndProc;
+    videoCls.hInstance = GetModuleHandleW(nullptr);
+    videoCls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    videoCls.hbrBackground = nullptr;
+    videoCls.lpszClassName = L"PCWorkViewerVideo";
     RegisterClassExW(&videoCls);
-    HWND videoHwnd = CreateWindowExW(0, videoCls.lpszClassName, L"", WS_CHILD | WS_VISIBLE,
+    HWND videoHwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, videoCls.lpszClassName, L"", WS_CHILD | WS_VISIBLE,
                                      0, initialBannerH, 1280, 720, hwnd, nullptr, cls.hInstance, nullptr);
     if (videoHwnd == nullptr) Log("video child window failed err=%lu", GetLastError());
     g_viewer.videoHwnd = videoHwnd;
