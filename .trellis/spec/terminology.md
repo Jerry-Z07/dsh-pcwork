@@ -157,7 +157,7 @@
 | `occupied` | 独立桌面正被其他程序占用 |
 | `unsupported` | 当前系统不支持 |
 | `unknown` | 状态未知，请重试 |
-| `stale` | 画面已过期，请重新截取 |
+| `stale` | 观测已过期，带新观测重试或重新截取 |
 | `stale_snapshot` | 相对坐标参照的画面已更换，请重新截取 |
 | `screenshot_required` | 相对坐标需要先截取画面 |
 | `blocked` | 操作被阻止 |

@@ -5,16 +5,16 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 工具 | 用途 |
 | --- | --- |
 | `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能打开、缺什么、下一步做什么。 |
-| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸、`channel` 与 `observationId`；可只截一块、按 `hwnd` 裁窗口或缩到长边上限。 |
+| `pcwork_snapshot` | 截取当前画面；支持图片的路由直接返回图片块，文本同时附路径、尺寸与观测号（`observation=`）；不支持图片的路由只回文本，规范值仍含 `path`、尺寸、`channel`、`observation` 与 `observationId`；可只截一块、按 `hwnd` 裁窗口或用 `maxDimension` 缩到长边上限。 |
 | `pcwork_input` | 发送真实键鼠输入、粘贴文本，或启动程序。 |
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | 浏览器操作。CDP 模式打开、关闭、查看浏览器，或请求用户协助处理登录、验证码；扩展模式还支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
+| `pcwork_browser` | 浏览器操作。工具声明按插件启动时的 `browserMode` 固定：`cdp`（含 `dsh-browser` 模式下 PCWork 自己的浏览器）只列 `open`、`close`、`status`、`handoff` 与对应参数；`extension` 额外列 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`，不带 CDP 独有参数；`none` 只留 `status` 与禁用说明。 |
 | `pcwork_handoff` | 请求用户协助操作整块独立桌面，支持 `handoff` 与 `cancel`；用户点「操作完成」或「跳过」后返回结果。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
-| `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
+| `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面；`run` 只回本轮新增行，更早的历史用 `read`。 |
 | `pcwork_grant` | 签发、查看、撤销主桌面授权，或收回「记住」的表态。 |
 | `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
 | `pcwork_preview` | 返回实时预览地址。 |
@@ -82,7 +82,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | --- | --- |
 | `ok` | 是否成功 |
 | `reason` | `ok` 以外的失败原因码 |
-| `observation` | 观测版本，后续动作要带回 |
+| `observation` | 观测版本；依赖画面位置的鼠标动作与相对坐标动作带回，键盘命令不用传也不判过期 |
 | `lane` | 实际通道，如 `low`、`medium`、`cmd`、`cdp` |
 | `replaySafe` | 只读动作，重放不改变状态 |
 | `degraded` | 动作退到了次级通道 |
@@ -99,7 +99,9 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ### 画面与坐标
 
-- `pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。
+- `pcwork_snapshot` 传 `rect: [x, y, 宽, 高]` 只截图内一块，传 `maxDimension` 把长边缩到 64 到 4096。回包带 `imageScale` 与实际 `crop`：图内坐标除以 `imageScale` 才是桌面像素，再按 `origin` 偏移。定位时用 `maxDimension` 1024 到 1280 省视觉 token，读小字用 `rect` 截局部。
+- 图片返回：模型路由支持图片且附件服务可用时，`pcwork_snapshot` 把截图存入附件库并直接返回图片块，文本同时带路径、尺寸与观测号；没有附件服务、路由不支持图片、媒体类型不在允许范围或保存失败时只回文本，此时用 `read_image` 读路径。
+- 观测号：`pcwork_snapshot` 返回的 `observation` 随每张新截图更新；普通键鼠输入不推进观测号，只有新截图、调整桌面尺寸、关闭或重新打开会话、交接或用户接管之后旧编号才过期。鼠标与相对坐标动作带过期观测号回 `stale`，回包附带当前可用的 `observation`，带上它重试即可；界面已变先重看新的 `tree` 或 `snapshot`。键盘命令（`type`、`paste`、`key`、`keydown`、`keyup`、`chord`）按当前焦点投递，不判过期。主桌面的观测号绑定当前租约窗口，换窗口或租约失效后过期。
 - 独立桌面传 `hwnd` 时按该窗口矩形裁剪，`origin` 是窗口左上角在桌面上的坐标；截取前会同步隐藏状态牌与 Agent 指针。会话内取帧失败回落整屏时回 `cropSkipped: "hwnd"`。
 - UAC 安全桌面帧不裁剪，回包带 `cropSkipped: "secure"`。
 - 传 `relative: true` 时 `x`/`y`（以及 `x1`/`y1`、`x2`/`y2`）是 0 到 999 的千分比，按最近一次截取画面的宽高换算成桌面像素，不受 `imageScale` 影响。参照的是那份画面覆盖的区域：主桌面截某个窗口时，0 与 999 落在窗口的左右边界。会话里还没截取过画面时回 `screenshot_required`；给的 `observation` 不是那份画面的观测时回 `stale_snapshot`。
@@ -117,7 +119,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 | 原因码 | 处理 |
 | --- | --- |
-| `stale` | 重新截取画面或重新读取界面树 |
+| `stale` | 观测已过期：回包带当前可用的 `observation`，带上它重试；界面已变先看新的 `tree` 或 `snapshot` |
 | `stale_snapshot` | 相对坐标参照的画面已经换过：重新截取画面，或去掉 `observation` 按最近一次画面换算 |
 | `screenshot_required` | 相对坐标要一份画面当参照系：先调用 `pcwork_snapshot` |
 | `blocked` | 看 `detail`，换通道或重试 |
@@ -153,13 +155,13 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 场景 | 做法 |
 | --- | --- |
 | 步骤互不依赖（非 PTC 会话） | 同一消息里批量调用，宿主按顺序执行并一起回结果；中途某步失败，后面的步骤仍会执行 |
-| PTC 会话 | 在一个 `run_code` 程序里按顺序 `await tools.pcwork_*`：一步抛错就中断程序，要继续就自己 `try/catch`；截图路径用 `await tools.read_image({ file_path })` 读取 |
+| PTC 会话 | 在一个 `run_code` 程序里按顺序 `await tools.pcwork_*`：一步抛错就中断程序，要继续就自己 `try/catch`；截图通常直接返回图片块，只有回退为路径文本时才用 `await tools.read_image({ file_path })` 读取 |
 | 前后有依赖的界面流程 | `pcwork_ui_steps`，默认首错即停，读类步骤可带断言与轮询 |
 | 需要按中间结果分支或循环 | 写代码，不要用批量调用或 `pcwork_ui_steps` |
 | 五六步以上的界面任务 | `pcwork_task`，管理步数预算、历史与完成证据 |
 
 - 单元素状态用 `pcwork_ui get` 或 `wait` 读，比每次重读整棵树便宜；`pcwork_ui_steps` 里 `get` 配 `tryMs` 可以轮询，`wait` 步只是等待，不碰界面。
-- `pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
+- `pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`run` 只回本轮新增的历史行（一步一行，外加 `hint`），更早的历史用 `read` 指定 `limit` 回看。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
 
 ## 命令行
 
@@ -236,7 +238,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 ```text
 pcwork_ui { action: "probe", desktop: "main" }
 pcwork_snapshot { desktop: "main", hwnd: 123456 }
-pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<observationId>" }
+pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<observation>" }
 ```
 
 基本规则：
@@ -286,6 +288,8 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 
 ### 浏览器扩展模式
 
+`pcwork_browser` 的工具声明在插件启动时按 `browserMode` 固定：`cdp` 与 `dsh-browser` 下的 PCWork 浏览器只声明 `open`、`close`、`status`、`handoff` 与对应参数；`extension` 声明 13 个动作并省略 CDP 独有参数；`none` 只声明 `status` 与禁用说明。运行期在设置页改动后重载插件生效。
+
 `browserMode=extension` 时，`pcwork_browser open` 为当前会话创建标签组，之后 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait` 都只操作本会话的标签页。每个 `ownerOf(exec)` 是一个会话；跨会话 `tabId` 回 `tab_not_owned`。`handoff` 发起请求协助（`title`、`message`），调用原厂 `handoff` 并显示卡片，用户点「操作完成」或「跳过」后返回结果；`close` 结束会话并收尾自己创建的标签组。
 
 扩展来自 Chrome 或 Edge 商店：WorkBuddy 或 MiniMax Code。原厂客户端或 host 已经存在时使用它自己的入口；没有原厂 host 时 PCWork 写 `HKCU` 的 native messaging 清单，指向插件自带的 Node host。PCWork 不改厂商扩展或原厂注册项。没有连接、断开或协议不兼容时回原因，不自动切换 CDP。
@@ -296,11 +300,11 @@ WorkBuddy 的 `browser-mcp.exe` 需要客户端运行的 BrowserProviderRouter �
 
 ### UIA
 
-先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
+先 `probe`，`rich=true` 才值得走这条，再 `tree` 拿 token，按 token `click` / `set` / `get` / `wait`。`probe` 会跳过没有窗口类名、没有进程号的隐藏宿主窗口；传 `query` 可按标题、类名、`hwnd` 或 `pid` 子串筛选（`count` 为筛后数、`totalWindows` 为筛选前窗口数），且不破坏未过滤的缓存结果。元素在遍历途中消失时该条目报错而不是整条命令失败。`AutomationId` 常常缺失，定位优先用名字与类型。
 
 #### 界面树
 
-- 缩进与分页：`tree` 按节点深度缩进，可操作节点行首带 `*`，默认不输出矩形；一页默认 8000 字符，末尾给下一页的 `offset`，`limit` 可在 1000-40000 之间调。要按矩形做像素点击时传 `compact: false`。
+- 缩进与分页：`tree` 按节点深度缩进，可直接语义点击（支持 `Invoke`）的节点行首带 `*`，其余模式能力写进 `{...}`（如 `{Value}`、`{Toggle}`），默认不输出矩形；一页默认与上限都是 8000 字符（低于宿主工具结果修剪阈值，避免被盲剪），末尾给下一页的 `offset`，`limit` 可在 1000-8000 之间调。要按矩形做像素点击时传 `compact: false`。
 - 查询与过滤：`query` 只回匹配节点，`count` 是访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的匹配行数。不可见节点（`IsOffscreen` 或哨兵矩形）默认过滤，回包带 `filteredOffscreen` 说明隐藏了几个；要检查隐藏控件时传 `includeOffscreen: true`，这些行末尾标 `offscreen`。节点还带 `ck`（Toggle 状态，`"mixed"` 为不确定）、`sel`（是否选中）、`exp`（是否展开）与 `rv`（RangeValue 数值），用于增量与动作效果比较。
 - 截断与增量：`tree` 的节点带 `cut` 与 `cc` 时表示该节点还有未展开的子级，回包同时给 `cut` 总数与 `complete=false`。用 `root: "<token>"` 从该节点下钻，只遍历它的子树；`root` 失效时回退整窗并带 `degraded=true`。同一窗口、同一 `query` / `depth` / `maxNodes` / `root` 连续读取可传 `since: "latest"` 或上次的 snapshot id，只回 `+` 新增、`~` 变化、`-` 删除三类行，`sinceStatus` 说明是否降级为全量读。
 
@@ -322,6 +326,7 @@ WorkBuddy 的 `browser-mcp.exe` 需要客户端运行的 BrowserProviderRouter �
 - `hold` 先定位再按住 `ms` 毫秒，适合长按菜单、按住表头。
 - `wheel` 的 `delta` 是原始滚轮量，一格 120，正数向上或向右；`horizontal: true` 走横滚，目标是 Win32 控件时收到 `WM_MOUSEHWHEEL`。
 - `chord` 按 `modifiers` 顺序按下、主键 down/up、再逆序抬起；中途失败也保证修饰键抬起，不留按下状态。
+- 独立桌面里 `key` 带上非空 `modifiers` 会自动按组合键（`chord`）执行，不需要先失败一次再改；主桌面 `key` 只发单键。键盘命令（`type`、`paste`、`key`、`keydown`、`keyup`、`chord`）不判 `observation` 过期。
 
 </details>
 

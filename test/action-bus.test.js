@@ -74,7 +74,36 @@ test('观测过期时回 stale，不发出任何动作', async () => {
   assert.equal(result.ok, false)
   assert.equal(result.reason, REASON.stale)
   assert.equal(result.replaySafe, false)
+  assert.equal(result.observation, 'obs-now')
   assert.deepEqual(virtual.calls, [])
+})
+
+test('键盘命令不查观测号过期：焦点输入不被旧观测拦截', async () => {
+  const virtual = fakeBackend({ isStale: () => true, observe: () => 'obs-1' })
+  for (const command of ['type', 'key', 'chord', 'paste', 'keydown', 'keyup']) {
+    const result = await busFor({ virtual }).dispatch({
+      command,
+      params: command === 'type' || command === 'paste' ? { text: 'a' } : { vk: 65, modifiers: [17] },
+      observation: 'obs-0',
+    })
+    assert.equal(result.ok, true, command)
+  }
+  assert.equal(virtual.calls.length, 6)
+})
+
+test('stale 回包带当前观测号，重试时带它即可成功投递（不需要重新截图）', async () => {
+  let current = 'obs-1'
+  const virtual = fakeBackend({
+    isStale: (id) => id !== undefined && id !== current,
+    observe: () => current,
+    run: async (command) => ({ ok: true, echo: command, observation: current }),
+  })
+  const bus = busFor({ virtual })
+  const first = await bus.dispatch({ command: 'click', observation: 'obs-0' })
+  assert.equal(first.reason, REASON.stale)
+  assert.equal(first.observation, 'obs-1')
+  const retried = await bus.dispatch({ command: 'click', observation: first.observation })
+  assert.equal(retried.ok, true)
 })
 
 test('只读命令的 replaySafe 为真', async () => {

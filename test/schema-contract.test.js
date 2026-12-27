@@ -2,14 +2,16 @@
 // serviceDelivery 只能取 auto/launch。这里不启动子会话，真实数据由 live-session 测试覆盖。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { Config } from '../lib/index.js'
 import { INPUT_ACTIONS } from '../lib/api.js'
 import { driverFields } from '../lib/browser.js'
+import { browserToolSpec } from '../lib/tools-exec.js'
 import { resolveOptions } from '../lib/options.js'
+import { attachSnapshotImage } from '../lib/tools-session.js'
 import { collectTools, makeConfig, packageRoot } from '../test-support/harness.js'
 
 process.env.PCWORK_NO_STAGE = '1'
@@ -155,10 +157,13 @@ test('pcwork_input 的 action 枚举与 /input 白名单一致', () => {
 })
 
 test('接桌面的工具都声明 desktop，能发动作的还声明 observation', () => {
-  for (const name of ['pcwork_snapshot', 'pcwork_input', 'pcwork_ui', 'pcwork_exec', 'pcwork_session', 'pcwork_wait', 'pcwork_task', 'pcwork_handoff']) {
+  for (const name of ['pcwork_exec', 'pcwork_session', 'pcwork_handoff']) {
     const tool = tools.get(name)
     assert.ok(tool, `缺少工具 ${name}`)
-    assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'], name)
+    assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['virtual'], name)
+  }
+  for (const name of ['pcwork_snapshot', 'pcwork_input', 'pcwork_ui', 'pcwork_wait', 'pcwork_task']) {
+    assert.deepEqual([...tools.get(name).parameters.properties.desktop.enum].sort(), ['main', 'virtual'], name)
   }
   for (const name of ['pcwork_input', 'pcwork_ui']) {
     assert.equal(tools.get(name).parameters.properties.observation.type, 'string', name)
@@ -201,18 +206,25 @@ test('pcwork_ui 新增的 expand/collapse/scrollIntoView/restore 渲染正常且
   }
 })
 
-test('pcwork_snapshot render 带出 observationId 与 imageScale，不拼 undefined', () => {
+test('pcwork_snapshot render 带出 observation 与 imageScale，有 image 时直返图片块，不拼 undefined', () => {
   const snapshot = tools.get('pcwork_snapshot')
-  const [line] = snapshot.output.render({}, {
+  const value = {
     ok: true,
     path: 'C:\\tmp\\shot.png',
     width: 1400,
     height: 788,
     imageScale: 0.729,
     observationId: '8-3-abc',
-  })
-  assert.match(line.text, /shot\.png \(1400×788\) imageScale=0\.729 observationId=8-3-abc$/)
+  }
+  const [line] = snapshot.output.render({}, value)
+  assert.match(line.text, /shot\.png \(1400×788\) imageScale=0\.729 observation=8-3-abc$/)
+  assert.doesNotMatch(line.text, /observationId=/)
   assert.doesNotMatch(line.text, /undefined/)
+  const image = { attachmentId: 'att-1', mediaType: 'image/png', bytes: 120, width: 1400, height: 788 }
+  const blocks = snapshot.output.render({}, { ...value, image })
+  assert.equal(blocks.length, 2)
+  assert.deepEqual(blocks[1], { type: 'image', attachment: image })
+  assert.deepEqual(validateJsonSchemaValue(snapshot.output.schema, { ...value, image }), [])
   const [plain] = snapshot.output.render({}, { ok: true, path: 'plain.png', width: 800, height: 600 })
   assert.equal(plain.text, 'plain.png (800×600)')
   const [failed] = snapshot.output.render({}, { ok: false, reason: 'blocked', detail: '没有拿到帧' })
@@ -225,33 +237,47 @@ test('pcwork_ui_steps 的 snapshot 步骤声明裁剪与长边上限', () => {
   assert.equal(step.maxDimension.type, 'number')
 })
 
-test('pcwork_input 写清 key 不接受 modifiers，组合键用 chord', () => {
+test('pcwork_input 写清 key 可配 modifiers，键盘不用传 observation', () => {
   const input = tools.get('pcwork_input')
   const props = input.parameters.properties
-  assert.match(props.action.description, /组合键改用 chord/)
-  assert.match(props.modifiers.description, /chord/)
-  assert.match(props.modifiers.description, /key 不接受 modifiers/)
-  assert.match(props.vk.description, /chord 要配合 modifiers/)
+  assert.match(props.action.description, /组合键用 key\+modifiers 或 chord/)
+  assert.match(props.modifiers.description, /key 带上它也自动按组合键执行/)
+  assert.match(props.vk.description, /组合键配 modifiers 传/)
+  assert.match(props.observation.description, /键盘输入不用传/)
 })
 
-test('pcwork_apps 能列应用与按名称启动，启动只接虚拟桌面', () => {
+test('pcwork_apps 能列应用与按名称启动，只接独立桌面', () => {
   const tool = tools.get('pcwork_apps')
   assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['launch', 'list'])
   for (const name of ['query', 'limit', 'refresh', 'app', 'desktop', 'ackRisk']) {
     assert.ok(tool.parameters.properties[name], `pcwork_apps 缺少参数 ${name}`)
   }
-  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
+  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['virtual'])
 })
 
-test('pcwork_browser 的 CDP 与扩展动作齐全，且能指定桌面', () => {
+test('pcwork_browser 默认 CDP 模式只暴露 4 个有效动作，扩展与 none 模式各自静态裁剪', async () => {
   const tool = tools.get('pcwork_browser')
-  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), [
-    'click', 'close', 'fill', 'handoff', 'navigate', 'open', 'press', 'screenshot', 'scroll', 'snapshot', 'status', 'tabs', 'wait',
-  ])
+  assert.deepEqual(tool.parameters.properties.action.enum, ['open', 'close', 'status', 'handoff'])
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
-  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs', 'tabId', 'ref', 'text', 'key', 'direction', 'amount', 'selector', 'title', 'message']) {
+  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs', 'title', 'message']) {
     assert.ok(tool.parameters.properties[name], `pcwork_browser 缺少参数 ${name}`)
   }
+  assert.deepEqual(tool.parameters.properties.windowSize.items, { type: 'number' })
+  for (const dead of ['tabId', 'ref', 'text', 'key', 'direction', 'amount', 'selector', 'reason']) {
+    assert.equal(dead in tool.parameters.properties, false, `CDP 模式不该挂死参数 ${dead}`)
+  }
+
+  // browserToolSpec 直接产出 defineTool 的 description/parameters，纯函数校验无需多起 SessionManager 实例
+  const extSpec = browserToolSpec('extension')
+  assert.equal(extSpec.parameters.action.enum.length, 13)
+  assert.ok(extSpec.parameters.tabId)
+  assert.equal('windowSize' in extSpec.parameters, false)
+  assert.equal('proxy' in extSpec.parameters, false)
+  assert.equal('reason' in extSpec.parameters, false)
+
+  const noneSpec = browserToolSpec('none')
+  assert.deepEqual(noneSpec.parameters.action.enum, ['status'])
+  assert.match(noneSpec.description, /browserMode=none/)
 })
 
 test('驱动字段带 attachNote，说明连接之后怎么继续', async () => {
@@ -272,13 +298,14 @@ test('驱动字段带 attachNote，说明连接之后怎么继续', async () => 
 test('pcwork_handoff 的动作齐全，且只接虚拟桌面', async () => {
   const tool = tools.get('pcwork_handoff')
   assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ["cancel", "handoff"])
-  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
+  assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['virtual'])
   for (const name of ['title', 'message', 'timeoutMs']) {
     assert.ok(tool.parameters.properties[name], `pcwork_handoff 缺少参数 ${name}`)
   }
-  const refused = await tool.execute({ action: 'handoff', desktop: 'main' }, undefined)
-  assert.equal(refused.ok, false)
-  assert.equal(refused.reason, 'handoff_unsupported')
+  await assert.rejects(
+    tool.execute({ action: 'handoff', desktop: 'main' }, undefined),
+    (error) => error.code === 'INVALID_ARGS',
+  )
 })
 
 test('pcwork_session 能指定排队时长，回包里带桌面归属与排队名单', () => {
@@ -671,7 +698,7 @@ test('exec 与 session 换了桌面就抛错，不返回信封', async () => {
     const tool = tools.get(name)
     await assert.rejects(
       tool.execute(name === 'pcwork_exec' ? { command: 'echo hi', desktop: 'main' } : { action: 'status', desktop: 'main' }, undefined),
-      (error) => error.code === 'desktop_unsupported' && /主桌面只开放/.test(error.message),
+      (error) => error.code === 'desktop_unsupported' || error.code === 'INVALID_ARGS',
       name,
     )
   }
@@ -727,6 +754,24 @@ test('pcwork_task 走过一条任务的始终，不需要先开会话', async ()
   assert.equal(tooMany.history.length, 1)
   assert.match(tooMany.history[0], /超预算/)
 
+  // run 只回本轮新增行，历史累积只通过 read 取，避免每轮把整段历史重发一遍
+  const round1 = await tool.execute({
+    action: 'run',
+    taskId: created.taskId,
+    hint: '第一轮提示',
+    steps: [{ action: 'wait', ms: 1 }, { action: 'wait', ms: 1 }],
+  }, undefined)
+  assert.equal(round1.history.length, 3, '2 步 + 1 行 hint')
+  const round2 = await tool.execute({
+    action: 'run',
+    taskId: created.taskId,
+    steps: [{ action: 'wait', ms: 1 }],
+  }, undefined)
+  assert.equal(round2.history.length, 1, '第二轮只回这一轮新增的 1 行')
+  assert.doesNotMatch(round2.history[0], /第一轮提示/)
+  const readBack = await tool.execute({ action: 'read', taskId: created.taskId, limit: 10 }, undefined)
+  assert.ok(readBack.history.some((line) => /第一轮提示/.test(line)), 'read 仍能取到之前轮次的历史')
+
   const unfinished = await tool.execute({ action: 'finish', taskId: created.taskId }, undefined)
   assert.equal(unfinished.ok, false)
   assert.equal(unfinished.reason, 'verify_required')
@@ -735,6 +780,80 @@ test('pcwork_task 走过一条任务的始终，不需要先开会话', async ()
   assert.equal(dropped.status, 'dropped')
 
   await assert.rejects(tool.execute({ action: 'read', taskId: created.taskId }, undefined), (error) => error.code === 'task_not_found')
+})
+
+test('pcwork_input 成功回包渲染为一行紧凑文本，失败保留原因与投递状态', () => {
+  const input = tools.get('pcwork_input')
+  const [ok] = input.output.render({ action: 'click' }, {
+    ok: true,
+    via: 'low',
+    mode: 'pixel',
+    effect: 'changed',
+    x: 12,
+    y: 34,
+    observation: '3-2-99',
+    token: 's1:5',
+  })
+  assert.equal(ok.text, 'pcwork_input click ok via=low mode=pixel effect=changed pos=12,34 observation=3-2-99')
+  const [fail] = input.output.render({ action: 'click' }, { ok: false, reason: 'stale', detail: '观测已过期', delivery: 'not_delivered' })
+  assert.match(fail.text, /pcwork_input click 失败：stale/)
+  assert.doesNotMatch(fail.text, /delivery=not_delivered/)
+})
+
+test('attachSnapshotImage 仅在路由支持图片时保存附件并附带 image，否则静默回退路径', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pcwork-snap-img-'))
+  const file = join(dir, 'shot.png')
+  await writeFile(file, Buffer.from('fake-png-bytes'))
+  const saved = []
+  const modelCalls = []
+  let modalities = ['text', 'image']
+  const attachments = {
+    imageLimits: { mediaTypes: ['image/png', 'image/jpeg'] },
+    async saveImage(input) {
+      saved.push(input)
+      return { attachmentId: 'att-1', mediaType: input.mediaType, bytes: input.data.length, width: 64, height: 32 }
+    },
+  }
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      modelCalls.push(`${provider}/${model}`)
+      return { inputModalities: modalities }
+    },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'attachments') return attachments
+      if (name === 'llm') return llm
+      return undefined
+    },
+    logger: { debug() {} },
+  }
+  const exec = { agent: { session: { requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-flash' } }) } } }
+  const routeCache = new Map()
+  const value = { ok: true, path: file, width: 64, height: 32, observationId: '1-2-3' }
+
+  const withImage = await attachSnapshotImage(ctx, exec, value, routeCache)
+  assert.equal(withImage.image.attachmentId, 'att-1')
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].name, basename(file))
+  assert.equal(saved[0].mediaType, 'image/png')
+  assert.deepEqual(validateJsonSchemaValue(tools.get('pcwork_snapshot').output.schema, withImage), [])
+
+  // 同一路由第二次调用缓存模型能力（不再重复 resolveModelInfo），但每张新截图仍会存进附件库
+  await attachSnapshotImage(ctx, exec, value, routeCache)
+  assert.deepEqual(modelCalls, ['deepseek/deepseek-flash'])
+  assert.equal(saved.length, 2)
+
+  // 模型不支持图片时直接返回原 value，不保存附件
+  modalities = ['text']
+  const textRoute = await attachSnapshotImage(ctx, exec, value, new Map())
+  assert.equal(textRoute.image, undefined)
+  assert.equal(saved.length, 2)
+
+  // 文件读取失败时回退路径文本，不把截图结果本身变成失败
+  const missing = { ok: true, path: join(dir, 'missing.png') }
+  const fallback = await attachSnapshotImage(ctx, exec, missing, new Map())
+  assert.deepEqual(fallback, missing)
 })
 
 test('设置页改的十八个字段是 volatile 的，其余字段不随设置页变化', () => {

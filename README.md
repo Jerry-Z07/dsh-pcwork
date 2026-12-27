@@ -100,11 +100,11 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 ```text
 pcwork_session { action: "open" }
 pcwork_snapshot {}
-pcwork_input { action: "click", x: 420, y: 260, observation: "<observationId>" }
+pcwork_input { action: "click", x: 420, y: 260, observation: "<observation>" }
 pcwork_session { action: "close" }
 ```
 
-动作要带上最近一次 `pcwork_snapshot` 或 `pcwork_ui tree` 返回的 `observation`。动作改变界面后旧编号立即作废，带旧编号会回 `stale`；`move` 不改变界面，编号可继续使用。
+鼠标点击等依赖画面位置的动作带上最近一次 `pcwork_snapshot` 返回的 `observation`；键盘输入不用传。普通输入不会让观测号失效，只有新截图、改桌面尺寸、交接或用户接管之后旧编号才算过期；真过期回 `stale` 时会附上可直接重试的新 `observation`。
 
 独立桌面全机唯一，用完立刻 `pcwork_session close`。确实要跨过空闲注销的窗口继续用时才 `pcwork_session { action: "renew", seconds: 1800 }` 续期，单次上限 `idleRenewMaxSeconds`；续期不是留着桌面的理由。
 
@@ -115,16 +115,16 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。
 | 工具 | 用途 |
 | --- | --- |
 | `pcwork_session` | 打开、关闭、查看、调整或续期独立桌面。`setup` 字段说明当前能不能开、缺什么、下一步做什么。 |
-| `pcwork_snapshot` | 截取当前画面，返回 `path`、尺寸与 `observationId`；可只截一块或缩到长边上限。 |
+| `pcwork_snapshot` | 截取当前画面；支持图片的路由直接返回图片块，否则只回文件路径、尺寸与观测号；可只截一块或用 `maxDimension` 缩到长边上限。 |
 | `pcwork_input` | 发送真实键鼠输入、粘贴文本，或启动程序。 |
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令与等界面不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | CDP 模式打开、关闭、查看浏览器，或请求用户协助处理登录、验证码；扩展模式支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
+| `pcwork_browser` | 浏览器操作；工具声明按启动时 `browserMode` 固定，只列出当前模式支持的动作与参数。 |
 | `pcwork_handoff` | 请求用户协助操作整块独立桌面，支持 `handoff` 与 `cancel`；用户点「操作完成」或「跳过」后返回结果。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
-| `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
+| `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面；`run` 只回本轮新增行，更早的历史用 `read`。 |
 | `pcwork_grant` | 签发、查看、撤销主桌面授权，或收回「记住」的表态。 |
 | `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
 | `pcwork_preview` | 返回实时预览地址。 |

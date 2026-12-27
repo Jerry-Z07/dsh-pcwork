@@ -16,7 +16,7 @@
 设置菜单默认快捷键 `Ctrl+Alt+,`，入口在 DSH 设置菜单的 PCWork 项目里。
 
 - 「基础」选项卡：桌面模式、画面编码、帧率、画面尺寸、预览比例、画中画、预览传输、桌面尺寸、空闲自动关闭与单次续期上限，改动后可以逐项恢复默认。
-- 「高级」选项卡：浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道、登录密码与密码环境变量。浏览器方式（`browserMode` 与 `browserExtension`）由首次向导选择，改动后重载插件。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
+- 「高级」选项卡：浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道、登录密码与密码环境变量。浏览器方式（`browserMode` 与 `browserExtension`）由首次向导选择，改动后重载插件；`pcwork_browser` 的工具声明形状按启动时的 `browserMode` 固定。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
 
 各项的生效时机：
 
@@ -129,7 +129,7 @@
 | --- | --- | --- |
 | `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测。设置页可改 |
 | `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint`。设置页可改 |
-| `browserMode` | `cdp` | 浏览器平面：`cdp` 用 PCWork 自己的 CDP 浏览器；`extension` 用 Chrome/Edge 的 WorkBuddy 或 MiniMax Code 扩展；`dsh-browser` 交给已安装的 dsh-browser；`none` 关闭浏览器操作。改动在重载插件后生效 |
+| `browserMode` | `cdp` | 浏览器平面：`cdp` 用 PCWork 自己的 CDP 浏览器；`extension` 用 Chrome/Edge 的 WorkBuddy 或 MiniMax Code 扩展；`dsh-browser` 交给已安装的 dsh-browser；`none` 关闭浏览器操作。`pcwork_browser` 的工具声明按插件启动时的值固定，改动在重载插件后生效 |
 | `browserExtension` | `auto` | 扩展模式用哪一家：`auto` 按已连接的适配器选择，也可以固定 `workbuddy` 或 `minimax` |
 | `browserDebugPort` | `9333` | 调试端口的起始值，从这个口往后连续 10 个里挑第一个空闲的；只绑 `--remote-debugging-address=127.0.0.1` |
 | `browserProfileDir` | `stateDir/chrome-profile` | 独立桌面的浏览器 profile；主桌面用同名的 `-main` 后缀那一份 |

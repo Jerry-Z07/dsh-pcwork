@@ -306,7 +306,7 @@ test('桌面本来就是这个对话开的，重载后 close 直接收，不用 
   assert.equal((await sessions.status({ touch: false })).slot.owner, undefined)
 })
 
-test('key 拒绝非空 modifiers，组合键走 chord 保持可用', async (t) => {
+test('key 带非空 modifiers 自动归一为 chord 下发，普通与显式 chord 一致', async (t) => {
   const calls = []
   const helper = {
     connected: true,
@@ -324,24 +324,20 @@ test('key 拒绝非空 modifiers，组合键走 chord 保持可用', async (t) =
     throw error
   }
 
-  await assert.rejects(
-    () => sessions.input('key', { vk: 65, modifiers: [17] }),
-    (error) => {
-      assert.equal(error.code, 'use_chord')
-      assert.match(error.message, /chord/)
-      return true
-    },
-  )
-  // relay / 高权限路径也要在发往中继前拒绝
-  await assert.rejects(
-    () => sessions.input('key', { vk: 65, modifiers: [17], elevated: true }),
-    (error) => error.code === 'use_chord',
-  )
-  assert.deepEqual(calls, [])
+  const normalized = await sessions.input('key', { vk: 65, modifiers: [17] })
+  assert.equal(normalized.ok, true)
+  assert.deepEqual(calls, [{ command: 'chord', params: { vk: 65, modifiers: [17] } }])
 
+  calls.length = 0
   const reply = await sessions.input('chord', { modifiers: [17], vk: 65 })
   assert.equal(reply.ok, true)
   assert.deepEqual(calls, [{ command: 'chord', params: { modifiers: [17], vk: 65 } }])
+
+  // 高权限路径在单测无启动器：失败也只能是 launcher_not_installed，不再是 use_chord 参数拒绝
+  await assert.rejects(
+    () => sessions.input('key', { vk: 65, modifiers: [17], elevated: true }),
+    (error) => error.code !== 'use_chord',
+  )
 })
 
 const CLOSE_NODE = { i: 0, tok: 's0:0', d: 0, t: 'Button', n: 'Close', aid: 'Close', r: [0, 0, 10, 10], en: true }

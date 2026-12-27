@@ -33,3 +33,6 @@
 5. **回包字段只增不改。**
    老字段的语义与必填性保持不变，新信息用新字段表达。`pcwork_exec` 拆出
    `stdoutTruncated` / `stderrTruncated` 时，`truncated` 仍保留为两者之或，老调用方不用改。
+
+6. **静态声明与回包都按上下文预算裁剪。**
+   `pcwork_browser` 的工具声明在插件启动时按 `browserMode` 固定，运行期不改变形状，保护会话内的前缀缓存；`desktop` 只支持独立桌面的工具收窄为 `enum: ['virtual']`，传 `main` 在参数校验阶段报 `INVALID_ARGS`。`pcwork_snapshot` 在模型路由支持图片且附件服务可用时返回 `[text, image]`，否则只回文本；`pcwork_task run` 只回本轮新增历史行；`pcwork_input` 与 `pcwork_handoff` 成功回包用紧凑单行。`output.schema` 保留类型、`required`、`enum` 与 `additionalProperties` 结构约束，长字段说明写在注释里，避免 PTC `tools:sdk` 生成大段 JSDoc。

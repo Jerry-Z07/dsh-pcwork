@@ -8,9 +8,17 @@
 - 新树不主动作废旧 token：`ui_steps` 里常见先 tree 再 click。动作前校验失效，回 `mode: "stale_ref"`；元素不可见回 `mode: "offscreen"`。
 - 语义动作成功但无法证明时 `delivery: "delivered_unverified"`，不冒充 `delivered_verified`。只有 `ui_set_value` 回读一致才给 `delivered_verified`。
 
+## 观测号
+
+- `pcwork_snapshot` 返回的 `observation` 随每张新截图推进；独立桌面只在 `reset`、`close`、`resize`、新截图、交接与用户接管（含协助完成）时推进观测纪元，普通键鼠输入不推进。主桌面观测号绑定当前租约窗口（`main-<leaseHwnd>-` 前缀），换窗口或租约失效后判过期。
+- 键盘命令（`type`、`paste`、`key`、`keydown`、`keyup`、`chord`）不判 `observation` 过期；其余带观测号的命令过期时回 `stale`，信封 `observation` 给当前可用值，详情提示带它重试，界面已变才重看 `tree` 或 `snapshot`。
+- `key` 带非空 `modifiers` 在独立桌面内核归一为 `chord`，普通 helper、安全桌面与高权限中继共用这一入口；主桌面 `key` 带 `modifiers` 报 `modifiers_required`。
+
 ## 树
 
 - `count` 是本次访问到的节点数，`matched` 是匹配数，`emitted` 是实际输出的行数。`query` 在遍历时过滤，预算只计匹配节点。
+- `pcwork_ui probe` 的 `query` 在缓存之后按标题、类名、`hwnd`、`pid` 子串过滤，返回 `count` 与 `totalWindows`，不改写未过滤缓存。
+- `tree` 文本行首 `*` 表示节点可 `Invoke`，`{...}` 只列 `Value`、`Toggle`、`ExpandCollapse` 等其余模式；单页 `limit` 默认与上限都是 8000 字符，低于宿主工具结果修剪阈值 8192。
 - `cut: true` 与 `cc` 标在还能下钻的最近匹配祖先上，最多 32 个。`complete=false` 表示存在截断、时间预算用尽或可下钻点。
 - 子元素读取抛错或时间预算耗尽导致子列表没读完时，在最近已收集的父节点标 `inc: true`（必要时同时给 `cut`/`cc`），回包恒带 `hasUnreadableElements` 布尔字段，此时 `complete=false`，文本行尾追加 `[子项未读全]`。模型不得因部分树缺少某行就断言该控件不存在。
 - `root: "<token>"` 从该节点遍历子树；锚点失效时退回整窗并置 `degraded=true`，下钻不能比全量更不可靠。
@@ -41,5 +49,5 @@
 
 ## 验收
 
-- 单测：`test/ui-render.test.js`、`test/action-bus.test.js`、`test/metrics.test.js`、`test/session-status.test.js`（includeOffscreen、状态签名、effect 轮询）。
+- 单测：`test/ui-render.test.js`、`test/action-bus.test.js`、`test/metrics.test.js`、`test/session-status.test.js`（includeOffscreen、状态签名、effect 轮询）、`test/schema-contract.test.js`（工具声明与渲染契约）。
 - 真机：`npm run test:live`，覆盖截断下钻、`since` 增量、`stale_ref`、`surfaces` 与 `effect`；两次运行间隔不少于 60 秒。

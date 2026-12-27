@@ -1,7 +1,7 @@
 // tree 渲染：缩进、可操作标记、字符预算与翻页。只测纯函数，不碰真桌面。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { renderTreeText } from '../lib/index.js'
+import { filterProbeResult, renderTreeText } from '../lib/index.js'
 
 function node(index, depth, overrides = {}) {
   return {
@@ -30,7 +30,7 @@ test('tree 按深度缩进，可操作节点带标记，默认省略矩形', () 
   const lines = text.split('\n')
   assert.match(lines[0], /pcwork_ui tree s1 2 节点 深度 1 显示 0-1\/2 3ms/)
   assert.equal(lines[1], '  s1:0 Window 记事本')
-  assert.equal(lines[2], '  * s1:1 Button 确定 #OkButton {Invoke}')
+  assert.equal(lines[2], '  * s1:1 Button 确定 #OkButton')
   assert.doesNotMatch(text, /\[0,0,80,30\]/)
 })
 
@@ -68,7 +68,30 @@ test('隐藏的不可见节点计入 filteredOffscreen，显式包含时标 offs
   const text = renderTreeText({}, { count: 3, matched: 1, filteredOffscreen: 2, nodes: [node(0, 0)] })
   assert.match(text, /隐藏 2 个不可见节点/)
   const shown = renderTreeText({}, { count: 1, nodes: [node(0, 0, { off: true })] })
-  assert.match(shown, /Button 按钮0 \{Invoke\} offscreen$/)
+  assert.equal(shown.split('\n')[1], '* s1:0 Button 按钮0 offscreen')
+})
+
+test('filterProbeResult 按标题/类名/hwnd/pid 过滤窗口，不修改原回包且保留 totalWindows', () => {
+  const raw = {
+    ok: true,
+    count: 3,
+    types: { Chrome_WidgetWin_1: 2 },
+    windows: [
+      { hwnd: 101, title: '记事本 - 笔记', class: 'Notepad', pid: 10 },
+      { hwnd: 102, title: 'Chrome', class: 'Chrome_WidgetWin_1', pid: 20 },
+      { hwnd: 103, title: '设置', class: 'ApplicationFrameWindow', pid: 20 },
+    ],
+  }
+  const filtered = filterProbeResult(raw, 'chrome')
+  assert.equal(filtered.count, 1)
+  assert.equal(filtered.totalWindows, 3)
+  assert.deepEqual(filtered.windows.map((w) => w.hwnd), [102])
+  assert.equal(raw.count, 3)
+  assert.equal(raw.windows.length, 3)
+  assert.deepEqual(filterProbeResult(raw, '20').windows.map((w) => w.hwnd), [102, 103])
+  assert.equal(filterProbeResult(raw, '').count, 3)
+  assert.equal(filterProbeResult(raw, '不存在的窗口').count, 0)
+  assert.equal(filterProbeResult({ ok: false, reason: 'x' }, 'a').reason, 'x')
 })
 
 test('部分读取未读全的节点带标记并提示不要断言缺失', () => {
