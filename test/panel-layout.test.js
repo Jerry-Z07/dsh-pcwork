@@ -11,7 +11,7 @@ import { createClientLoader } from '../test-support/client-loader.js'
  * streamError、streamNonce、streamNote、streamPath、streamFallback、snapshot、installDialog），
  * effect 不执行，因此不会发请求。
  */
-function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, sessionId, installDialog = null, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' }, windowUrl = 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' } = {}) {
+function renderPanel({ state = null, busy = null, opens = [], requests = [], blockBlank = false, sessionId, installDialog = null, preview = { url: 'http://127.0.0.1:1/pcwork/preview/' }, windowUrl = 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t', mirrorUrl, configureShared } = {}) {
   const queue = [state, null, null, busy, null, 0, null, null, null, null, installDialog]
   const react = {
     createElement: (type, props, ...children) => ({
@@ -24,12 +24,20 @@ function renderPanel({ state = null, busy = null, opens = [], requests = [], blo
     useEffect: () => {},
     useRef: (init) => ({ current: init }),
   }
-  const client = createClientLoader({
+  const loader = createClientLoader({
     globals: {
       fetch: async (url) => {
         requests.push(url)
-        if (url.endsWith('/assist/open')) {
-          return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, assist: { id: 'assist-1', viewer: { url: windowUrl } } }) }
+        if (url.includes('/assist/open')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              reused: false,
+              assist: { id: 'assist-1', ...(sessionId === undefined ? {} : { sessionId }), title: '接管独立桌面', hasViewer: true, viewer: { url: windowUrl, ...(mirrorUrl === undefined ? {} : { mirror: mirrorUrl }) } },
+            }),
+          }
         }
         if (url.endsWith('/viewer')) return { ok: true, status: 200, json: async () => ({ ok: true, open: true }) }
         if (preview.error !== undefined) {
@@ -48,8 +56,9 @@ function renderPanel({ state = null, busy = null, opens = [], requests = [], blo
     },
     react,
     primitives: {},
-  }).client
-  return render(client.__testing.PcworkPanel({ visible: true, sessionId }))
+  })
+  configureShared?.(loader.chunks.shared)
+  return render(loader.client.__testing.PcworkPanel({ visible: true, sessionId }))
 }
 
 /** 把元素树压成 { type, props, children }，函数组件就地展开。 */
@@ -292,6 +301,65 @@ test('打开接管窗口向 /assist/open 建手动接管，没有右栏时退回
   assert.equal(opens[0].target, 'pcwork-handoff', '固定窗口名便于复用')
   assert.equal(opens[0].opener, null, '新窗口拿不到 opener')
   assert.equal(opens[0].location.href, 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t')
+})
+
+test('手动接管有右栏协助标签时同步开协助标签，不另开镜像页也不弹独立窗口', async () => {
+  const opened = []
+  const opens = []
+  const requests = []
+  let sharedRef
+  const tree = renderPanel({
+    state: OPEN_STATE,
+    opens,
+    requests,
+    sessionId: 's-panel',
+    mirrorUrl: 'http://127.0.0.1:1/pcwork/preview/enter?k=m',
+    configureShared: (shared) => {
+      sharedRef = shared
+      shared.state.betterSidebar = {
+        openTab: (seed, scope) => { opened.push({ seed, scope }) },
+      }
+    },
+  })
+  await buttonNamed(tree, '打开接管窗口').props.onClick()
+  assert.equal(requests.some((url) => url.includes('/pcwork/api/assist/open?session=s-panel')), true)
+  assert.equal(opened.length, 1, '同步调用右栏 openTab，不等 WS')
+  assert.equal(opened[0].seed.id, 'pcwork-assist-assist-1')
+  assert.equal(opened[0].seed.title, '接管独立桌面')
+  assert.equal(opened[0].seed.meta.requestId, 'assist-1')
+  assert.equal(opened[0].scope?.sessionId, 's-panel')
+  assert.equal(opens.length, 0, '右栏能打开时不再弹独立窗口或镜像页抢票')
+  assert.equal(sharedRef.state.assist.externalOpenedIds.has('assist-1'), false)
+  assert.equal(sharedRef.state.assist.openedIds.has('assist-1'), true)
+})
+
+test('手动接管右栏打不开时退回镜像浏览器页，并标记 externalOpenedIds 防自动补开抢同一票', async () => {
+  const kinds = []
+  const opens = []
+  let sharedRef
+  const mirrorUrl = 'http://127.0.0.1:1/pcwork/preview/enter?k=m'
+  const tree = renderPanel({
+    state: OPEN_STATE,
+    opens,
+    mirrorUrl,
+    configureShared: (shared) => {
+      sharedRef = shared
+      // 模拟协助标签打不开（openTab 抛错），但 browser 标签能开
+      shared.state.sidebarRight = {
+        openTab: (kind, options) => {
+          if (kind === 'pcwork-assist') throw new Error('assist tab unsupported')
+          kinds.push({ kind, options })
+        },
+      }
+    },
+  })
+  await buttonNamed(tree, '打开接管窗口').props.onClick()
+  assert.equal(kinds.length, 1)
+  assert.equal(kinds[0].kind, 'browser')
+  assert.equal(kinds[0].options.params.url, mirrorUrl)
+  assert.equal(opens.length, 0, '右栏 browser 标签已接住，不再弹窗')
+  assert.equal(sharedRef.state.assist.externalOpenedIds.has('assist-1'), true, '记入 externalOpenedIds 防 assist.ws 广播再自动开一个')
+  assert.equal(sharedRef.state.assist.openedIds.has('assist-1'), false)
 })
 
 test('窗口模式：接管按钮直接起观看端，不再开浏览器窗口', async () => {

@@ -557,3 +557,65 @@ test('open 可重入：并发多次 open 共用一次启动拿到相同有效 po
   const again = await bridge.open()
   assert.equal(again.port, reopened.port)
 })
+
+function decodeHexUnits(hex) {
+  let out = ''
+  for (let i = 0; i < hex.length; i += 4) out += String.fromCharCode(Number.parseInt(hex.slice(i, i + 4), 16))
+  return out
+}
+
+function decodeBannerLine(line) {
+  assert.ok(line.startsWith('u '), `期望提示条 u 行，实得：${line}`)
+  const [titleHex, actionHex] = line.slice(2).trim().split(/\s+/)
+  return {
+    title: titleHex === '-' ? '' : decodeHexUnits(titleHex),
+    actionLabel: actionHex === '-' ? '' : decodeHexUnits(actionHex),
+  }
+}
+
+test('setBanner：连接前缓存认证后补发，连接中立即推，close 后清缓存', async (t) => {
+  const bridge = createViewerBridge({ input: async () => ({ ok: true }) })
+  t.after(() => bridge.close())
+  bridge.setBanner('请完成浏览器登录', '操作完成')
+  const { port, token } = await bridge.open()
+
+  const socket1 = await dial(port)
+  t.after(() => socket1.destroy())
+  const reader1 = lineReader(socket1)
+  socket1.write(`${token}\n`)
+  // 跳过 control 行（若配置 controlHolder），找到第一条 u 行
+  let firstBanner = await reader1.next()
+  if (firstBanner.startsWith('control ')) firstBanner = await reader1.next()
+  assert.deepEqual(decodeBannerLine(firstBanner), { title: '请完成浏览器登录', actionLabel: '操作完成' })
+
+  bridge.setBanner('桌面协助乙', '完成')
+  assert.deepEqual(decodeBannerLine(await reader1.next()), { title: '桌面协助乙', actionLabel: '完成' })
+
+  // force：文案不变也能重推一次（viewer 收到后复位按钮可用态）
+  bridge.setBanner('桌面协助乙', '完成', { force: true })
+  assert.deepEqual(decodeBannerLine(await reader1.next()), { title: '桌面协助乙', actionLabel: '完成' })
+  socket1.destroy()
+
+  // 桥仍在：重连后仍推最近一次文案
+  await delay(30)
+  const socket2 = await dial(port)
+  const reader2 = lineReader(socket2)
+  socket2.write(`${token}\n`)
+  let replay = await reader2.next()
+  if (replay.startsWith('control ')) replay = await reader2.next()
+  assert.deepEqual(decodeBannerLine(replay), { title: '桌面协助乙', actionLabel: '完成' })
+  socket2.destroy()
+
+  // close 重置缓存：重新 open 后新连接不应收到上一次遗留的 u 行
+  bridge.close()
+  const second = await bridge.open()
+  const socket3 = await dial(second.port)
+  t.after(() => socket3.destroy())
+  const reader3 = lineReader(socket3)
+  socket3.write(`${second.token}\n`)
+  await assert.rejects(reader3.next(80), /超时/, 'close 后再开桥不应残留上一次提示条文案')
+
+  // '-' 占位在下发侧代表未指定标题时保留标题、只更新动作，这里再设一次非空标题与新动作正常送达
+  bridge.setBanner('第二轮标题', '新动作')
+  assert.deepEqual(decodeBannerLine(await reader3.next()), { title: '第二轮标题', actionLabel: '新动作' })
+})

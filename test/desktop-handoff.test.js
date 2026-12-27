@@ -714,7 +714,7 @@ test('占位失败回滚：openManualAssist 因接管画面创建失败后释放
 })
 
 /** 原生观看端 spawn 测试桩：流与 pid 都是假的，不走真实 pcwork-stream / taskkill */
-async function makeNativeReadySessions(t) {
+async function makeNativeReadySessions(t, extraDeps = {}) {
   let nextPid = 880000
   const alivePids = new Set()
   const spawned = []
@@ -757,6 +757,7 @@ async function makeNativeReadySessions(t) {
       }
       return { code: 0, stdout: '', stderr: '' }
     },
+    ...extraDeps,
   })
   sessions.attachPreviewStream({ url: 'http://pcwork.invalid/watch' }, { end() {}, destroy() {} }, Buffer.alloc(0))
   const deadline = Date.now() + 5000
@@ -1013,4 +1014,129 @@ test('assist.ws 生命周期：连接启动心跳，首帧与广播背压失败�
   const peerC = lastPeer
   await sessions.dispose()
   assert.ok(closedPeers.includes(peerC), 'dispose 关闭存活的 assist.ws peer')
+})
+
+test('openManualAssist 默认无超时且票据不过期；显式 timeoutMs 到点仍超时收尾', async (t) => {
+  let ticketSeq = 0
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: (init) => new RemoteSession({
+      ...init,
+      randomBytes: () => {
+        ticketSeq += 1
+        return Buffer.alloc(32, ticketSeq)
+      },
+      ticketTtlMs: init.ticketTtlMs !== undefined ? init.ticketTtlMs : 60_000,
+      reconnectGraceMs: 20,
+    }),
+  })
+  const manual = await sessions.openManualAssist({ sessionId: 's-man' })
+  assert.equal(manual.ok, true)
+  const id = manual.assist.id
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    t.mock.timers.tick(15 * 60_000)
+  } finally {
+    t.mock.timers.reset()
+  }
+  assert.ok(sessions.assistState().requests.some((item) => item.id === id && item.state === 'pending'), '15 分钟后手动接管仍 pending')
+  assert.equal(sessions.assistViewer({ id, sessionId: 's-man' }).ok, true, '15 分钟后票据仍可认证')
+  await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop', sessionId: 's-man' })
+
+  // 显式 timeoutMs 走真定时器（#createAssist 下限 1000ms），避免二次 enable mock.timers 的副作用
+  const manual2 = await sessions.openManualAssist({ sessionId: 's-man2', timeoutMs: 1000 })
+  assert.equal(manual2.ok, true)
+  const id2 = manual2.assist.id
+  const deadline = Date.now() + 5000
+  while (sessions.assistState().requests.some((item) => item.id === id2) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  assert.ok(!sessions.assistState().requests.some((item) => item.id === id2), '显式 timeoutMs 到点后按超时收尾')
+})
+
+test('扩展模式 handoff 完成后用扩展 DOM 快照复检：仍卡、解除、读取失败三分支', async (t) => {
+  async function runCase(snapshots) {
+    const calls = []
+    let index = 0
+    const sessions = await makeSessions(t, { browserMode: 'extension', previewMode: 'web' })
+    sessions.browserExt = {
+      async perform(actor, action, params) {
+        calls.push([actor, action])
+        if (action === 'handoff') return { ok: true }
+        const next = snapshots[Math.min(index, snapshots.length - 1)]
+        index += 1
+        if (next instanceof Error) throw next
+        return next
+      },
+    }
+    const pending = sessions.handoff({ desktop: 'virtual', title: '请登录', message: '完成后告诉我' }, 'actor-ext', { sessionId: 's-ext' })
+    for (let i = 0; i < 200 && sessions.assistState().requests.length === 0; i++) await tick()
+    const req = sessions.assistState().requests[0]
+    assert.ok(req, '扩展模式请求应已建立')
+    assert.equal(req.hasViewer, false, '扩展协助没有网页画面')
+    assert.equal(req.viewer, undefined)
+    await sessions.completeAssist({ id: req.id, action: 'complete', sessionId: 's-ext' })
+    const result = await pending
+    assert.equal(calls.filter(([, action]) => action === 'handoff').length, 1)
+    assert.ok(calls.filter(([, action]) => action === 'snapshot').length >= 2, '创建时取一次快照，完成时再复检一次')
+    return result
+  }
+
+  const stillBlocked = await runCase([
+    { url: 'https://site.test/login', title: '登录', text: '欢迎访问，请登录' },
+    { url: 'https://site.test/login', title: '验证', text: '请完成验证码验证' },
+  ])
+  assert.equal(stillBlocked.ok, false)
+  assert.equal(stillBlocked.reason, 'handoff_still_blocked')
+  assert.ok(Array.isArray(stillBlocked.obstacle?.evidence) && stillBlocked.obstacle.evidence.length > 0)
+
+  const resolved = await runCase([
+    { url: 'https://site.test/login', title: '登录', text: '请登录账号' },
+    { url: 'https://site.test/home', title: '工作台', text: '数据面板与订单列表' },
+  ])
+  assert.equal(resolved.ok, true, JSON.stringify(resolved))
+  assert.equal(resolved.status, 'completed')
+  assert.equal(resolved.page.url, 'https://site.test/home', '返回复检后的最新页面地址而非创建时的旧地址')
+
+  const probeFailed = await runCase([
+    { url: 'https://site.test/login', title: '登录', text: '请登录' },
+    new Error('扩展断开'),
+  ])
+  assert.equal(probeFailed.ok, false)
+  assert.equal(probeFailed.reason, 'handoff_transport')
+  assert.match(probeFailed.detail, /读不到页面/)
+})
+
+test('原生窗口复用时切提示条文案、收回旧请求开窗标记，原生动作只结算当前展示的请求', async (t) => {
+  const { sessions, spawned } = await makeNativeReadySessions(t, {
+    browserRegistry: { status: async () => ({ alive: true, port: 19222, headless: false, pid: 4321 }) },
+    probePage: async () => ({ url: 'https://site.test/login', title: '登录', text: '请登录', passwordInputs: 1, frames: [] }),
+  })
+  const pA = sessions.handoffDesktop({ desktop: 'virtual', title: '桌面协助甲', message: '' }, { sessionId: 's-a' })
+  let aOutcome = null
+  void pA.then((value) => { aOutcome = value }, (error) => { aOutcome = { error: String(error) } })
+  await tick()
+  const idA = sessions.assistState().requests.find((item) => item.title === '桌面协助甲').id
+  const pB = sessions.handoff({ desktop: 'virtual', title: '浏览器协助乙', message: '' }, 'actor-b', { sessionId: 's-b' })
+  await tick()
+  const idB = sessions.assistState().requests.find((item) => item.title === '浏览器协助乙').id
+  assert.ok(idA && idB && idA !== idB)
+
+  // 先开 A 再开 B：Map 里 A 在前，但画面里最终展示的是 B（旧代码按 Map 第一条会结算错成 A）
+  await sessions.completeAssist({ id: idA, action: 'complete', sessionId: 's-a' })
+  assert.equal(spawned.length, 1)
+  assert.equal(sessions.assistState().requests.find((item) => item.id === idA).actionLabel, '操作完成')
+
+  await sessions.completeAssist({ id: idB, action: 'complete', sessionId: 's-b' })
+  assert.equal(spawned.length, 1, '复用同一扇原生窗口，不新起进程')
+  const views = sessions.assistState().requests
+  assert.equal(views.find((item) => item.id === idB).actionLabel, '操作完成', 'B 的窗口已打开')
+  assert.equal(views.find((item) => item.id === idA).actionLabel, '打开接管窗口', 'A 切回未开窗标记与按钮文案')
+
+  await sessions.closeViewer()
+  const resultB = await pB
+  assert.equal(resultB.status, 'skipped', '原生窗口的关闭/完成操作结算的是当前展示的 B，而不是 Map 第一条的 A')
+  assert.ok(sessions.assistState().requests.some((item) => item.id === idA), `A 不受 B 关窗影响仍 pending，实际 aOutcome=${JSON.stringify(aOutcome)}`)
+  await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop', sessionId: 's-a' })
+  await pA
 })

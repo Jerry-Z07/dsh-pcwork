@@ -344,8 +344,18 @@ test('打开请求协助标签页：shell 右栏按屏幕会话，better-sidebar
   }
   assert.equal(assist.openAssistTab({ id: 'assist-3', sessionId: 's2', state: 'pending', hasViewer: true }), true)
   assert.equal(opened[1].seed.type, 'pcwork-assist')
+  assert.equal(opened[1].seed.id, 'pcwork-assist-assist-3', 'better-sidebar 每个请求一个独立标签 id')
   assert.equal(opened[1].seed.title, '请求协助')
   assert.equal(opened[1].scope.sessionId, 's2')
+  assert.equal(shared.state.assist.openedIds.has('assist-3'), true, '同步打开记入 openedIds 防 WS 补开重复开')
+
+  // 手动接管与另一条请求并存：id 与标题互不覆盖，同一请求重复打开复用同一个 id
+  assist.openAssistTab({ id: 'assist-3', sessionId: 's2', title: '接管独立桌面', hasViewer: true })
+  assist.openAssistTab({ id: 'assist-other', sessionId: 's2', title: '登录邮箱', hasViewer: true })
+  assert.equal(opened[2].seed.id, opened[1].seed.id)
+  assert.equal(opened[2].seed.title, '接管独立桌面')
+  assert.equal(opened[3].seed.id, 'pcwork-assist-assist-other')
+  assert.equal(opened[3].seed.title, '登录邮箱')
   shared.state.betterSidebar = null
   assert.equal(assist.openAssistTab({ id: 'assist-4', sessionId: 's1', state: 'pending', hasViewer: true }), false)
 })
@@ -397,6 +407,7 @@ test('mountAssist：隐藏窗口不自动开画面标签（切回可见补开）
   chunks.assist.mountAssist(ctx)
 
   assert.equal(betterSidebar.descriptor.hidden, true, 'better-sidebar 的 + 菜单与引导页不应出现协助入口')
+  assert.equal(betterSidebar.descriptor.single, false, '单标签 single:true 会让 better-sidebar 去重时忽略新 meta 挤掉别的请求')
   const scope = { sessionId: 's1' }
   const tabElement = betterSidebar.descriptor.component({ tab: { id: 'bs-tab-1', meta: { requestId: 'r1' } }, scope })
   tabElement.props.closeTab()

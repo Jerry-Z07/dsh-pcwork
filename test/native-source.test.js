@@ -145,3 +145,35 @@ test('观看端真进程：中文横幅、按钮与中文路径日志按 UTF-16 
   assert.ok(existsSync(logPath), '中文路径下的日志文件已创建')
   assert.ok(readFileSync(logPath, 'utf8').includes(`banner=${banner} action=${action}`), '横幅标题与主按钮文案应与传入中文一致')
 })
+
+test('观看端顶部提示条与视频子窗口分层，画面不被横幅遮挡且坐标按视频区换算', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  assert.match(source, /CreateWindowExW\(0, videoCls\.lpszClassName, L"", WS_CHILD \| WS_VISIBLE/, '视频在独立子窗口里')
+  assert.match(source, /SetWindowPos\(videoHwnd, nullptr, 0, top, width, height/, '视频子窗口放在提示条下方')
+  assert.match(source, /const HWND target = videoHwnd != nullptr \? videoHwnd : hwnd;[\s\S]{0,120}?CreateSwapChainForHwnd\(device\.get\(\), target/, '交换链建在视频子窗口上')
+  assert.match(source, /GetClientRect\(videoHwnd != nullptr \? videoHwnd : hwnd, &client\)/, '鼠标坐标按视频子窗口客户区换算')
+  assert.match(source, /\(LONG\)\(viewHeight \* scale\) \+ BannerHeightPx\(\)/, 'FitWindow 把提示条高度计入客户区')
+})
+
+test('观看端 Ctrl+Alt 脱控不被裸修饰键或 AltGr 误触发，吞键记录随物理松开清理', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  assert.match(source, /const bool nonModifierKeyDown = [\s\S]*?!IsModifierKey\(\(UINT\)wparam\)/, '裸修饰键按下不触发 EnsureUserControl')
+  assert.match(source, /if \(g_viewer\.altGrChord\)/, 'AltGr 和弦走独立分支不触发脱控')
+  assert.match(source, /PeekMessageW\(&next, hwnd, 0, 0, PM_NOREMOVE\)[\s\S]{0,500}?next\.lParam & 0x01000000/, '用扩展右 Alt 消息识别 AltGr 合成键序')
+  assert.match(source, /void PruneSwallowedModifiers\(\)[\s\S]{0,400}?swallowedKeys\.erase\(VK_CONTROL\)[\s\S]{0,120}?swallowedKeys\.erase\(VK_MENU\)/, '物理修饰键松开即清吞键记录')
+  assert.doesNotMatch(source, /swallowedKeys\.insert\(mod\)/, '不再把 6 个泛型/具体修饰键 VK 一股脑塞进 swallowedKeys')
+})
+
+test('观看端支持桥 u 行更新提示条文案并重置按钮可用态', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  const start = source.indexOf("line[0] == 'u'")
+  const titleSwap = source.indexOf('bannerTitle.swap(nextTitle)', start)
+  const actionSwap = source.indexOf('actionLabel.swap(nextAction)', start)
+  const resetDone = source.indexOf('bannerDone = false;', start)
+  const redraw = source.indexOf('UpdateBanner();', start)
+  assert.ok(start >= 0 && titleSwap > start && actionSwap > titleSwap && resetDone > actionSwap && redraw > resetDone && redraw - resetDone < 120,
+    '收到 u 行先更新标题与按钮文案，再复位 bannerDone 并重绘')
+  const bridge = readFileSync(join(root, 'lib', 'viewer-bridge.js'), 'utf8')
+  assert.match(bridge, /setBanner\(title, actionLabel, \{ force = false \} = \{\}\)/)
+  assert.match(bridge, /if \(bannerLine !== undefined\) sendControl\(bannerLine\)/, '认证通过后补发提示条文案')
+})

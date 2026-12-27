@@ -47,6 +47,8 @@ constexpr UINT_PTR kTextTimerId = 1;
 
 // 剪贴板只同步纯文本，码元转十六进制后单行约 25KB。
 constexpr size_t kMaxClipboardUnits = 4096;
+constexpr size_t MAX_BANNER_HEX_CHARS = 200 * 4;
+constexpr size_t MAX_ACTION_HEX_CHARS = 60 * 4;
 constexpr double kClipboardPollMs = 500.0;
 // 桥上行缓冲上限：安全桌面的 base64 JPEG 帧可能到几百 KB。
 constexpr size_t kMaxBridgeBuffer = 8 * 1024 * 1024;
@@ -348,16 +350,20 @@ struct Viewer
     enum class ControlState { Agent, User };
     ControlState control = ControlState::Agent;
     bool controlPending = false;
-    // 顶部提示条：标题 + 主操作（操作完成 / 完成）+ 关闭；独立置顶窗盖在视频上方
+    bool releaseWhenReady = false;
+    // 顶部提示条：标题 + 主操作（操作完成 / 完成）+ 关闭；独立置顶窗占住客户区顶部条，视频画在它下方的子窗口里
     HWND banner = nullptr;
+    HWND videoHwnd = nullptr;
     std::wstring bannerTitle = L"接管独立桌面";
     std::wstring actionLabel = L"操作完成";
     int bannerHover = 0;
     RECT bannerActionRect = {};
     RECT bannerCloseRect = {};
     bool bannerDone = false;
-    // 被 Ctrl+Alt 脱控吞掉的修饰键：抬起时不再转发给桌面
+    // 被 Ctrl+Alt 脱控吞掉的修饰键（只存 VK_CONTROL / VK_MENU 类别，随物理键松开即时清除）
     std::set<UINT> swallowedKeys;
+    // 当前处于 AltGr 和弦内（合成左 Ctrl + 右 Alt）：不把修饰键当脱控，也不往远端发 Ctrl 组合虚拟键
+    bool altGrChord = false;
     long long frames = 0;
     std::wstring pendingText;
     std::set<UINT> forwardedKeys;
@@ -416,7 +422,8 @@ struct Viewer
         }
     }
 
-    // 画面按工作区的九成缩放，窗口矩形再算上标题栏与边框并居中；缩放交给 DXGI_SCALING_STRETCH，不重建交换链。
+    // 视频区按工作区的九成缩放，客户区高度再加上提示条高度，窗口矩形再算上标题栏与边框并居中；
+    // 缩放交给 DXGI_SCALING_STRETCH，不重建交换链。
     void FitWindow()
     {
         RECT work = {};
@@ -428,7 +435,7 @@ struct Viewer
         double scale = 1.0;
         if (viewWidth > maxWidth) scale = maxWidth / viewWidth;
         if (viewHeight * scale > maxHeight) scale = maxHeight / viewHeight;
-        RECT rect = { 0, 0, (LONG)(viewWidth * scale), (LONG)(viewHeight * scale) };
+        RECT rect = { 0, 0, (LONG)(viewWidth * scale), (LONG)(viewHeight * scale) + BannerHeightPx() };
         AdjustWindowRectEx(&rect, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
                            (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
         const int windowWidth = rect.right - rect.left;
@@ -492,7 +499,8 @@ struct Viewer
         desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         if (tearing) desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         winrt::com_ptr<IDXGISwapChain1> chain;
-        HRESULT hr = factory->CreateSwapChainForHwnd(device.get(), hwnd, &desc, nullptr, nullptr, chain.put());
+        const HWND target = videoHwnd != nullptr ? videoHwnd : hwnd;
+        HRESULT hr = factory->CreateSwapChainForHwnd(device.get(), target, &desc, nullptr, nullptr, chain.put());
         if (FAILED(hr))
         {
             Log("swap chain failed hr=0x%08lX", (unsigned long)hr);
@@ -618,9 +626,38 @@ struct Viewer
     /** 桥断了：控制权切换先回到可点状态，重连后桥会补一条 control 行校准 */
     void OnBridgeLost()
     {
+        releaseWhenReady = false;
         if (!controlPending) return;
         controlPending = false;
         UpdateBanner();
+    }
+
+    int BannerHeightPx() const
+    {
+        if (hwnd == nullptr) return 44;
+        const int dpi = (int)GetDpiForWindow(hwnd);
+        return MulDiv(44, dpi > 0 ? dpi : 96, 96);
+    }
+
+    /** 视频子窗口铺在提示条下方剩下的客户区，提示条与画面互不重叠 */
+    void LayoutVideo()
+    {
+        if (videoHwnd == nullptr || hwnd == nullptr) return;
+        RECT client = {};
+        if (!GetClientRect(hwnd, &client)) return;
+        const int width = std::max(0, (int)client.right);
+        const int top = std::min(BannerHeightPx(), (int)client.bottom);
+        const int height = std::max(0, (int)client.bottom - top);
+        SetWindowPos(videoHwnd, nullptr, 0, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    /** 物理上某个修饰键已全部松开时，立刻撤掉它对应的脱控吞键记录，绝不残留到下一次按键 */
+    void PruneSwallowedModifiers()
+    {
+        if ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) == 0 && (GetAsyncKeyState(VK_RCONTROL) & 0x8000) == 0)
+            swallowedKeys.erase(VK_CONTROL);
+        if ((GetAsyncKeyState(VK_LMENU) & 0x8000) == 0 && (GetAsyncKeyState(VK_RMENU) & 0x8000) == 0)
+            swallowedKeys.erase(VK_MENU);
     }
 
     /**
@@ -654,8 +691,7 @@ struct Viewer
         if (banner == nullptr || hwnd == nullptr) return;
         RECT client = {};
         if (!GetClientRect(hwnd, &client)) return;
-        const int dpi = (int)GetDpiForWindow(hwnd);
-        const int height = MulDiv(44, dpi, 96);
+        const int height = BannerHeightPx();
         POINT at = { 0, 0 };
         ClientToScreen(hwnd, &at);
         SetWindowPos(banner, HWND_TOP, at.x, at.y, client.right, height, SWP_NOACTIVATE);
@@ -667,6 +703,7 @@ struct Viewer
         const bool show = hwnd != nullptr && IsWindowVisible(hwnd) && !IsIconic(hwnd);
         ShowWindow(banner, show ? SW_SHOWNOACTIVATE : SW_HIDE);
         LayoutBanner();
+        LayoutVideo();
         InvalidateRect(banner, nullptr, FALSE);
     }
 
@@ -683,7 +720,12 @@ struct Viewer
     /** Ctrl+Alt 脱控：交还控制权给 Agent，请求本身继续等用户完成或跳过 */
     void ReleaseControl()
     {
-        if (control != ControlState::User || controlPending) return;
+        if (control != ControlState::User) return;
+        if (controlPending)
+        {
+            releaseWhenReady = true;
+            return;
+        }
         controlPending = true;
         SendControlLine("release");
         pendingMoveX = -1;
@@ -713,6 +755,13 @@ struct Viewer
     {
         control = next;
         controlPending = false;
+        if (next == ControlState::Agent) releaseWhenReady = false;
+        else if (releaseWhenReady)
+        {
+            releaseWhenReady = false;
+            controlPending = true;
+            SendControlLine("release");
+        }
         // 控制权回到 Agent 后丢弃等待投递的位置，避免交还后桌面光标再跳一次。
         if (next == ControlState::Agent)
         {
@@ -963,22 +1012,29 @@ struct Viewer
      * 本机输入法的组合窗与候选窗摆到独立桌面光标旁；坐标按画面缩放换回客户区。
      * 这两个 Set 调用会同步回送 WM_IME_NOTIFY，窗口过程不能在这个通知里再调本函数。
      */
-    void ApplyImePosition()
+    void ApplyImePosition(HWND target = nullptr)
     {
-        if (!caretKnown || hwnd == nullptr) return;
-        RECT client = {};
-        if (!GetClientRect(hwnd, &client)) return;
+        const HWND viewHwnd = videoHwnd != nullptr ? videoHwnd : hwnd;
+        if (!caretKnown || hwnd == nullptr || viewHwnd == nullptr) return;
+        if (target == nullptr) target = hwnd;
+        RECT video = {};
+        if (!GetClientRect(viewHwnd, &video)) return;
         const int desktopWidth = sourceWidth > 0 ? sourceWidth : (int)width;
         const int desktopHeight = sourceHeight > 0 ? sourceHeight : (int)height;
-        if (client.right <= 0 || client.bottom <= 0 || desktopWidth <= 0 || desktopHeight <= 0) return;
-        int x = (int)((long long)caretX * client.right / desktopWidth);
-        int y = (int)((long long)caretY * client.bottom / desktopHeight);
-        int lineHeight = (int)((long long)(caretH > 0 ? caretH : 1) * client.bottom / desktopHeight);
-        if (x < 0) x = 0;
-        if (x >= client.right) x = client.right - 1;
-        if (y < 0) y = 0;
-        if (y >= client.bottom) y = client.bottom - 1;
-        HIMC context = ImmGetContext(hwnd);
+        if (video.right <= 0 || video.bottom <= 0 || desktopWidth <= 0 || desktopHeight <= 0) return;
+        // 组合窗坐标相对所属窗口客户区：把视频区原点映射进 target 客户区
+        POINT origin = { 0, 0 };
+        MapWindowPoints(viewHwnd, target, &origin, 1);
+        const int widthPx = (int)video.right;
+        const int heightPx = (int)video.bottom;
+        int x = origin.x + (int)((long long)caretX * widthPx / desktopWidth);
+        int y = origin.y + (int)((long long)caretY * heightPx / desktopHeight);
+        int lineHeight = (int)((long long)(caretH > 0 ? caretH : 1) * heightPx / desktopHeight);
+        if (x < origin.x) x = origin.x;
+        if (x >= origin.x + widthPx) x = origin.x + widthPx - 1;
+        if (y < origin.y) y = origin.y;
+        if (y >= origin.y + heightPx) y = origin.y + heightPx - 1;
+        HIMC context = ImmGetContext(target);
         if (context == nullptr) return;
         COMPOSITIONFORM composition = {};
         composition.dwStyle = CFS_POINT;
@@ -992,13 +1048,13 @@ struct Viewer
         candidate.ptCurrentPos.x = x;
         candidate.ptCurrentPos.y = y + lineHeight;
         ImmSetCandidateWindow(context, &candidate);
-        ImmReleaseContext(hwnd, context);
+        ImmReleaseContext(target, context);
     }
 
     /** 问桥要一次独立桌面光标；窗口没焦点、上一问还没回或间隔太短就不发。 */
     void PollCaret()
     {
-        if (hwnd == nullptr || GetFocus() != hwnd) return;
+        if (hwnd == nullptr || (GetFocus() != hwnd && GetFocus() != videoHwnd)) return;
         if (input == INVALID_SOCKET)
         {
             caretPending = false;
@@ -1084,6 +1140,45 @@ struct Viewer
             if (line == "control user") SetControl(ControlState::User);
             else if (line == "control agent") SetControl(ControlState::Agent);
             else { controlPending = false; UpdateBanner(); }
+            return;
+        }
+        if (line[0] == 'u' && (line.size() == 1 || line[1] == ' '))
+        {
+            // 桥更新提示条：`u <标题hex|-> <主操作hex|->`，'-' 表示该侧保持原值；重发即表示新请求开始，恢复按钮可用
+            size_t at = 1;
+            while (at < line.size() && line[at] == ' ') at++;
+            const size_t sep = line.find(' ', at);
+            const std::string titleToken = line.substr(at, sep == std::string::npos ? std::string::npos : sep - at);
+            std::string actionToken;
+            if (sep != std::string::npos)
+            {
+                const size_t atAction = line.find_first_not_of(' ', sep);
+                if (atAction != std::string::npos) actionToken = line.substr(atAction);
+            }
+            auto parseHex = [](const std::string &token, size_t maxChars, std::wstring &out) -> bool {
+                if (token.empty() || token == "-") return false;
+                if (token.size() > maxChars || token.size() % 4 != 0) return false;
+                std::wstring value;
+                for (size_t pos = 0; pos < token.size(); pos += 4)
+                {
+                    unsigned unit = 0;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        const int nib = HexNibble(token[pos + k]);
+                        if (nib < 0) return false;
+                        unit = (unit << 4) | (unsigned)nib;
+                    }
+                    value.push_back((wchar_t)unit);
+                }
+                out.swap(value);
+                return true;
+            };
+            std::wstring nextTitle, nextAction;
+            if (parseHex(titleToken, MAX_BANNER_HEX_CHARS, nextTitle)) bannerTitle.swap(nextTitle);
+            if (parseHex(actionToken, MAX_ACTION_HEX_CHARS, nextAction)) actionLabel.swap(nextAction);
+            bannerDone = false;
+            bannerHover = 0;
+            UpdateBanner();
             return;
         }
         if (line[0] != 'c' || (line.size() > 1 && line[1] != ' ')) return;
@@ -1212,13 +1307,13 @@ struct Viewer
         SendRaw(line + "\n");
     }
 
-    // 画面是整块桌面等比缩放到客户区，坐标按客户区比例换算回桌面像素。
+    // 画面在视频子窗口里等比铺满整个子窗口客户区，坐标按视频区比例换算回桌面像素（不含顶部提示条）。
     // 换算用桌面尺寸而不是帧尺寸：帧按宏块对齐，可能比桌面多出几行。
     void SendMove(int x, int y)
     {
         FlushText();
         RECT client = {};
-        GetClientRect(hwnd, &client);
+        GetClientRect(videoHwnd != nullptr ? videoHwnd : hwnd, &client);
         const int desktopWidth = sourceWidth > 0 ? sourceWidth : (int)width;
         const int desktopHeight = sourceHeight > 0 ? sourceHeight : (int)height;
         if (client.right <= 0 || client.bottom <= 0 || desktopWidth <= 0 || desktopHeight <= 0) return;
@@ -1644,19 +1739,12 @@ LRESULT CALLBACK BannerProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
-    // Ctrl+Alt 是脱控手势：不把它当成接管动作，也不转发给桌面
-    bool ctrlAlt = false;
-    if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
-    {
-        const UINT pressed = (UINT)wparam;
-        const bool modifier = pressed == VK_CONTROL || pressed == VK_LCONTROL || pressed == VK_RCONTROL
-            || pressed == VK_MENU || pressed == VK_LMENU || pressed == VK_RMENU;
-        ctrlAlt = modifier && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && (GetKeyState(VK_MENU) & 0x8000) != 0;
-    }
-    // 用户在画面内操作时接管：第一次点击或按键先把控制权要过来，Agent 的动作随即让路
-    if (!ctrlAlt && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
-        || message == WM_MOUSEWHEEL || message == WM_KEYDOWN || message == WM_SYSKEYDOWN
-        || message == WM_CHAR))
+    // 裸修饰键不触发接管：否则 Ctrl+Alt 先按 Ctrl 就会抢控制、置 controlPending 并卡住随后的脱控。
+    // 接管只由鼠标点击/滚轮、非修饰键按下或字符输入触发。
+    const bool nonModifierKeyDown = (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+        && !IsModifierKey((UINT)wparam) && wparam != VK_PACKET;
+    if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
+        || message == WM_MOUSEWHEEL || nonModifierKeyDown || message == WM_CHAR)
         g_viewer.EnsureUserControl();
     switch (message)
     {
@@ -1710,25 +1798,75 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     case WM_SYSKEYUP:
     {
         // VK_PACKET 是输入法送字符时的占位键，字符本身走 WM_CHAR。
-        const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-        const UINT vk = (UINT)wparam;
-        if (vk == VK_PACKET) return 0;
-        if (ctrlAlt)
+        UINT keyMessage = message;
+        WPARAM keyVk = wparam;
+        LPARAM keyLp = lparam;
+        if (keyVk == VK_PACKET) return 0;
+        // AltGr 在 Windows 里表现为合成左 Ctrl（非扩展）紧跟扩展右 Alt 消息（参照 Qt isAltGr）。
+        // Peek 合并这一对并从队列摘掉右 Alt 那半条，识别成 AltGr 输入，绝不触发 Ctrl+Alt 脱控。
+        bool altGrEvent = false;
+        if ((keyMessage == WM_KEYDOWN || keyMessage == WM_SYSKEYDOWN || keyMessage == WM_SYSKEYUP)
+            && keyVk == VK_CONTROL && (keyLp & 0x01000000) == 0)
         {
-            // Ctrl+Alt 脱控：交还控制权，并吞掉修饰键的按下与随后抬起，避免远端留键
-            g_viewer.ReleaseControl();
-            for (UINT mod : { (UINT)VK_CONTROL, (UINT)VK_LCONTROL, (UINT)VK_RCONTROL,
-                              (UINT)VK_MENU, (UINT)VK_LMENU, (UINT)VK_RMENU })
+            MSG next = {};
+            if (PeekMessageW(&next, hwnd, 0, 0, PM_NOREMOVE) != FALSE)
             {
-                if (g_viewer.forwardedKeys.erase(mod) > 0) g_viewer.SendKey(false, mod);
-                g_viewer.swallowedKeys.insert(mod);
+                const bool nextDown = next.message == WM_KEYDOWN || next.message == WM_SYSKEYDOWN;
+                const bool nextUp = next.message == WM_KEYUP || next.message == WM_SYSKEYUP;
+                const bool wantDown = keyMessage != WM_SYSKEYUP;
+                const bool rightAlt = next.wParam == VK_MENU || next.wParam == VK_RMENU;
+                if ((wantDown ? nextDown : nextUp) && rightAlt && (next.lParam & 0x01000000) != 0)
+                {
+                    PeekMessageW(&next, hwnd, 0, 0, PM_REMOVE);
+                    keyMessage = next.message;
+                    keyVk = next.wParam;
+                    keyLp = next.lParam;
+                    altGrEvent = true;
+                }
             }
+        }
+        if (altGrEvent)
+        {
+            g_viewer.altGrChord = keyMessage == WM_KEYDOWN || keyMessage == WM_SYSKEYDOWN;
             return 0;
         }
-        if (g_viewer.swallowedKeys.erase(vk) > 0) return 0;
-        // 修饰键没有字符，按下与松开都转发，Shift+方向键、Ctrl+Shift 组合才能带全。
+        if (g_viewer.altGrChord)
+        {
+            const bool altDown = keyMessage == WM_KEYDOWN || keyMessage == WM_SYSKEYDOWN;
+            if (!altDown && (keyVk == VK_RMENU || (keyVk == VK_MENU && (keyLp & 0x01000000) != 0)))
+            {
+                g_viewer.altGrChord = false;
+                return 0;
+            }
+            // AltGr 主键的按下/抬起不转发虚拟键（避免远端收到 Ctrl+数字），字符由 WM_CHAR 走文本通道送出
+            return 0;
+        }
+        const bool down = keyMessage == WM_KEYDOWN || keyMessage == WM_SYSKEYDOWN;
+        const UINT vk = (UINT)keyVk;
+        // 每次按键先看物理键状态：已松开的 Ctrl/Alt 立即撤掉吞键记录，右 Ctrl/右 Alt 下次按下绝不被残留吞掉
+        g_viewer.PruneSwallowedModifiers();
+        const bool ctrlAlt = down && IsModifierKey(vk)
+            && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrlAlt)
+        {
+            // 真正的 Ctrl+Alt（非 AltGr）：交还控制权、释放已转发的按键，只登记仍按着的修饰键类别
+            g_viewer.ReleaseControl();
+            for (UINT mod : g_viewer.forwardedKeys) g_viewer.SendKey(false, mod);
+            g_viewer.forwardedKeys.clear();
+            const bool ctrlHeld = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0 || vk == VK_CONTROL;
+            const bool altHeld = (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0 || vk == VK_MENU;
+            if (ctrlHeld) g_viewer.swallowedKeys.insert(VK_CONTROL);
+            if (altHeld) g_viewer.swallowedKeys.insert(VK_MENU);
+            return 0;
+        }
         if (IsModifierKey(vk))
         {
+            const UINT group = (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) ? VK_CONTROL : VK_MENU;
+            if (g_viewer.swallowedKeys.count(group) > 0) return 0;
+            // 修饰键只在用户已持有控制权时转发；未接管时按 Ctrl 不会往远端塞按键。
+            if (g_viewer.control != Viewer::ControlState::User) return 0;
             if (down)
             {
                 g_viewer.forwardedKeys.insert(vk);
@@ -1762,7 +1900,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     case WM_IME_STARTCOMPOSITION:
     case WM_IME_COMPOSITION:
         // 组合刚开始时把组合窗与候选窗摆到独立桌面光标旁
-        g_viewer.ApplyImePosition();
+        g_viewer.ApplyImePosition(hwnd);
         return DefWindowProc(hwnd, message, wparam, lparam);
     case WM_TIMER:
         if (wparam == kTextTimerId)
@@ -1782,20 +1920,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         for (UINT vk : g_viewer.forwardedKeys) g_viewer.SendKey(false, vk);
         g_viewer.forwardedKeys.clear();
         g_viewer.swallowedKeys.clear();
+        g_viewer.altGrChord = false;
+        g_viewer.releaseWhenReady = false;
         return 0;
     }
     case WM_SIZE:
     case WM_MOVE:
-        g_viewer.UpdateBanner();
-        g_viewer.ApplyImePosition();
+        if (hwnd == g_viewer.hwnd)
+        {
+            g_viewer.UpdateBanner();
+            g_viewer.ApplyImePosition();
+        }
         return 0;
     case WM_SHOWWINDOW:
-        g_viewer.UpdateBanner();
+        if (hwnd == g_viewer.hwnd) g_viewer.UpdateBanner();
         return 0;
     case WM_DESTROY:
-        if (g_viewer.banner != nullptr) DestroyWindow(g_viewer.banner);
-        g_viewer.banner = nullptr;
-        PostQuitMessage(0);
+        if (hwnd == g_viewer.videoHwnd) g_viewer.videoHwnd = nullptr;
+        if (hwnd == g_viewer.hwnd)
+        {
+            if (g_viewer.banner != nullptr) DestroyWindow(g_viewer.banner);
+            g_viewer.banner = nullptr;
+            PostQuitMessage(0);
+        }
         return 0;
     default:
         return DefWindowProc(hwnd, message, wparam, lparam);
@@ -1892,7 +2039,10 @@ int wmain(int argc, wchar_t **argv)
     }
     const std::wstring wideTitle = title;
     g_viewer.baseTitle = wideTitle;
-    RECT initial = { 0, 0, 1280, 720 };
+    const int initialDpi = (int)GetDpiForWindow(nullptr);
+    const int initialBannerH = MulDiv(44, initialDpi > 0 ? initialDpi : 96, 96);
+    // 初始 1280x720 指视频区尺寸，客户区高度额外加上提示条高度
+    RECT initial = { 0, 0, 1280, 720 + initialBannerH };
     AdjustWindowRectEx(&initial, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_APPWINDOW);
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, wideTitle.c_str(), WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, CW_USEDEFAULT, initial.right - initial.left,
@@ -1905,6 +2055,15 @@ int wmain(int argc, wchar_t **argv)
     g_viewer.hwnd = hwnd;
     if (!banner.empty()) g_viewer.bannerTitle = banner;
     if (!action.empty()) g_viewer.actionLabel = action;
+    // 视频独立子窗口承接交换链：铺满提示条下方区域，远端顶部标签栏/地址栏完整可见、点击位置精确
+    WNDCLASSEXW videoCls = cls;
+    videoCls.lpszClassName = L"PCWorkViewerVideo";
+    videoCls.lpfnWndProc = WndProc;
+    RegisterClassExW(&videoCls);
+    HWND videoHwnd = CreateWindowExW(0, videoCls.lpszClassName, L"", WS_CHILD | WS_VISIBLE,
+                                     0, initialBannerH, 1280, 720, hwnd, nullptr, cls.hInstance, nullptr);
+    if (videoHwnd == nullptr) Log("video child window failed err=%lu", GetLastError());
+    g_viewer.videoHwnd = videoHwnd;
     ShowWindow(hwnd, SW_SHOW);
     g_viewer.CreateBanner(hwnd);
     // 先连输入桥：第一次点击不用等建连，连不上会在下一次输入时重试。

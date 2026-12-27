@@ -84,9 +84,14 @@ test('中继目录按会话分，两个会话不会抢同一批请求文件', ()
 })
 
 test('helper 在注入前判定前台与目标窗口的完整性级别', async () => {
-  const source = await readFile(new URL('../native/helper/Helper.cs', import.meta.url), 'utf8')
-  // 低于 High 的进程只在这些条件下改回 needs_high：High 进程自己（中继）不受限
-  assert.ok(source.includes('if (InputCommand(cmd) && NeedsHighInput(cmd, line))'))
-  assert.ok(source.includes('needs_high'))
-  assert.ok(source.includes('if (!SelfBelowHigh()) return false;'))
+  // Helper 拆成多个 partial 文件：主分发在 Helper.cs，NeedsHighInput / SelfBelowHigh 在 Helper.SecureDesktop.cs
+  const main = await readFile(new URL('../native/helper/Helper.cs', import.meta.url), 'utf8')
+  const secure = await readFile(new URL('../native/helper/Helper.SecureDesktop.cs', import.meta.url), 'utf8')
+  assert.ok(main.includes('if (InputCommand(cmd) && NeedsHighInput(cmd, line))'), '主分发应在输入命令前检查 NeedsHighInput')
+  assert.ok(main.includes('needs_high'), '主分发应回 needs_high 让调用方换 High 通道')
+  const fn = secure.match(/private static bool NeedsHighInput\([\s\S]*?\n    \}/)?.[0] ?? ''
+  const guardAt = fn.indexOf('if (!SelfBelowHigh()) return false;')
+  const targetAt = fn.indexOf('WindowHigh(GetForegroundWindow())')
+  assert.ok(guardAt !== -1, 'NeedsHighInput 应先判自身完整性级别：High 进程（中继）不受 UIPI 限制')
+  assert.ok(targetAt !== -1 && guardAt < targetAt, 'SelfBelowHigh 保护必须在判定前台/目标窗口 High 之前返回 false')
 })

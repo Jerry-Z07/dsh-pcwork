@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRED_BINARIES } from '../lib/readiness.js'
@@ -43,4 +44,17 @@ test('锁文件只记录可移植的 tarball 地址', () => {
   const urls = Object.values(lock.packages ?? {}).map((entry) => entry?.resolved).filter(Boolean)
   const bad = urls.filter((url) => !url.startsWith('https://registry.npmjs.org/'))
   assert.deepEqual(bad, [], `package-lock.json 只能写 https://registry.npmjs.org/ 地址：${bad.slice(0, 3).join('、')}`)
+})
+
+test('npm test 与 test:unit 覆盖 test 目录下全部测试文件，不再漏跑新增测试', () => {
+  const listed = {
+    test: new Set(pkg.scripts.test.split(/\s+/)),
+    unit: new Set(pkg.scripts['test:unit'].split(/\s+/)),
+  }
+  const all = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.test.js')).map((name) => `test/${name}`)
+  assert.ok(all.length >= 91)
+  for (const file of all) {
+    assert.ok(listed.test.has(file), `npm test 漏了 ${file}`)
+    assert.ok(listed.unit.has(file), `test:unit 漏了 ${file}`)
+  }
 })

@@ -125,6 +125,22 @@ test('票据 TTL 到点，会话以 timeout 收尾且票失效', async (t) => {
   assert.equal(session.authenticate(session.ticket), false)
 })
 
+test('ticketTtlMs 为 0：不设票据过期，时间大幅前进后票仍有效且不自动结束', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let clock = 1_000
+    const { session } = makeSession({ now: () => clock, ticketTtlMs: 0 })
+    t.after(() => session.dispose())
+    assert.equal(session.expiresAt, null)
+    clock += 24 * 60 * 60 * 1000
+    t.mock.timers.tick(24 * 60 * 60 * 1000)
+    assert.equal(session.state === 'ended', false, '手动接管不该被 TTL 定时器结束')
+    assert.equal(session.authenticate(session.ticket, 'virtual'), true, '一天后票据仍然可认证')
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
 test('同一张票重开接管页时新连接接替旧连接，旧连接以 4001 收尾', (t) => {
   const { session, source } = makeSession({ reconnectGraceMs: 30 })
   t.after(() => session.dispose())
