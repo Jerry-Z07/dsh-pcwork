@@ -70,3 +70,12 @@ test('隐藏的不可见节点计入 filteredOffscreen，显式包含时标 offs
   const shown = renderTreeText({}, { count: 1, nodes: [node(0, 0, { off: true })] })
   assert.match(shown, /Button 按钮0 \{Invoke\} offscreen$/)
 })
+
+test('部分读取未读全的节点带标记并提示不要断言缺失', () => {
+  const text = renderTreeText({}, {
+    count: 2, hasUnreadableElements: true, complete: false,
+    nodes: [node(0, 0, { cut: true, cc: 3, inc: true }), node(1, 1)],
+  })
+  assert.match(text, /有子项未读到/)
+  assert.match(text, /\+3 \[子项未读全\]/)
+})

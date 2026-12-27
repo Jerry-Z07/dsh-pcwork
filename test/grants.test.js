@@ -549,3 +549,26 @@ test('拿不到子会话表或没有询问用户的界面时，明说办不到',
     await noUi.dispose()
   }
 })
+
+test('子代理撞主桌面守卫时回包 hint 明确告知 allowTakeover/lane 参数不能替代 grantToken，原 detail 不变', async () => {
+  const { createToolRuntime } = await import('../lib/tool-runtime.js')
+  const runtime = createToolRuntime({ ctx: { get: () => undefined, sessions: undefined }, skillGate: undefined })
+  const childExec = { agent: { id: 'child-1', session: { header: subagent('child-1') } } }
+  const guarded = runtime.guardMain({ desktop: 'main', needs: [{ action: 'click' }] }, childExec)
+  assert.ok(guarded.blocked)
+  assert.equal(guarded.blocked.reason, 'desktop_unsupported')
+  assert.equal(guarded.blocked.detail, '没有可用的 grantToken：主桌面只给主 Agent 用，子代理要它得先让主 Agent 签发一张')
+  assert.match(guarded.blocked.hint, /allowTakeover/)
+  assert.match(guarded.blocked.hint, /pcwork_grant/)
+
+  const leadExec = { agent: { id: 'lead-1', session: { header: { id: 'lead-1', origin: 'user' } } } }
+  const allowed = runtime.guardMain({ desktop: 'main', needs: [{ action: 'click' }] }, leadExec)
+  assert.equal(allowed.blocked, undefined)
+
+  const grant = runtime.grants.mint({ target: 'child-1', actions: ['click'] })
+  const verdict = runtime.grants.authorize({ token: grant.id, header: subagent('child-1'), desktop: 'main', needs: [{ action: 'click' }] })
+  assert.equal(verdict.ok, true)
+  assert.equal(grant.used, 1)
+  runtime.settle(verdict.ticket, { ok: false, reason: 'user_active', delivery: 'not_delivered' })
+  assert.equal(grant.used, 0, 'user_active 未发出到桌面，令牌次数退回')
+})

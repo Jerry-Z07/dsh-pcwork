@@ -289,6 +289,55 @@ internal sealed class AutomationLane
         return null;
     }
 
+    public bool SetExpanded(string id, string line, bool expand, out string error)
+    {
+        error = null;
+        AutomationElement element;
+        if (!Locate(line, out element, out error)) return false;
+        object pattern;
+        try
+        {
+            if (!element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern))
+            {
+                error = "元素没有 ExpandCollapsePattern";
+                return false;
+            }
+            ExpandCollapsePattern ec = (ExpandCollapsePattern)pattern;
+            ExpandCollapseState state = ec.Current.ExpandCollapseState;
+            if (expand && state == ExpandCollapseState.Collapsed) ec.Expand();
+            else if (!expand && (state == ExpandCollapseState.Expanded || state == ExpandCollapseState.PartiallyExpanded)) ec.Collapse();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = (expand ? "展开失败 " : "收起失败 ") + ex.GetType().Name;
+            return false;
+        }
+    }
+
+    public bool ScrollIntoView(string id, string line, out string error)
+    {
+        error = null;
+        AutomationElement element;
+        if (!Locate(line, out element, out error)) return false;
+        object pattern;
+        try
+        {
+            if (!element.TryGetCurrentPattern(ScrollItemPattern.Pattern, out pattern))
+            {
+                error = "元素没有 ScrollItemPattern";
+                return false;
+            }
+            ((ScrollItemPattern)pattern).ScrollIntoView();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "ScrollIntoView 失败 " + ex.GetType().Name;
+            return false;
+        }
+    }
+
     public bool SetValue(string id, string line, out string error)
     {
         error = null;

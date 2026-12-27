@@ -167,6 +167,23 @@ internal sealed partial class Service
     private bool ActAutomation(string id, string line, IntPtr hwnd, string action, out string error)
     {
         AutomationLane lane = new AutomationLane(hwnd);
+        if (action == "expand" || action == "collapse")
+        {
+            return lane.SetExpanded(id, line, action == "expand", out error);
+        }
+        if (action == "scrollIntoView")
+        {
+            return lane.ScrollIntoView(id, line, out error);
+        }
+        if (action == "restore")
+        {
+            if (!Native.IsWindow(hwnd)) { error = "窗口不存在"; return false; }
+            Native.ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE：恢复最小化窗口但不抢前台
+            Native.SetWindowPos(hwnd, Native.HWND_TOP, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            error = null;
+            return true;
+        }
         if (action == "click" || action == "invoke" || action == "toggle" || action == "select" || action == "expand")
         {
             return lane.Trigger(id, line, out error);

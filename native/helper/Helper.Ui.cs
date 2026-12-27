@@ -42,6 +42,7 @@ internal static partial class HelperStub
         public AutomationElement Element;
         public bool Cut;
         public int Cc;
+        public bool Incomplete;
         public bool Offscreen;
         public int Checked = -1;
         public int Selected = -1;
@@ -60,6 +61,7 @@ internal static partial class HelperStub
         public int Cuts;
         public bool Truncated;
         public bool BudgetHit;
+        public bool HasUnreadableElements;
         public readonly Dictionary<string, int> Types = new Dictionary<string, int>();
         public readonly List<string> Patterns = new List<string>();
     }
@@ -226,12 +228,17 @@ internal static partial class HelperStub
     private static bool Collect(AutomationElement element, int depth, int maxDepth, int maxNodes, int budgetMs,
         System.Diagnostics.Stopwatch clock, List<UiNode> nodes, UiStats stats, bool withPatterns, string query, int parentIndex)
     {
-        if (stats.Truncated || stats.BudgetHit) return false;
-        if (clock.ElapsedMilliseconds > budgetMs) { stats.BudgetHit = true; return false; }
+        if (stats.Truncated) return false;
+        if (stats.BudgetHit || clock.ElapsedMilliseconds > budgetMs)
+        {
+            stats.BudgetHit = true;
+            MarkIncomplete(nodes, stats, parentIndex, element, -1);
+            return false;
+        }
 
         AutomationElement.AutomationElementInformation cur;
         try { cur = element.Current; }
-        catch (Exception) { return false; }
+        catch (Exception) { MarkIncomplete(nodes, stats, parentIndex, element, 1); return false; }
 
         string name = cur.Name ?? "";
         string type = ShortType(cur.ControlType);
@@ -303,16 +310,18 @@ internal static partial class HelperStub
         }
         TreeWalker walker = TreeWalker.RawViewWalker;
         AutomationElement child;
+        bool siblingError = false;
         try { child = walker.GetFirstChild(element); }
-        catch (Exception) { return false; }
+        catch (Exception) { child = null; siblingError = true; }
         while (child != null)
         {
             bool budgetCut = Collect(child, depth + 1, maxDepth, maxNodes, budgetMs, clock, nodes, stats, withPatterns, query, myIndex);
             if (budgetCut) return false;
-            if (stats.BudgetHit) return false;
+            if (stats.BudgetHit) { MarkIncomplete(nodes, stats, myIndex, element, -1); return false; }
             try { child = walker.GetNextSibling(child); }
-            catch (Exception) { child = null; }
+            catch (Exception) { child = null; siblingError = true; }
         }
+        if (siblingError) MarkIncomplete(nodes, stats, myIndex, element, -1);
         return false;
     }
 
@@ -338,6 +347,17 @@ internal static partial class HelperStub
             nodes[index].Cc = count;
             stats.Cuts++;
         }
+    }
+
+    // 子元素在读取中途失效或时间预算耗尽，导致子列表没读完：在父节点标不完整。
+    // 否则模型看到列出来的部分兄弟，会误以为后面没有按钮了。
+    private static void MarkIncomplete(List<UiNode> nodes, UiStats stats, int index, AutomationElement element, int childCount)
+    {
+        stats.HasUnreadableElements = true;
+        if (index < 0 || index >= nodes.Count) return;
+        nodes[index].Incomplete = true;
+        int count = childCount >= 0 ? childCount : CountChildren(element);
+        if (count > 0) { nodes[index].Cut = true; nodes[index].Cc = count; }
     }
 
     private static string UiTreeBody(IntPtr hwnd, int maxNodes, int maxDepth, int budgetMs, string query, bool withPatterns, string rootToken, bool includeOffscreen)
@@ -441,6 +461,7 @@ internal static partial class HelperStub
             if (node.Expanded >= 0) list.Append(",\"exp\":").Append(node.Expanded == 1 ? "true" : "false");
             if (node.HasRange) list.Append(",\"rv\":").Append(NumberJson(node.RangeValue));
             if (node.Cut) list.Append(",\"cut\":true,\"cc\":").Append(node.Cc.ToString(CultureInfo.InvariantCulture));
+            if (node.Incomplete) list.Append(",\"inc\":true");
             if (node.Patterns != null && node.Patterns.Length > 0)
             {
                 list.Append(",\"p\":[");
@@ -476,7 +497,8 @@ internal static partial class HelperStub
             .Append(",\"truncated\":").Append(stats.Truncated || stats.BudgetHit ? "true" : "false")
             .Append(",\"budgetHit\":").Append(stats.BudgetHit ? "true" : "false")
             .Append(",\"cut\":").Append(stats.Cuts.ToString(CultureInfo.InvariantCulture))
-            .Append(",\"complete\":").Append(stats.Truncated || stats.BudgetHit || stats.Cuts > 0 ? "false" : "true")
+            .Append(",\"hasUnreadableElements\":").Append(stats.HasUnreadableElements ? "true" : "false")
+            .Append(",\"complete\":").Append(stats.Truncated || stats.BudgetHit || stats.Cuts > 0 || stats.HasUnreadableElements ? "false" : "true")
             .Append(",\"degraded\":").Append(degraded ? "true" : "false")
             .Append(",\"aids\":").Append(stats.AutomationIds.ToString(CultureInfo.InvariantCulture))
             .Append(",\"types\":").Append(TypeJson(stats))
@@ -565,6 +587,60 @@ internal static partial class HelperStub
         problem = null;
         AutomationElement element = node.Element;
         if (element == null) { problem = "no_element"; return false; }
+
+        if (gesture == "expand" || gesture == "collapse")
+        {
+            ExpandCollapsePattern ec;
+            if (!TryPattern<ExpandCollapsePattern>(element, ExpandCollapsePattern.Pattern, out ec))
+            {
+                problem = "no_expand_collapse_pattern";
+                return false;
+            }
+            try
+            {
+                ExpandCollapseState state = ec.Current.ExpandCollapseState;
+                if (gesture == "expand" && state == ExpandCollapseState.Collapsed) ec.Expand();
+                else if (gesture == "collapse" && (state == ExpandCollapseState.Expanded || state == ExpandCollapseState.PartiallyExpanded)) ec.Collapse();
+                mode = gesture;
+                return true;
+            }
+            catch (Exception ex) { problem = gesture + ":" + ex.GetType().Name; return false; }
+        }
+
+        if (gesture == "scrollIntoView")
+        {
+            ScrollItemPattern scrollItem;
+            if (!TryPattern<ScrollItemPattern>(element, ScrollItemPattern.Pattern, out scrollItem))
+            {
+                problem = "no_scroll_item_pattern";
+                return false;
+            }
+            try { scrollItem.ScrollIntoView(); mode = "scrollIntoView"; return true; }
+            catch (Exception ex) { problem = "scroll:" + ex.GetType().Name; return false; }
+        }
+
+        if (gesture == "restore")
+        {
+            WindowPattern wp;
+            if (TryPattern<WindowPattern>(element, WindowPattern.Pattern, out wp))
+            {
+                try { wp.SetWindowVisualState(WindowVisualState.Normal); mode = "restore"; return true; }
+                catch (Exception) { }
+            }
+            try
+            {
+                int handle = element.Current.NativeWindowHandle;
+                if (handle > 0)
+                {
+                    ShowWindow(new IntPtr(handle), 4); // SW_SHOWNOACTIVATE：恢复原尺寸但不抢前台
+                    mode = "restore";
+                    return true;
+                }
+            }
+            catch (Exception ex) { problem = "restore:" + ex.GetType().Name; return false; }
+            problem = "no_window_pattern";
+            return false;
+        }
 
         if (gesture == "focus")
         {
@@ -710,12 +786,22 @@ internal static partial class HelperStub
         string token = Json.Str(line, "token");
         string button = Json.Str(line, "button");
         string gesture = Json.Str(line, "gesture") ?? "click";
-        if (gesture != "dblclick" && gesture != "focus" && gesture != "select") gesture = "click";
+        bool isNewGesture = gesture == "expand" || gesture == "collapse" || gesture == "scrollIntoView" || gesture == "restore";
+        if (gesture != "dblclick" && gesture != "focus" && gesture != "select" && !isNewGesture) gesture = "click";
         bool preferPixel = string.Equals(Json.Str(line, "pixel"), "true", StringComparison.OrdinalIgnoreCase) || gesture == "dblclick";
+        if (isNewGesture) preferPixel = false;
+        int clickHwnd;
+        int.TryParse(Json.Str(line, "hwnd") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out clickHwnd);
         string detail;
         SnapRef node = ResolveToken(token, out detail);
         if (node == null)
         {
+            if (gesture == "restore" && clickHwnd > 0)
+            {
+                ShowWindow(new IntPtr(clickHwnd), 4); // SW_SHOWNOACTIVATE：后台恢复最小化窗口，不抢前台
+                return "\"ok\":true,\"mode\":\"restore\",\"gesture\":\"restore\",\"elapsedMs\":"
+                    + clock.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+            }
             int x, y;
             if (!int.TryParse(Json.Str(line, "x") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out x) ||
                 !int.TryParse(Json.Str(line, "y") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out y))
@@ -734,7 +820,7 @@ internal static partial class HelperStub
             {
                 AutomationElement.AutomationElementInformation cur = node.Element.Current;
                 System.Windows.Rect live = cur.BoundingRectangle;
-                if (cur.IsOffscreen || InvalidRect(live.X, live.Y, live.Width, live.Height))
+                if ((cur.IsOffscreen || InvalidRect(live.X, live.Y, live.Width, live.Height)) && !isNewGesture)
                     return "\"ok\":false,\"mode\":\"offscreen\",\"token\":" + Str(token)
                         + ",\"detail\":" + Str("元素当前不可见")
                         + ",\"hint\":" + Str("重新 ui_tree 取新 token，或先把窗口滚到该元素")
@@ -749,18 +835,31 @@ internal static partial class HelperStub
             }
         }
 
-        int clickHwnd;
-        int.TryParse(Json.Str(line, "hwnd") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out clickHwnd);
         uint clickPid = clickHwnd > 0 ? WindowPid(new IntPtr(clickHwnd)) : 0;
         HashSet<IntPtr> beforeWindows = SnapshotWindows();
         string mode = null;
         string problem = null;
         if (!preferPixel) TryAct(node, gesture, out mode, out problem);
-        if (mode == null)
+        if (mode == null && (!isNewGesture || gesture == "expand"))
         {
             string pixelProblem = ClickPixel(node, button, gesture == "dblclick" ? 2 : 1);
             if (pixelProblem == null) mode = "pixel";
             else problem = Join(problem, pixelProblem);
+        }
+        else if (mode == null)
+        {
+            if (gesture == "scrollIntoView") problem = Join(problem, "该控件不支持 ScrollItemPattern，先滚轮滚动窗口再重试");
+            else if (gesture == "restore") problem = Join(problem, "窗口句柄无效或窗口不支持恢复");
+            else problem = Join(problem, "元素不支持收起语义，可点击收起箭头");
+        }
+        if (mode != null && node.Element != null)
+        {
+            try
+            {
+                System.Windows.Rect after = node.Element.Current.BoundingRectangle;
+                node.Rect = new int[] { (int)Math.Round(after.X), (int)Math.Round(after.Y), (int)Math.Round(after.Width), (int)Math.Round(after.Height) };
+            }
+            catch (Exception) { }
         }
 
         // 菜单与模态对话框常在动作返回后才出现：再看两眼，避免 surfaces 空着让上层判成没有变化
@@ -775,8 +874,9 @@ internal static partial class HelperStub
             }
         }
         StringBuilder body = new StringBuilder();
+        string outMode = mode ?? (problem != null && problem.StartsWith("no_", StringComparison.Ordinal) ? "unavailable" : "failed");
         body.Append("\"ok\":").Append(mode == null ? "false" : "true")
-            .Append(",\"mode\":").Append(Str(mode ?? "failed"))
+            .Append(",\"mode\":").Append(Str(outMode))
             .Append(",\"gesture\":").Append(Str(gesture))
             .Append(",\"token\":").Append(Str(token))
             .Append(",\"rect\":").Append(RectJson(node.Rect))

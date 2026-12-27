@@ -33,6 +33,22 @@ test('默认桌面是 virtual，动作按总线命令名投递', async () => {
   assert.deepEqual(sessions.calls[2].params, { token: 's1:2' })
 })
 
+test('expand/collapse/scrollIntoView/restore 在步骤里映射为带 gesture 的 uiClick 并计入改状态动作', async () => {
+  const sessions = fakeSessions()
+  const output = await runSteps(sessions, {
+    steps: [
+      { action: 'expand', token: 's1:1' },
+      { action: 'collapse', token: 's1:1' },
+      { action: 'scrollIntoView', token: 's1:2' },
+      { action: 'restore', hwnd: 88 },
+    ], desktop: 'main', allowTakeover: true,
+  })
+  assert.equal(output.ok, true)
+  assert.deepEqual(sessions.calls.map((call) => call.command), ['uiClick', 'uiClick', 'uiClick', 'uiClick'])
+  assert.deepEqual(sessions.calls.map((call) => call.params.gesture), ['expand', 'collapse', 'scrollIntoView', 'restore'])
+  assert.equal(sessions.calls.every((call) => call.params.allowTakeover === true), true, '四个新动作都算改状态动作，主桌面随 MUTATING 带 allowTakeover')
+})
+
 test('主桌面：allowTakeover 只加在会改状态的动作上', async () => {
   const sessions = fakeSessions()
   await runSteps(sessions, {

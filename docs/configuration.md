@@ -141,7 +141,7 @@
 | `uiEffectWaitMs` | `500` | 界面动作后等可见变化的最长毫秒数，期间轮询同窗口的树；`0` 只读一次 |
 | `probeCacheTtlMs` | `30000` | `pcwork_ui probe` 结果的复用窗口；`0` 关掉缓存 |
 | `inputQuietMs` | `500` | 用户刚在桌面上动过键鼠时，非只读输入等桌面安静这么久再派发；`0` 关掉 |
-| `inputQuietMaxWaitMs` | `1000` | 静默期最多等这么久，用户一直在动就照常派发 |
+| `inputQuietMaxWaitMs` | `1000` | 静默期最多等这么久；等满仍有人动键鼠则回 `user_active` 拒绝本次输入（不派发） |
 
 ### 埋点与工具开关
 

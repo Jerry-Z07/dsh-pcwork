@@ -546,9 +546,11 @@ internal sealed partial class Service
     private string Idle(string id)
     {
         long last = _user.LastUserMs;
+        long lastKey = _user.LastKeyUserMs;
         return new Out(id, true)
             .B("hooks", _user.Installed)
             .N("idleMs", last <= 0 ? -1 : Native.NowMs() - last)
+            .N("keyIdleMs", lastKey <= 0 ? -1 : Native.NowMs() - lastKey)
             .End();
     }
 
@@ -781,8 +783,9 @@ internal sealed class UserWatch
     public bool Installed { get { return _keyboardHook != IntPtr.Zero && _mouseHook != IntPtr.Zero; } }
     public long RealKeys;
     public long RealMouse;
-    public long Injected;
-    public long LastUserMs;
+        public long Injected;
+        public long LastUserMs;
+        public long LastKeyUserMs;
 
     /// <summary>真实键鼠到达时通知覆盖层冻结淡出；钩子回调里只做一次轻量通知。</summary>
     public Action RealInput;
@@ -831,7 +834,7 @@ internal sealed class UserWatch
         {
             Native.KBDLLHOOKSTRUCT info = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lparam, typeof(Native.KBDLLHOOKSTRUCT));
             if ((info.flags & LLKHF_INJECTED) != 0) { Interlocked.Increment(ref Injected); }
-            else { Interlocked.Increment(ref RealKeys); Interlocked.Exchange(ref LastUserMs, Native.NowMs()); NotifyRealInput(); }
+            else { long now = Native.NowMs(); Interlocked.Increment(ref RealKeys); Interlocked.Exchange(ref LastUserMs, now); Interlocked.Exchange(ref LastKeyUserMs, now); NotifyRealInput(); }
         }
         return Native.CallNextHookEx(_keyboardHook, code, wparam, lparam);
     }
@@ -868,7 +871,9 @@ internal sealed class UserWatch
     /// </summary>
     public void PretendUser()
     {
-        Interlocked.Exchange(ref LastUserMs, Native.NowMs());
+        long now = Native.NowMs();
+        Interlocked.Exchange(ref LastUserMs, now);
+        Interlocked.Exchange(ref LastKeyUserMs, now);
         NotifyRealInput();
     }
 
@@ -878,5 +883,6 @@ internal sealed class UserWatch
         Interlocked.Exchange(ref RealMouse, 0);
         Interlocked.Exchange(ref Injected, 0);
         Interlocked.Exchange(ref LastUserMs, 0);
+        Interlocked.Exchange(ref LastKeyUserMs, 0);
     }
 }

@@ -690,3 +690,55 @@ test('closeSession 侧车关闭失败仍按已关闭收尾并释放租约', asyn
   assert.equal(status.open, false)
   assert.equal(status.closing, undefined)
 })
+
+test('uiClick 把 expand/collapse/scrollIntoView 等 gesture 原样传给 helper 的 ui_click', async (t) => {
+  const seen = []
+  const helper = {
+    connected: true,
+    close() {},
+    async request(command, params) {
+      if (command === 'ui_click') {
+        seen.push(params)
+        return { ok: true, mode: params.gesture ?? 'click', gesture: params.gesture }
+      }
+      if (command === 'ui_tree') return treeReply('s1', [CLOSE_NODE])
+      throw new Error(`unexpected ${command}`)
+    },
+  }
+  const { sessions } = await makeSessions(t, [], { helper }, { uiEffectWaitMs: 0 })
+  for (const gesture of ['expand', 'collapse', 'scrollIntoView', 'restore']) {
+    await sessions.uiClick({ token: 's1:0', gesture })
+  }
+  assert.deepEqual(seen.map((entry) => entry.gesture), ['expand', 'collapse', 'scrollIntoView', 'restore'])
+})
+
+test('hasUnreadableElements 的部分树不当增量基线，也不把没读到的兄弟误报成删除', async (t) => {
+  const partialNodes = [CLOSE_NODE]
+  const replies = [
+    treeReply('s1', [CLOSE_NODE, SAVE_NODE]),
+    { ...treeReply('s2', partialNodes), hasUnreadableElements: true, complete: false },
+    { ...treeReply('s3', partialNodes), hasUnreadableElements: true, complete: false },
+    treeReply('s4', [CLOSE_NODE, SAVE_NODE]),
+  ]
+  const helper = {
+    connected: true,
+    close() {},
+    async request(command) {
+      assert.equal(command, 'ui_tree')
+      return replies.shift()
+    },
+  }
+  const { sessions } = await makeSessions(t, [], { helper })
+
+  const base = await sessions.uiTree({ hwnd: 100 })
+  assert.equal(base.snapshot, 's1')
+  const partial1 = await sessions.uiTree({ hwnd: 100, since: 'latest' })
+  assert.equal(partial1.sinceStatus, 'full:unreadable')
+  assert.equal(partial1.delta, undefined, '部分树不与完整基线做删除差集')
+  const partial2 = await sessions.uiTree({ hwnd: 100, since: 'latest' })
+  assert.equal(partial2.sinceStatus, 'full:unreadable', '部分树没有覆盖增量基线，第二次仍因部分树退全量')
+  assert.equal(partial2.nodes.length, 1)
+  const next = await sessions.uiTree({ hwnd: 100, since: 'latest' })
+  assert.equal(next.sinceStatus, 'delta')
+  assert.deepEqual(next.delta, { plus: 0, changed: 0, removed: 0 }, '基线仍是完整 s1，完整 s4 对比不出误删')
+})

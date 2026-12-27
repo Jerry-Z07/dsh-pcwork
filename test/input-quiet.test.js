@@ -98,12 +98,90 @@ test('主桌面按 broker 的空闲时间等', async (t) => {
   const { sessions, options } = await makeSessions(t, { inputQuietMs: 80, inputQuietMaxWaitMs: 500 })
   const backend = mainDesktopBackend(options, undefined)
   const original = backend.idleMs
-  backend.idleMs = async () => 10
+  const since = Date.now()
+  backend.idleMs = async () => (Date.now() - since < 120 ? 10 : 1000)
   t.after(() => { backend.idleMs = original })
   const started = Date.now()
   const result = await sessions.act({ desktop: 'main', command: 'click', params: { x: 1, y: 1 } })
   assert.ok(Date.now() - started >= 60, '主桌面刚有用户输入时也要等')
   assert.equal(result.reason, 'needs_confirmation')
+})
+
+test('主桌面静默期等满上限仍有人在动：回 user_active、not_delivered、retry safe，不硬派发', async (t) => {
+  const { sessions, options } = await makeSessions(t, { inputQuietMs: 60, inputQuietMaxWaitMs: 120 })
+  const backend = mainDesktopBackend(options, undefined)
+  const originalRun = backend.run
+  let ran = 0
+  backend.run = async () => { ran += 1; return { ok: true } }
+  t.after(() => { backend.run = originalRun })
+  backend.idleMs = async () => 10
+  t.after(() => { delete backend.idleMs })
+
+  const started = Date.now()
+  const result = await sessions.act({ desktop: 'main', command: 'click', params: { x: 10, y: 10, allowTakeover: true } })
+  assert.ok(Date.now() - started >= 100, '应当先等满 inputQuietMaxWaitMs 再放弃')
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'user_active')
+  assert.equal(result.delivery, 'not_delivered')
+  assert.equal(result.retry, 'safe')
+  assert.match(result.detail, /未派发/)
+  assert.equal(ran, 0, '超时拒绝后绝不能派发动作到主桌面')
+})
+
+test('主桌面 launch 只等键盘空闲：用户只动鼠标（idleMs 很小、keyIdleMs 足够）时不被静默期拦住', async (t) => {
+  const { sessions, options } = await makeSessions(t, { inputQuietMs: 300, inputQuietMaxWaitMs: 200 })
+  const backend = mainDesktopBackend(options, undefined)
+  const originalRun = backend.run
+  const originalSupports = backend.supports
+  const calls = []
+  backend.run = async (command, params) => { calls.push({ command, params }); return { ok: true } }
+  backend.supports = () => true
+  t.after(() => { backend.run = originalRun; backend.supports = originalSupports })
+  backend.idleMs = async () => 2
+  backend.keyIdleMs = async () => 99999
+  t.after(() => { delete backend.idleMs; delete backend.keyIdleMs })
+
+  const started = Date.now()
+  const result = await sessions.act({ desktop: 'main', command: 'launch', params: { exe: 'notepad.exe', allowTakeover: true } })
+  assert.ok(Date.now() - started < 150, `launch 不该因鼠标活动等待，实际等了 ${Date.now() - started}ms`)
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].command, 'launch')
+
+  // 反过来：鼠标很久没动（idleMs 很大），但用户正在敲键盘（keyIdleMs 很小），launch 仍被静默期拦下
+  backend.idleMs = async () => 99999
+  backend.keyIdleMs = async () => 5
+  const busy = await sessions.act({ desktop: 'main', command: 'launch', params: { exe: 'notepad.exe', allowTakeover: true } })
+  assert.equal(busy.ok, false)
+  assert.equal(busy.reason, 'user_active')
+  assert.equal(busy.delivery, 'not_delivered')
+  assert.equal(calls.length, 1, '键盘忙被拒的 launch 没有派发')
+})
+
+test('DesktopBackend.keyIdleMs 读 broker 的键盘空闲时间，无键盘输入或钩子未装回 undefined', async () => {
+  let call = 0
+  const client = {
+    connected: false,
+    async open() { client.connected = true },
+    async request(command) {
+      if (command !== 'idle') return { ok: true }
+      call += 1
+      if (call === 1) return { ok: true, hooks: true, idleMs: 20, keyIdleMs: 4500 }
+      if (call === 2) return { ok: true, hooks: true, idleMs: 20, keyIdleMs: -1 }
+      return { ok: true, hooks: false, idleMs: -1, keyIdleMs: -1 }
+    },
+    close() { client.connected = false },
+  }
+  const backend = new DesktopBackend({
+    nativeDir: await mkdtemp(join(tmpdir(), 'pcwork-key-quiet-')),
+    mainDesktopHud: false,
+    brokerClient: () => client,
+    spawnBroker: () => ({ on() {}, unref() {}, kill() {} }),
+  }, undefined)
+  await backend.run('focus', { hwnd: 777 }).catch(() => {})
+  assert.equal(await backend.keyIdleMs(), 4500)
+  assert.equal(await backend.keyIdleMs(), undefined)
+  assert.equal(await backend.keyIdleMs(), undefined)
 })
 
 test('DesktopBackend.idleMs 读 broker 的空闲时间，钩子没装回 undefined', async () => {

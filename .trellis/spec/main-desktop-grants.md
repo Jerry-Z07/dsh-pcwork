@@ -31,7 +31,7 @@
 
 5. **前置闸门拦下的调用不烧次数。**
    `stale` / `stale_snapshot` / `screenshot_required` / `blocked` / `needs_confirmation` / `preempted` /
-   `user_timeout` / `token_revoked` / `token_expired` 走退款；
+`user_timeout` / `user_active` / `token_revoked` / `token_expired` 走退款；
    真正执行过但失败的调用照常计数。
 
 6. **令牌不覆盖四类事。**

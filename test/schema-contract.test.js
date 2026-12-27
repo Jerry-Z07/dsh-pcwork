@@ -169,7 +169,7 @@ test('pcwork_ui 的 UIA 动作与分页参数齐全', () => {
   const tool = tools.get('pcwork_ui')
   assert.deepEqual(
     [...tool.parameters.properties.action.enum].sort(),
-    ['click', 'dblclick', 'focus', 'get', 'probe', 'select', 'set', 'tree', 'wait'],
+    ['click', 'collapse', 'dblclick', 'expand', 'focus', 'get', 'probe', 'restore', 'scrollIntoView', 'select', 'set', 'tree', 'wait'],
   )
   for (const name of ['root', 'since', 'predicate', 'timeoutMs', 'offset', 'limit', 'compact']) {
     assert.ok(tool.parameters.properties[name], `pcwork_ui 缺少参数 ${name}`)
@@ -187,6 +187,18 @@ test('pcwork_snapshot 支持图内裁剪与长边上限，pcwork_input 支持粘
   const input = tools.get('pcwork_input')
   assert.ok(input.parameters.properties.action.enum.includes('paste'))
   assert.equal(input.parameters.properties.restore.type, 'boolean')
+  assert.equal(input.parameters.properties.normalized.type, 'boolean')
+})
+
+test('pcwork_ui 新增的 expand/collapse/scrollIntoView/restore 渲染正常且失败走失败文案', () => {
+  const tool = tools.get('pcwork_ui')
+  for (const action of ['expand', 'collapse', 'scrollIntoView', 'restore']) {
+    const okText = tool.output.render({ action }, { ok: true, mode: action, token: 's1:1', gesture: action, effect: 'changed', elapsedMs: 5 })
+    assert.match(okText[0].text, new RegExp(`pcwork_ui ${action}`))
+    assert.match(okText[0].text, /effect=changed/)
+    const failText = tool.output.render({ action }, { ok: false, reason: 'user_active', detail: '用户仍在输入' })
+    assert.match(failText[0].text, /失败：user_active/)
+  }
 })
 
 test('pcwork_snapshot render 带出 observationId 与 imageScale，不拼 undefined', () => {

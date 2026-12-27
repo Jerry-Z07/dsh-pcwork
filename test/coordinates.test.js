@@ -35,6 +35,21 @@ test('没写 relative 时原样透传，不摘字段', () => {
   assert.equal(result.params, params)
 })
 
+test('normalized: true 等价 relative: true 换算像素并摘掉字段，不与 relative:false 混淆', () => {
+  assert.deepEqual(resolveRelative({ normalized: true, x: 500, y: 500 }, region), {
+    ok: true, params: { x: 500, y: 250 }, applied: true,
+  })
+  assert.deepEqual(resolveRelative({ normalized: true, relative: true, x: 0, y: 0 }, region), {
+    ok: true, params: { x: 0, y: 0 }, applied: true,
+  })
+  const off = resolveRelative({ normalized: false, x: 12, y: 34 }, region)
+  assert.equal(off.applied, false)
+  assert.deepEqual(off.params, { x: 12, y: 34 })
+  const conflict = resolveRelative({ relative: true, normalized: false, x: 1, y: 2 }, region)
+  assert.equal(conflict.ok, false)
+  assert.equal(conflict.reason, 'blocked')
+})
+
 test('写了 relative 但没有坐标时只摘掉这个字段', () => {
   const result = resolveRelative({ relative: true, text: 'hi' }, undefined)
   assert.deepEqual(result, { ok: true, params: { text: 'hi' }, applied: false })

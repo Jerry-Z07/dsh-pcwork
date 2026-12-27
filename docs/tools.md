@@ -106,7 +106,8 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 ### 输入
 
-- 静默期：用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接管独立桌面，回 `awaiting_user`。
+- 静默期：用户刚在桌面上动过键鼠时，`pcwork_input` 的非只读输入先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒）；**等满上限仍有人在动键鼠就回 `user_active` 拒绝本次动作，不往用户输入里硬插**（`delivery: "not_delivered"`、`retry: "safe"`，子代理占用的令牌次数照退）。主桌面启动类动作只等键盘间隙（用户只动鼠标不挡启动），其余输入键盘鼠标都等。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接管独立桌面，回 `awaiting_user`。
+- 千分比坐标：`pcwork_input` 用 `normalized: true`（推荐）或等价的 `relative: true`，`x`/`y`（以及拖拽的 `x1`/`y1`、`x2`/`y2`）按最近一次截取画面的宽高读作 0–999 的千分比，换算后字段本身不进后端；`relative: true` 与 `normalized: false` 同时给会回 `blocked`。
 - 按下与抬起：`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接管（请求协助画面或观看窗口）、会话关闭或会话服务退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
 - 输入法：独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
 - 单实例程序：企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或操作会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
@@ -127,6 +128,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `awaiting_user` | 用户正在画面里操作，等用户脱控或完成后再执行 |
 | `preempted` | 用户接管了桌面，重新观测 |
 | `user_timeout` | 用户没有回来，继续等待或取消 |
+| `user_active` | 用户在桌面上的键鼠输入很密集，静默期等满仍未安静：动作未发出，稍后重试或先征得用户同意 |
 | `handoff_still_blocked` | 用户点了操作完成，但页面仍有障碍；把证据发给用户或再次请求协助 |
 | `handoff_cancelled` | 请求协助被取消，需要时重新发起 |
 | `handoff_transport` | 接管画面断开或读不到页面，重新发起请求协助 |
@@ -138,6 +140,8 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 
 - 效果等待：`pcwork_ui` 动作后的 `effect` 会在 `uiEffectWaitMs`（默认 500 毫秒）内轮询同窗口的树变化：菜单、对话框、页面切换异步落地时会等它出现再判 `changed`，树读不出来（窗口被动作关闭）也算 `changed`；轮询期间节点状态（`ck` / `sel` / `exp` / `rv`）变化同样计入。
 - 升级建议：`pcwork_ui` 的 `click`、`dblclick`、`focus`、`select` 与 `set` 回包可能带 `escalation`。`recommended` 是下一步：`tree` 重新读树，`pixel` 改像素点击，`foreground` 允许前台后重试，`input` 先聚焦再输入，`readback` 先读回状态。没有 `escalation` 表示不需要改路径。
+- 语义展开与滚动：`expand`（展开）与 `collapse`（收起）走 `ExpandCollapsePattern`，幂等（已展开再 `expand` 不翻转）；`expand` 没有该模式时可在可见矩形上回退像素点击，`collapse` 不乱点像素。`scrollIntoView` 走 `ScrollItemPattern.ScrollIntoView()` 把控件滚进可视区（offscreen 节点也直接尝试，不先因 offscreen 拒绝）。`restore` 恢复最小化窗口到普通大小且不抢前台（可只传 `hwnd`，或传窗口元素 `token`）。这四种动作（含 `pcwork_ui_steps`）下一步建议优先 `readback` 读回状态，不建议盲目 `pixel` 二次点击。
+- 部分读取树：读取途中子元素失效或时间预算耗尽导致子列表没读完时，父节点标 `inc: true`（并在 `cut`/`cc` 给可下钻提示），回包带 `hasUnreadableElements: true` 且 `complete: false`，文本行尾显示 `[子项未读全]`。遇到该标记不要断言分支里缺某控件，先重读树或截图确认；部分树不会写进 `since` 增量基线，与完整基线比较时直接回全量（`sinceStatus: "full:unreadable"`），避免把没读到的兄弟误报成已删除。
 
 ## 应用发现
 

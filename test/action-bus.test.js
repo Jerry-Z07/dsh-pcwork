@@ -247,6 +247,43 @@ test('相对坐标按最近一次截取画面的区域换算后再投递', async
   assert.deepEqual(virtual.calls, [{ command: 'click', params: { x: 100, y: 50 + 499 } }])
 })
 
+test('normalized: true 经动作总线换算成像素并摘掉字段后再投递', async () => {
+  const virtual = fakeBackend({
+    shot: () => ({ observation: 'obs-shot', region: { left: 100, top: 50, width: 1000, height: 500 } }),
+  })
+  const result = await busFor({ virtual }).dispatch({
+    command: 'click', params: { normalized: true, x: 500, y: 250 },
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(virtual.calls, [{ command: 'click', params: { x: 600, y: 50 + 125 } }])
+})
+
+test('user_active 原因码登记在 REASON，后端抛同码错误时标 not_delivered 且可安全重试', async () => {
+  assert.equal(REASON.user_active, 'user_active')
+  const virtual = fakeBackend({
+    run: async () => { throw Object.assign(new Error('用户仍在输入'), { code: 'user_active' }) },
+  })
+  const result = await busFor({ virtual }).dispatch({ command: 'type', params: { text: 'a' } })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'user_active')
+  assert.equal(result.delivery, 'not_delivered')
+  assert.equal(result.retry, 'safe')
+})
+
+test('expand/collapse/scrollIntoView/restore 的下一步不建议盲目像素点击翻转状态，优先读回或重读', async () => {
+  const unavailable = fakeBackend({ run: async () => ({ ok: true, mode: 'unavailable', gesture: 'collapse' }) })
+  const refused = await busFor({ virtual: unavailable }).dispatch({ command: 'uiClick', params: { gesture: 'collapse' } })
+  assert.equal(refused.escalation.recommended, 'readback')
+
+  const noChange = fakeBackend({ run: async () => ({ ok: true, mode: 'expand', gesture: 'expand', effect: 'no_change' }) })
+  const unchanged = await busFor({ virtual: noChange }).dispatch({ command: 'uiClick', params: { gesture: 'expand' } })
+  assert.equal(unchanged.escalation.recommended, 'readback')
+
+  const changed = fakeBackend({ run: async () => ({ ok: true, mode: 'expand', gesture: 'expand', effect: 'changed' }) })
+  const ok = await busFor({ virtual: changed }).dispatch({ command: 'uiClick', params: { gesture: 'expand' } })
+  assert.equal('escalation' in ok, false, 'expand 已生效时不该建议额外动作')
+})
+
 test('相对坐标没有画面时回 screenshot_required，且不投递', async () => {
   const virtual = fakeBackend()
   const result = await busFor({ virtual }).dispatch({ command: 'click', params: { relative: true, x: 1, y: 2 } })
