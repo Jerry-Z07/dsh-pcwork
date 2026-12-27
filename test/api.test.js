@@ -67,23 +67,36 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
       calls.push({ saveCredential: password })
       return { ok: true, setup: { state: 'ready' } }
     },
-    controlState: () => ({ ok: true, active: false, control: { holder: 'agent', epoch: 0, lastInputAt: 0 } }),
-    openHandoffWindow: async () => {
-      calls.push({ window: 'open' })
-      return { ok: true, reused: false, state: 'awaiting_user', viewer: { url: 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' } }
-    },
-    beginControl: async (body) => {
-      calls.push({ control: 'begin', body })
-      return { ok: true, active: true }
-    },
-    releaseControl: async () => {
-      calls.push({ control: 'release' })
-      return { ok: true, active: true }
-    },
-    endControl: async () => {
-      calls.push({ control: 'end' })
-      return { ok: true, active: false }
-    },
+    assistState: () => ({ ok: true, requests: overrides.assistRequests ?? [] }),
+    completeAssist: overrides.completeAssist ?? (async (body) => {
+      calls.push({ assist: body.action, id: body.id })
+      return { ok: true }
+    }),
+    openManualAssist: overrides.openManualAssist ?? (async (body) => {
+      calls.push({ assistOpen: body })
+      return {
+        ok: true,
+        reused: false,
+        assist: {
+          id: 'assist-1',
+          ...(body.sessionId === undefined ? {} : { sessionId: body.sessionId }),
+          desktop: 'virtual',
+          target: 'desktop',
+          mode: 'manual',
+          title: '接管独立桌面',
+          message: '',
+          actionLabel: '完成',
+          state: 'pending',
+          createdAt: 1,
+          hasViewer: true,
+        },
+      }
+    }),
+    assistViewer: overrides.assistViewer ?? (async ({ id }) => ({
+      ok: true,
+      id,
+      viewer: { url: 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t' },
+    })),
     setStream: async (patch) => {
       calls.push(patch)
       return { open: true, stream: { alive: true, settings: patch } }
@@ -289,49 +302,84 @@ test('GET /state 在 WebRTC 不可用时把 stream.transport 标成 websocket', 
   }
 })
 
-test('GET /control 与 POST /control 接到会话层', async () => {
+test('GET /assist 与 POST /assist/complete、/assist/skip 接到会话层', async () => {
   const calls = []
-  const { base, close } = await serve(calls)
+  const requests = [{
+    id: 'assist-1', sessionId: 's1', desktop: 'virtual', target: 'browser', mode: 'assist',
+    title: '请登录', message: '登录后点操作完成', actionLabel: '操作完成', state: 'pending', createdAt: 1,
+  }]
+  const { base, close } = await serve(calls, [], undefined, [], undefined, [], { assistRequests: requests })
   try {
-    const state = await fetch(`${base}/pcwork/api/control`)
+    const state = await fetch(`${base}/pcwork/api/assist`)
     assert.equal(state.status, 200)
-    assert.deepEqual(await state.json(), {
-      ok: true,
-      active: false,
-      control: { holder: 'agent', epoch: 0, lastInputAt: 0 },
+    const body = await state.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.requests.length, 1)
+    assert.equal(body.requests[0].title, '请登录')
+    const complete = await fetch(`${base}/pcwork/api/assist/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'assist-1' }),
     })
-    for (const action of ['begin', 'release', 'end']) {
-      const response = await fetch(`${base}/pcwork/api/control`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action }),
-      })
-      assert.equal(response.status, 200, action)
-    }
+    assert.equal(complete.status, 200)
+    const skip = await fetch(`${base}/pcwork/api/assist/skip`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'assist-1' }),
+    })
+    assert.equal(skip.status, 200)
     assert.deepEqual(calls, [
-      { control: 'begin', body: { action: 'begin' } },
-      { control: 'release' },
-      { control: 'end' },
+      { assist: 'complete', id: 'assist-1' },
+      { assist: 'skip', id: 'assist-1' },
     ])
   } finally {
     await close()
   }
 })
 
-test('POST /window 返回接管窗口地址并复用已有窗口', async () => {
+test('POST /assist/complete|skip 透传 sessionId，业务失败按码回 404/403 而不是 200 ok:false', async () => {
+  const seen = []
+  let nextResult = { ok: true }
+  const { base, close } = await serve([], [], undefined, [], undefined, [], {
+    completeAssist: async (body) => { seen.push(body); return nextResult },
+  })
+  try {
+    const post = (subpath, payload) => fetch(`${base}/pcwork/api${subpath}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+
+    const okRes = await post('/assist/complete', { id: 'assist-7', sessionId: 's1' })
+    assert.equal(okRes.status, 200)
+    assert.deepEqual(seen[0], { id: 'assist-7', sessionId: 's1', action: 'complete' })
+
+    nextResult = { ok: false, reason: 'assist_not_found', detail: '没有正在进行的请求协助' }
+    const missing = await post('/assist/skip', { id: '' })
+    assert.equal(missing.status, 404)
+    assert.equal((await missing.json()).error.code, 'assist_not_found')
+
+    nextResult = { ok: false, reason: 'assist_forbidden', detail: '只能由发起这条请求的对话完成或跳过' }
+    const wrongSession = await post('/assist/skip', { id: 'assist-7', sessionId: 's2' })
+    assert.equal(wrongSession.status, 403)
+    assert.equal((await wrongSession.json()).error.code, 'assist_forbidden')
+  } finally {
+    await close()
+  }
+})
+
+test('POST /assist/open 建手动接管并回带画面地址', async () => {
   const calls = []
   const { base, close } = await serve(calls)
   try {
-    const response = await fetch(`${base}/pcwork/api/window`, { method: 'POST' })
+    const response = await fetch(`${base}/pcwork/api/assist/open?session=s1`, { method: 'POST' })
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      ok: true,
-      reused: false,
-      url: 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t',
-      mirror: '',
-      state: 'awaiting_user',
-    })
-    assert.deepEqual(calls, [{ window: 'open' }])
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.assist.id, 'assist-1')
+    assert.equal(body.assist.sessionId, 's1')
+    assert.equal(body.assist.viewer.url, 'http://127.0.0.1:1/pcwork/preview/viewer/?ticket=t')
+    assert.deepEqual(calls, [{ assistOpen: { sessionId: 's1' } }])
   } finally {
     await close()
   }
@@ -400,7 +448,7 @@ test('GET /preview 回预览页地址，由插件层算好', async () => {
   }
 })
 
-test('GET /preview 与 POST /window 同时给出镜像地址，内置浏览器才打得开', async () => {
+test('GET /preview 与 POST /assist/open 同时给出镜像地址，内置浏览器才打得开', async () => {
   const calls = []
   const mirrorUrl = () => 'http://127.0.0.1:2'
   const entry = 'http://127.0.0.1:1/?token=t#pcwork-open=' + encodeURIComponent('http://127.0.0.1:1/pcwork/preview/?k=abc')
@@ -409,8 +457,58 @@ test('GET /preview 与 POST /window 同时给出镜像地址，内置浏览器�
     const preview = await (await fetch(`${base}/pcwork/api/preview`)).json()
     assert.equal(preview.url, entry)
     assert.equal(preview.mirror, `http://127.0.0.1:2/pcwork/preview/enter?k=${'k'.repeat(32)}&to=${encodeURIComponent('/pcwork/preview/?k=abc')}`)
-    const window = await (await fetch(`${base}/pcwork/api/window`, { method: 'POST' })).json()
-    assert.equal(window.mirror, `http://127.0.0.1:2/pcwork/preview/enter?k=${'k'.repeat(32)}&to=${encodeURIComponent('/pcwork/preview/viewer/?ticket=t')}`)
+    const opened = await (await fetch(`${base}/pcwork/api/assist/open`, { method: 'POST' })).json()
+    assert.equal(opened.assist.viewer.mirror, `http://127.0.0.1:2/pcwork/preview/enter?k=${'k'.repeat(32)}&to=${encodeURIComponent('/pcwork/preview/viewer/?ticket=t')}`)
+    const pulled = await (await fetch(`${base}/pcwork/api/assist/${opened.assist.id}/viewer?session=s1`)).json()
+    assert.deepEqual(pulled.viewer, opened.assist.viewer, '/assist/:id/viewer 与 /assist/open 返回完全一致的 viewer+mirror')
+  } finally {
+    await close()
+  }
+})
+
+test('GET /assist 防御性剥掉 viewer；GET /assist/:id/viewer 归属拒绝 403/404 与坏 URI 处理', async () => {
+  const calls = []
+  const leaky = [{ id: 'assist-1', sessionId: 's1', title: '标题', hasViewer: true, viewer: { url: 'http://x/?ticket=secret' } }]
+  let viewerReply = { ok: false, reason: 'assist_forbidden', detail: '只能由发起这条请求的对话获取接管画面' }
+  const seen = []
+  const { base, close } = await serve(calls, [], undefined, [], undefined, [], {
+    assistRequests: leaky,
+    assistViewer: async (query) => { seen.push(query); return viewerReply },
+  })
+  try {
+    const list = await (await fetch(`${base}/pcwork/api/assist`)).json()
+    assert.equal(list.requests[0].viewer, undefined, '即使底层 assistState 混入 viewer，HTTP /assist 也剥掉')
+    assert.ok(!JSON.stringify(list).includes('ticket='))
+
+    const forbidden = await fetch(`${base}/pcwork/api/assist/assist-1/viewer?session=s2`)
+    assert.equal(forbidden.status, 403)
+    assert.equal((await forbidden.json()).error.code, 'assist_forbidden')
+    assert.deepEqual(seen[0], { id: 'assist-1', sessionId: 's2' })
+
+    viewerReply = { ok: false, reason: 'assist_not_found', detail: '没有正在进行的接管画面' }
+    const missing = await fetch(`${base}/pcwork/api/assist/assist-1/viewer?session=s1`)
+    assert.equal(missing.status, 404)
+    assert.equal((await missing.json()).error.code, 'assist_not_found')
+
+    const badUri = await fetch(`${base}/pcwork/api/assist/%E0%A4%A/viewer?session=s1`)
+    assert.equal(badUri.status, 404)
+    assert.equal((await badUri.json()).error.code, 'assist_not_found')
+
+    const wrongMethod = await fetch(`${base}/pcwork/api/assist/assist-1/viewer`, { method: 'POST' })
+    assert.equal(wrongMethod.status, 405)
+  } finally {
+    await close()
+  }
+})
+
+test('POST /assist/open 遇到 busy 或跨会话 viewer 拒绝时回 409 / 403 而不是 200 ok:false', async () => {
+  const { base, close } = await serve([], [], undefined, [], undefined, [], {
+    openManualAssist: async () => ({ ok: false, desktop: 'virtual', reason: 'handoff_busy', detail: '这块桌面正在处理其它对话的请求协助' }),
+  })
+  try {
+    const response = await fetch(`${base}/pcwork/api/assist/open?session=s2`, { method: 'POST' })
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).error.code, 'handoff_busy')
   } finally {
     await close()
   }

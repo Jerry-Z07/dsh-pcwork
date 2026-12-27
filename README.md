@@ -5,7 +5,7 @@
   <p>
     <a href="https://github.com/Jerry-Z07/dsh-pcwork"><img src="https://img.shields.io/badge/GitHub-Jerry--Z07%2Fdsh--pcwork-181717?logo=github" alt="GitHub"></a>
     <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white" alt="Windows 10 或 11">
-    <img src="https://img.shields.io/badge/DSH-%5E0.3.0--rc.1-5b8def" alt="DSH ^0.3.0-rc.1">
+    <img src="https://img.shields.io/badge/DSH-0.3.0--rc.1%20%7C%200.4.0--rc.1-5b8def" alt="DSH ^0.3.0-rc.1 或 ^0.4.0-rc.1">
     <img src="https://img.shields.io/badge/Node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=nodedotjs&logoColor=white" alt="Node.js ^24.22.3 或 >=26.13.1">
     <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0">
     <a href="https://dsh-plugin.org/plugins/jerry-z07/dsh-pcwork"><img src="https://dsh-plugin.org/badges/listed.svg" alt="Listed on dsh-plugin.org"></a>
@@ -18,9 +18,9 @@
 
 | 隔离 | 真实 | 可查看 |
 | --- | --- | --- |
-| 独立 Windows 会话、剪贴板与浏览器，和主桌面分开 | 真实键鼠、UIA 与 CDP，按任务选择通道 | 侧栏面板、画中画与接管窗口，随时查看或接管 Agent 的桌面 |
+| 独立 Windows 会话、剪贴板与浏览器，和主桌面分开 | 真实键鼠、UIA 与 CDP，按任务选择通道 | 侧栏面板、画中画与请求协助，随时查看或接管 Agent 的桌面 |
 
-适合运行只支持 Windows 桌面程序的流程、网页登录与用户接管、跨应用操作，以及需要人机接力的任务。
+适合运行只支持 Windows 桌面程序的流程、网页登录与请求用户协助、跨应用操作，以及需要人机接力的任务。
 
 <details>
 <summary>架构与数据流</summary>
@@ -50,7 +50,7 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 | 项目 | 要求 |
 | --- | --- |
 | 系统 | Windows 10 或 Windows 11 |
-| DSH | `^0.3.0-rc.1` |
+| DSH | `^0.3.0-rc.1` 或 `^0.4.0-rc.1`（含 0.4.x 正式版） |
 | Node.js | `^24.22.3` 或 `>=26.13.1` |
 | 首次安装 | 一次 UAC，一次当前 Windows 账户的密码输入 |
 
@@ -120,26 +120,27 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令与等界面不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与分路截断。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | CDP 模式打开、关闭、查看或交给用户操作；扩展模式支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
-| `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
+| `pcwork_browser` | CDP 模式打开、关闭、查看浏览器，或请求用户协助处理登录、验证码；扩展模式支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
+| `pcwork_handoff` | 请求用户协助操作整块独立桌面，支持 `handoff` 与 `cancel`；用户点「操作完成」或「跳过」后返回结果。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
 | `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
 | `pcwork_grant` | 签发、查看、撤销主桌面授权，或收回「记住」的表态。 |
 | `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
 | `pcwork_preview` | 返回实时预览地址。 |
-| `pcwork_viewer` | 在主桌面打开原生观看端窗口，画面直连独立桌面；输入与剪贴板经插件投递。窗口模式下先在对话里请你确认，理由取 `reason`。 |
+| `pcwork_viewer` | 在主桌面打开原生观看端窗口，画面直连独立桌面；输入与剪贴板经插件投递。窗口模式下先在对话里请求协助，同意后直接开窗，理由取 `reason`。 |
 
 完整的参数、回包、原因码、通道选择与主桌面规则见 [工具与通道](docs/tools.md)。
 
 ## 界面
 
-PCWork 在 Web GUI 右侧提供侧栏面板、画中画、接管窗口和状态牌。
+PCWork 在 Web GUI 右侧提供侧栏面板、画中画、请求协助卡片与接管画面。
 
-- 侧栏面板：预览、状态与开关；点击「打开接管窗口」或双击预览画面即可打开接管窗口。
-- 接管窗口：Agent 请求开窗时在对话里弹出请求，点「打开接管窗口」打开窗口进行接管。
+- 请求协助：Agent 需要你登录、过验证码或操作桌面时，在对话底部显示「请求协助」卡片，带上标题与说明，按钮是「跳过」和「操作完成」。
+- 网页模式：右侧打开「请求协助」标签页，顶部提示条有标题、「操作完成」与关闭按钮；画面全幅铺满，点画面接管，`Ctrl+Alt` 脱控。
+- 窗口模式：点卡片上的「打开接管窗口」后直接打开原生观看端窗口，顶部有同一套提示条与操作。
+- 侧栏面板：预览、状态与开关；点击「打开接管窗口」或双击预览画面进入同一个接管画面。
 - 画中画：独立桌面和无头浏览器的只读画面。
-- 接管页：网页登录、验证码或整块桌面交给用户操作。
 - 状态牌：独立桌面右上角显示归属、时长、空闲倒计时与等待队列。
 
 完整说明见 [界面](docs/interface.md)。

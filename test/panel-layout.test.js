@@ -28,7 +28,9 @@ function renderPanel({ state = null, busy = null, opens = [], requests = [], blo
     globals: {
       fetch: async (url) => {
         requests.push(url)
-        if (url.endsWith('/window')) return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, url: windowUrl }) }
+        if (url.endsWith('/assist/open')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, assist: { id: 'assist-1', viewer: { url: windowUrl } } }) }
+        }
         if (url.endsWith('/viewer')) return { ok: true, status: 200, json: async () => ({ ok: true, open: true }) }
         if (preview.error !== undefined) {
           return { ok: false, status: 503, json: async () => ({ error: { code: 'preview_unavailable', message: preview.error } }) }
@@ -278,14 +280,14 @@ test('打开预览页另开一页，地址由面板 API 给出', async () => {
   assert.equal(opens[0].location.href, 'http://127.0.0.1:1/pcwork/preview/')
 })
 
-test('打开接管窗口先占位，再向 /window 要地址', async () => {
+test('打开接管窗口向 /assist/open 建手动接管，没有右栏时退回独立窗口', async () => {
   const opens = []
   const requests = []
   const tree = renderPanel({ state: OPEN_STATE, opens, requests })
   const button = buttonNamed(tree, '打开接管窗口')
   assert.ok(button, '打开接管窗口按钮要在')
   await button.props.onClick()
-  assert.deepEqual(requests, ['/pcwork/api/window'], '接管窗口地址由面板 API 给出')
+  assert.deepEqual(requests, ['/pcwork/api/assist/open'], '接管画面地址由面板 API 给出')
   assert.equal(opens.length, 1)
   assert.equal(opens[0].target, 'pcwork-handoff', '固定窗口名便于复用')
   assert.equal(opens[0].opener, null, '新窗口拿不到 opener')

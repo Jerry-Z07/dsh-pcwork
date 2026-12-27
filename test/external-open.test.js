@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { externalOpenUrl, isDesktopHost } from '../lib/external-open.js'
-import { hostEntryUrl, registerHostEntry } from '../lib/host-entry.js'
+import { collectHostEntryUrl, hostEntryUrl, registerHostEntry } from '../lib/host-entry.js'
 
 /** Desktop 的 Host 进程是 Electron 的 Node 模式；测试进程是普通 Node，临时补上字段 */
 function asDesktop(run) {
@@ -23,6 +23,76 @@ function fakeContext({ origin = 'http://127.0.0.1:4321' } = {}) {
     },
   }
 }
+
+/** 模拟 Cordis 同步 emit：按注册顺序逐个调用监听器，调用期间 entries 是同一个可变数组 */
+function makeEntryBus() {
+  const listeners = []
+  return {
+    listeners,
+    on(event, fn) { if (event === 'webserver/entry-url') listeners.push(fn) },
+    emit(target, event, baseUrl, entries) {
+      assert.equal(target, this.webServer)
+      assert.equal(event, 'webserver/entry-url')
+      for (const fn of [...listeners]) fn(baseUrl, entries)
+    },
+    webServer: { getOrigin: () => 'http://127.0.0.1:4321' },
+  }
+}
+
+test('collectHostEntryUrl：错过一次性公告后主动 emit 收集到 launch token，与 PCWork 监听器先后顺序无关', () => {
+  for (const pcworkFirst of [true, false]) {
+    const origin = `http://127.0.0.1:${pcworkFirst ? '54321' : '54322'}`
+    const bus = makeEntryBus()
+    const ctx = {
+      webServer: bus.webServer,
+      get: (name) => (name === 'webServer' ? bus.webServer : undefined),
+      on: (event, fn) => bus.on(event, fn),
+      emit: (target, event, baseUrl, entries) => bus.emit(target, event, baseUrl, entries),
+    }
+    // 宿主一次性公告发生在 PCWork 加载之前：registerHostEntry 当时不在场，缓存仍是 null
+    const tokenListener = (_baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${origin}/?token=launch-fresh`, open: true })
+    }
+    if (pcworkFirst) {
+      registerHostEntry(ctx)
+      bus.listeners.push(tokenListener)
+    } else {
+      bus.listeners.push(tokenListener)
+      registerHostEntry(ctx)
+    }
+    assert.equal(hostEntryUrl(origin), '', '错过启动公告时被动缓存为空')
+
+    const collected = collectHostEntryUrl(ctx, origin)
+    assert.equal(collected, `${origin}/?token=launch-fresh`, `pcworkFirst=${pcworkFirst} 时也要拿到 token 入口`)
+    assert.equal(hostEntryUrl(origin), collected, '主动收集结果同时写入缓存')
+
+    // 连被动监听器顺序恰好排在 token 监听器前面导致缓存被空 entries 清掉时，collect 仍能取回完整 entries
+    bus.emit(bus.webServer, 'webserver/entry-url', origin, [])
+    assert.equal(collectHostEntryUrl(ctx, origin), `${origin}/?token=launch-fresh`)
+  }
+})
+
+test('externalOpenUrl：Desktop 下被动缓存为空时通过主动 collectHostEntryUrl 自愈', () => {
+  const origin = 'http://127.0.0.1:54323'
+  const bus = makeEntryBus()
+  bus.webServer.getOrigin = () => origin
+  const ctx = {
+    get(name) { return name === 'webServer' ? bus.webServer : undefined },
+    webServer: bus.webServer,
+    on: (event, fn) => bus.on(event, fn),
+    emit: (target, event, baseUrl, entries) => {
+      assert.equal(target, bus.webServer)
+      for (const fn of bus.listeners) fn(baseUrl, entries)
+    },
+  }
+  registerHostEntry(ctx)
+  bus.listeners.push((_baseUrl, entries) => {
+    entries.push({ label: 'dsh web', url: `${origin}/?token=self-heal`, open: true })
+  })
+  const url = `${origin}/pcwork/preview/viewer/?ticket=abc`
+  const wrapped = asDesktop(() => externalOpenUrl(ctx, url))
+  assert.equal(wrapped, `${origin}/?token=self-heal#pcwork-open=${encodeURIComponent(url)}`)
+})
 
 /** 广播一次宿主入口地址事件，entries 原样交给订阅方 */
 function announce(baseUrl, entries) {

@@ -186,7 +186,7 @@ Invoke-Native "cl.exe" ($clArgs + @(
   "native\viewer\viewer.cpp", "native\viewer\h264_decoder.cpp",
   "/Fo:$OutDir\",
   "/Fe:$OutDir\pcwork-viewer.exe",
-  "/link", "/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"
+  "/link", "/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup"
 ) + @("d3d11.lib", "dxgi.lib", "user32.lib", "gdi32.lib", "ole32.lib", "windowscodecs.lib", "mfplat.lib", "mfuuid.lib", "strmiids.lib"))
 
 Invoke-Native "cl.exe" ($clArgs + @(

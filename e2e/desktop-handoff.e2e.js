@@ -106,13 +106,17 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   assert.equal(status.open, true)
   assert.ok(status.sessionId > 0, `sessionId 应大于 0：${status.sessionId}`)
 
-  const handed = await sessions.handoffDesktop({ desktop: 'virtual' })
-  assert.equal(handed.ok, true, `交接没起来：${JSON.stringify(handed)}`)
-  assert.equal(handed.state, 'awaiting_user')
-  assert.match(handed.viewer.url, /\/viewer\/\?ticket=/)
+  // 请求协助是阻塞调用：先在后台发起，再从 assistState 里取请求与接管画面地址
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请操作桌面', message: '完成后点操作完成' })
+  let request
+  await waitFor(() => {
+    request = sessions.assistState().requests.find((item) => item.target === 'desktop')
+    return request !== undefined
+  }, 15_000, '请求协助登记')
+  assert.match(request.viewer.url, /\/viewer\/\?ticket=/)
 
   // 一条票据对应一个 RemoteSession：直接接上假观看端，跳过 HTTP 与鉴权（那是宿主的事）
-  const remote = sessions.viewerSession(new URL(handed.viewer.url).searchParams.get('ticket'))
+  const remote = sessions.viewerSession(new URL(request.viewer.url).searchParams.get('ticket'))
   assert.ok(remote, '票据没换到观看会话')
   const viewer = fakeViewer()
   remote.attachViewer(viewer)
@@ -158,11 +162,12 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
   fresh.deliver({ type: 'release' })
   await waitFor(() => remote.inputCount.pointer === 1, 5_000, '指针落到输入汇')
 
-  // 用户点「完成」：先 release 再 done，与接管页一致
+  // 用户点「操作完成」：先 release 再 done，与接管页一致
   fresh.deliver({ type: 'release' })
   fresh.deliver({ type: 'done' })
-  const resumed = await sessions.resumeHandoff({ desktop: 'virtual', timeoutMs: 15_000 })
-  assert.equal(resumed.ok, true, `resume 失败：${JSON.stringify(resumed)}`)
+  const resumed = await pending
+  assert.equal(resumed.ok, true, `请求协助失败：${JSON.stringify(resumed)}`)
+  assert.equal(resumed.status, 'completed')
   assert.equal(resumed.state, 'done')
   assert.match(resumed.observation, /^\d+-\d+-/)
 

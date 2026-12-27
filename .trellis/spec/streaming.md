@@ -1,6 +1,6 @@
 # 预览流与 WebRTC
 
-适用范围：`lib/stream.js`、`lib/stream-probe.js`、`lib/webrtc.js`、`lib/remote-viewer.js` 的接管页、`native/encode/stream_server.cpp`、`native/viewer/`。结论日期 2026-12-13。
+适用范围：`lib/stream.js`、`lib/stream-probe.js`、`lib/webrtc.js`、`lib/remote-viewer.js` 的请求协助画面、`native/encode/stream_server.cpp`、`native/viewer/`。结论日期 2026-12-13。
 
 ## 硬规则
 

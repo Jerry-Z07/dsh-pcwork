@@ -11,6 +11,10 @@ import { SessionManager } from '../lib/session.js'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { packageRoot } from '../test-support/harness.js'
+import { createServer } from 'node:http'
+import { createApiHandler } from '../lib/api.js'
+import { WsConnection } from '../lib/ws.js'
+import { registerUiTools } from '../lib/tools-ui.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -18,6 +22,7 @@ process.env.PCWORK_NO_STAGE = '1'
 function fakeStream({ codec = 'h264' } = {}) {
   const stream = {
     codec,
+    alive: true,
     listeners: [],
     subscribe(listener) {
       stream.listeners.push(listener)
@@ -341,7 +346,7 @@ function stubCtx(extra = {}) {
   }
 }
 
-async function makeSessions(t, overrides = {}) {
+async function makeSessions(t, overrides = {}, deps = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-desktop-handoff-'))
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
@@ -352,71 +357,121 @@ async function makeSessions(t, overrides = {}) {
     ...overrides,
   }))
   const ctx = stubCtx({ webServer: { getOrigin: () => 'http://127.0.0.1:1145' } })
-  const sessions = new SessionManager(ctx, options)
+  const sessions = new SessionManager(ctx, options, deps)
   t.after(async () => { await sessions.dispose?.().catch(() => {}) })
   return sessions
 }
 
-/** 假的接管会话：只带 resume 用得到的成员，不连 socket */
-function fakeDesktopViewer(t, { settled = Promise.resolve({ reason: 'done' }) } = {}) {
-  return {
+/** 等一轮微任务，让 handoffDesktop / openViewer 把请求登记进 assistState */
+function tick() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function fakeSidecar() {
+  return { closed: false, sessionId: 42, onExit: () => () => {} }
+}
+
+function makeRemoteFactory() {
+  return (init) => new RemoteSession({
+    ...init,
+    randomBytes: () => Buffer.alloc(32, 9),
+    ticketTtlMs: 60_000,
+    reconnectGraceMs: 20,
+  })
+}
+
+test('请求协助：整块桌面走阻塞式请求，期间动作回 awaiting_user，完成后恢复', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请操作桌面', message: '完成后点操作完成' })
+  await tick()
+  const state = sessions.assistState()
+  assert.equal(state.requests.length, 1)
+  const request = state.requests[0]
+  assert.equal(request.target, 'desktop')
+  assert.equal(request.title, '请操作桌面')
+  assert.equal(request.message, '完成后点操作完成')
+  assert.equal(request.actionLabel, '操作完成')
+  assert.equal(request.viewer, undefined, 'assistState 元数据不带 viewer 活票据')
+  assert.equal(request.hasViewer, true)
+  assert.ok(!JSON.stringify(state).includes('ticket='), 'assistState 不得泄漏票据')
+  const ownViewer = sessions.assistViewer({ id: request.id })
+  assert.equal(ownViewer.ok, true)
+  assert.match(ownViewer.viewer.url, /\/viewer\/\?ticket=/)
+  const click = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 1, y: 1 } })
+  assert.equal(click.ok, false)
+  assert.equal(click.reason, 'awaiting_user')
+  await sessions.completeAssist({ id: request.id, action: 'complete' })
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 'completed')
+  assert.equal(result.state, 'done')
+  assert.match(result.observation, /^0-/)
+  assert.equal(sessions.assistState().requests.length, 0)
+  const after = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 1, y: 1 } })
+  assert.notEqual(after.reason, 'awaiting_user')
+})
+
+test('请求协助：用户跳过时回 skipped，不把障碍当完成', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请操作桌面' })
+  await tick()
+  const request = sessions.assistState().requests[0]
+  await sessions.completeAssist({ id: request.id, action: 'skip' })
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 'skipped')
+  assert.match(result.detail, /跳过/)
+})
+
+test('请求协助：同一桌面同时只允许一条，可取消', async (t) => {
+  const sessions = await makeSessions(t)
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请操作桌面' })
+  await tick()
+  const busy = await sessions.handoffDesktop({ desktop: 'virtual' })
+  assert.equal(busy.ok, false)
+  assert.equal(busy.reason, 'handoff_busy')
+  assert.equal(busy.assist?.viewer, undefined, '工具 busy 回包不能带接管画面地址')
+  assert.ok(!JSON.stringify(busy).includes('ticket='), '工具 busy 回包不能带票据')
+  const cancelled = await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop' })
+  assert.equal(cancelled.ok, true)
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'handoff_cancelled')
+})
+
+test('请求协助：预览流断开按传输失败收尾并摘掉请求', async (t) => {
+  let settleTransport
+  const fakeViewer = {
     desktop: 'virtual',
-    target: { desktop: 'virtual', kind: 'desktop' },
+    target: { desktop: 'virtual', kind: 'desktop', mode: 'assist' },
     control: { holder: 'user', epoch: 1, lastInputAt: 0 },
     ticket: 'ticket-desktop',
     state: 'active',
-    settled,
-    expiresAt: Date.now() + 600_000,
+    expiresAt: Date.now() + 60_000,
+    settled: new Promise((resolve) => { settleTransport = resolve }),
     viewerUrl: (origin, route) => `${origin}${route}/viewer/?ticket=ticket-desktop`,
     authenticate: () => true,
     end: async () => {},
   }
-}
-
-function fakeCaptureViewer() {
-  return {
-    desktop: 'virtual',
-    target: { desktop: 'virtual', kind: 'desktop', mode: 'capture' },
-    control: { holder: 'user', epoch: 1, lastInputAt: 0 },
-    ticket: 'ticket-capture',
-    state: 'active',
-    inputOnly: true,
-    settled: Promise.resolve({ reason: 'done' }),
-    expiresAt: Date.now() + 600_000,
-    viewerUrl: (origin, route) => `${origin}${route}/viewer/?ticket=ticket-capture`,
-    authenticate: () => true,
-    beginControl() { return this.control },
-    releaseControl() { return { holder: 'agent', epoch: 2, lastInputAt: 0 } },
-    end: async () => {},
-  }
-}
-
-test('面板捕获：controlState 给出票据，用户持有期间 exec 不执行', async (t) => {
-  const sessions = await makeSessions(t)
-  assert.equal(sessions.controlState().active, false)
-  sessions.registerViewer(fakeCaptureViewer())
-  const state = sessions.controlState()
-  assert.equal(state.active, true)
-  assert.equal(state.viewer.ticket, 'ticket-capture')
-  assert.equal(state.control.holder, 'user')
-  const result = await sessions.exec({ command: 'echo hi' })
-  assert.equal(result.kind, 'terminal')
-  assert.equal(result.exitCode, 1)
-  assert.match(result.note, /用户操作/)
-})
-
-test('面板捕获不参与整块接管的 resume / cancel，整块接管也避让', async (t) => {
-  const sessions = await makeSessions(t)
-  sessions.registerViewer(fakeCaptureViewer())
-  const resumed = await sessions.resumeHandoff({ desktop: 'virtual' })
-  assert.equal(resumed.reason, 'handoff_not_ready')
-  const cancelled = await sessions.cancelHandoffDesktop({ desktop: 'virtual' })
-  assert.equal(cancelled.state, 'idle')
-  assert.equal(sessions.controlState().active, true)
-  const handoff = await sessions.handoffDesktop({ desktop: 'virtual' })
-  assert.equal(handoff.ok, false)
-  assert.equal(handoff.reason, 'handoff_busy')
-  assert.match(handoff.detail, /面板/)
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: () => fakeViewer,
+  })
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请操作桌面' })
+  await tick()
+  assert.equal(sessions.assistState().requests.length, 1)
+  settleTransport({ reason: 'transport' })
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'handoff_transport')
+  assert.equal(sessions.assistState().requests.length, 0)
+  assert.equal(sessions.viewerSession(fakeViewer.ticket), undefined)
 })
 
 test('主桌面不走桌面接管：回 handoff_unsupported 并指向 pcwork_wait', async (t) => {
@@ -427,67 +482,535 @@ test('主桌面不走桌面接管：回 handoff_unsupported 并指向 pcwork_wai
   assert.match(result.detail, /pcwork_wait/)
 })
 
-test('交接期间 Agent 的动作回 awaiting_user，snapshot 照常走，resume 后恢复', async (t) => {
-  const sessions = await makeSessions(t)
-  const viewer = fakeDesktopViewer(t)
-  sessions.registerViewer(viewer)
-  const click = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 1, y: 1 } })
-  assert.equal(click.ok, false)
-  assert.equal(click.reason, 'awaiting_user')
-  const shot = await sessions.act({ desktop: 'virtual', command: 'snapshot' })
-  assert.notEqual(shot.reason, 'awaiting_user')
-  const resumed = await sessions.resumeHandoff({ desktop: 'virtual' })
-  assert.equal(resumed.ok, true)
-  assert.equal(resumed.state, 'done')
-  assert.match(resumed.observation, /^0-/)
-  const after = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 1, y: 1 } })
-  assert.notEqual(after.reason, 'awaiting_user')
-})
-
-test('resume 太早回 pending：接管页还没连上', async (t) => {
-  const sessions = await makeSessions(t)
-  const viewer = { ...fakeDesktopViewer(t), state: 'waiting', settled: new Promise(() => {}) }
-  sessions.registerViewer(viewer)
-  const result = await sessions.resumeHandoff({ desktop: 'virtual' })
-  assert.equal(result.ok, true)
-  assert.equal(result.pending, true)
-  assert.equal(result.state, 'awaiting_user')
-})
-
-test('接管页以传输失败收尾：resume 回 handoff_transport 并摘掉票据', async (t) => {
-  const sessions = await makeSessions(t)
-  const viewer = fakeDesktopViewer(t, { settled: Promise.resolve({ reason: 'transport' }) })
-  sessions.registerViewer(viewer)
-  const result = await sessions.resumeHandoff({ desktop: 'virtual' })
+test('窗口模式：开观看端先出请求协助卡片，用户跳过时不强行开窗', async (t) => {
+  const sessions = await makeSessions(t, {}, { sidecar: fakeSidecar() })
+  const pending = sessions.openViewer({
+    agent: { id: 's1', session: { header: { id: 's1', origin: 'root' } } },
+    reason: '需要你确认',
+    sessionId: 's1',
+  })
+  await tick()
+  const request = sessions.assistState().requests[0]
+  assert.equal(request.mode, 'viewer')
+  assert.equal(request.title, '打开接管窗口')
+  assert.equal(request.message, '需要你确认')
+  assert.equal(request.actionLabel, '打开接管窗口')
+  await sessions.completeAssist({ id: request.id, action: 'skip', sessionId: 's1' })
+  const result = await pending
   assert.equal(result.ok, false)
-  assert.equal(result.reason, 'handoff_transport')
-  assert.equal(sessions.viewerSession(viewer.ticket), undefined)
+  assert.equal(result.status, 'skipped')
+  assert.equal(result.reason, 'user_skipped')
 })
 
-test('桌面接管与浏览器接管按 kind 分表：各自 resume 只认自己那个', async (t) => {
-  const sessions = await makeSessions(t)
-  const desktopViewer = fakeDesktopViewer(t)
-  const browserViewer = {
-    ...fakeDesktopViewer(t),
-    ticket: 'ticket-browser',
-    target: { desktop: 'virtual', kind: 'browser', port: 9333, urlContains: null },
+test('请求协助完成/跳过：必须给明确 id 且属于发起对话，不能省略 id 或跨对话代点', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请登录' }, { sessionId: 'session-A' })
+  await tick()
+  const request = sessions.assistState().requests[0]
+  assert.equal(request.sessionId, 'session-A')
+
+  const noId = await sessions.completeAssist({ action: 'skip' })
+  assert.equal(noId.ok, false)
+  assert.equal(noId.reason, 'assist_not_found')
+  assert.equal(sessions.assistState().requests.length, 1, '省略 id 不能把进行中的请求结算掉')
+
+  const other = await sessions.completeAssist({ id: request.id, action: 'skip', sessionId: 'session-B' })
+  assert.equal(other.ok, false)
+  assert.equal(other.reason, 'assist_forbidden')
+  assert.equal(sessions.assistState().requests.length, 1, '别的对话不能替它跳过')
+
+  const own = await sessions.completeAssist({ id: request.id, action: 'skip', sessionId: 'session-A' })
+  assert.equal(own.ok, true)
+  const result = await pending
+  assert.equal(result.status, 'skipped')
+  const again = await sessions.completeAssist({ id: request.id, action: 'complete', sessionId: 'session-A' })
+  assert.equal(again.ok, false)
+  assert.equal(again.reason, 'assist_not_found')
+})
+
+test('请求协助读侧隔离：assistState 不含活票据，assistViewer 按会话归属放行或拒绝', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请登录' }, { sessionId: 'session-A' })
+  await tick()
+  const request = sessions.assistState().requests[0]
+  assert.equal(request.sessionId, 'session-A')
+  assert.equal(request.hasViewer, true)
+  assert.equal(request.viewer, undefined)
+  assert.ok(!JSON.stringify(sessions.assistState()).includes('ticket='))
+
+  const cross = sessions.assistViewer({ id: request.id, sessionId: 'session-B' })
+  assert.equal(cross.ok, false)
+  assert.equal(cross.reason, 'assist_forbidden')
+  assert.ok(!JSON.stringify(cross).includes('ticket='), '403 回包也不能夹带 viewer 地址')
+  assert.equal(sessions.assistViewer({ id: request.id }).reason, 'assist_forbidden')
+  assert.equal(sessions.assistViewer({ id: 'assist-does-not-exist', sessionId: 'session-A' }).reason, 'assist_not_found')
+  assert.equal(sessions.assistViewer({ id: '', sessionId: 'session-A' }).reason, 'assist_not_found')
+
+  const own = sessions.assistViewer({ id: request.id, sessionId: 'session-A' })
+  assert.equal(own.ok, true)
+  assert.match(own.viewer.url, /\/viewer\/\?ticket=/)
+
+  const wrongComplete = await sessions.completeAssist({ id: request.id, action: 'complete', sessionId: 'session-B' })
+  assert.equal(wrongComplete.reason, 'assist_forbidden')
+  await sessions.completeAssist({ id: request.id, action: 'complete', sessionId: 'session-A' })
+  assert.equal((await pending).status, 'completed')
+  assert.equal(sessions.assistViewer({ id: request.id, sessionId: 'session-A' }).reason, 'assist_not_found', '结算后 viewer 接口不再给已失效的票')
+})
+
+test('cancelAssist：按会话归属与目标过滤，批量取消同会话匹配项，不能取消其它对话', async (t) => {
+  const sessions = await makeSessions(t, { browserMode: 'extension', previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  sessions.browserExt = { async perform() { return {} } }
+  const pendingBrowserA = sessions.handoff({ desktop: 'virtual', title: 'A 的浏览器协助' }, 'session-A', { sessionId: 'session-A' })
+  const pendingDesktopA = sessions.handoffDesktop({ desktop: 'virtual', title: 'A 的桌面协助' }, { sessionId: 'session-A' })
+  await tick()
+  assert.equal(sessions.assistState().requests.length, 2, '同桌面 browser 与 desktop 目标按 spec 允许并存')
+
+  const wrongOwner = await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop', sessionId: 'session-B' })
+  assert.equal(wrongOwner.state, 'idle')
+  assert.equal(sessions.assistState().requests.length, 2, 'B 取消不到 A 的请求')
+
+  const cancelBrowserOnly = await sessions.cancelAssist({ desktop: 'virtual', target: 'browser', sessionId: 'session-A' })
+  assert.equal(cancelBrowserOnly.state, 'done')
+  assert.equal(cancelBrowserOnly.cancelled, 1)
+  assert.equal((await pendingBrowserA).reason, 'handoff_cancelled')
+  assert.equal(sessions.assistState().requests.length, 1, '只取消 browser 时 desktop 请求保留')
+
+  const cancelAllForA = await sessions.cancelAssist({ desktop: 'virtual', sessionId: 'session-A' })
+  assert.equal(cancelAllForA.cancelled, 1)
+  assert.equal((await pendingDesktopA).reason, 'handoff_cancelled')
+  assert.equal(sessions.assistState().requests.length, 0)
+})
+
+test('pcwork_handoff cancel 从 exec 取 sessionId 传给 cancelAssist，只取消发起对话的请求', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const pendingA = sessions.handoffDesktop({ desktop: 'virtual' }, { sessionId: 'conv-A' })
+  await tick()
+  const tools = []
+  const ctx = { effect: (fn) => { fn() }, tools: { register: (tool) => { tools.push(tool); return () => {} } } }
+  registerUiTools({
+    ctx,
+    config: { exposeHandoffTool: true, exposeUiTool: false },
+    platformSupported: true,
+    sessions,
+    timed: async (_name, _action, fn) => fn(),
+    runtime: {
+      agentIdentityOf: (exec) => ({ sessionId: exec.sessionId }),
+      ownerOf: (exec) => exec.sessionId,
+      guardMain: () => ({}),
+    },
+  })
+  const handoffTool = tools.find((tool) => tool.name === 'pcwork_handoff')
+  assert.ok(handoffTool)
+  const cancelledByB = await handoffTool.execute({ action: 'cancel', desktop: 'virtual' }, { sessionId: 'conv-B' })
+  assert.equal(cancelledByB.state, 'idle')
+  assert.equal(sessions.assistState().requests.length, 1, 'B 通过工具也取消不了 A 的协助')
+  const cancelledByA = await handoffTool.execute({ action: 'cancel', desktop: 'virtual' }, { sessionId: 'conv-A' })
+  assert.equal(cancelledByA.state, 'done')
+  assert.equal((await pendingA).reason, 'handoff_cancelled')
+})
+
+test('并发互斥：同一 tick 两条 handoffDesktop 只建一条 pending，另一条立刻 handoff_busy', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const first = sessions.handoffDesktop({ desktop: 'virtual', title: '第一条' }, { sessionId: 's1' })
+  const second = await sessions.handoffDesktop({ desktop: 'virtual', title: '第二条' }, { sessionId: 's2' })
+  assert.equal(second.ok, false)
+  assert.equal(second.reason, 'handoff_busy')
+  assert.equal(sessions.assistState().requests.length, 1)
+  const id = sessions.assistState().requests[0].id
+  await sessions.completeAssist({ id, action: 'complete', sessionId: 's1' })
+  assert.equal((await first).status, 'completed')
+})
+
+test('并发互斥：handoff 在 await 浏览器扩展期间占位，同 tick 第二条 handoff 回 handoff_busy', async (t) => {
+  let releasePerform
+  const performGate = new Promise((resolve) => { releasePerform = resolve })
+  let performCalls = 0
+  const sessions = await makeSessions(t, { browserMode: 'extension' })
+  sessions.browserExt = {
+    async perform() {
+      performCalls += 1
+      await performGate
+      return {}
+    },
   }
-  sessions.registerViewer(browserViewer)
-  sessions.registerViewer(desktopViewer)
-  const result = await sessions.resumeHandoff({ desktop: 'virtual' })
-  assert.equal(result.reason, 'ok')
-  // 浏览器那个还在：它没被这次 resume 收走
-  assert.equal(sessions.viewerSession(browserViewer.ticket)?.ticket, 'ticket-browser')
+  const first = sessions.handoff({ desktop: 'virtual', title: '第一条' }, 'sA', { sessionId: 'sA' })
+  const second = await sessions.handoff({ desktop: 'virtual', title: '第二条' }, 'sB', { sessionId: 'sB' })
+  assert.equal(second.ok, false)
+  assert.equal(second.reason, 'handoff_busy')
+  assert.equal(performCalls, 1, '第二条在扩展调用前就已被占位挡住')
+  releasePerform()
+  await tick()
+  const request = sessions.assistState().requests[0]
+  assert.equal(request.title, '第一条')
+  await sessions.completeAssist({ id: request.id, action: 'complete', sessionId: 'sA' })
+  assert.equal((await first).status, 'completed')
+  assert.equal(sessions.assistState().requests.length, 0)
 })
 
-test('取消接管：票据当场作废，再 resume 不动其他会话', async (t) => {
-  const sessions = await makeSessions(t)
-  const viewer = fakeDesktopViewer(t, { settled: new Promise(() => {}) })
-  sessions.registerViewer(viewer)
-  const cancelled = await sessions.cancelHandoffDesktop({ desktop: 'virtual' })
-  assert.equal(cancelled.ok, true)
-  assert.equal(cancelled.state, 'done')
-  assert.equal(sessions.viewerSession(viewer.ticket), undefined)
-  const empty = await sessions.cancelHandoffDesktop({ desktop: 'virtual' })
-  assert.equal(empty.state, 'idle')
+test('openViewer / openManualAssist 与 handoffDesktop 纳入同一 (desktop,target) 互斥，跨会话手动接管不复用他人请求', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'client' }, {
+    stream: fakeStream(),
+    sidecar: fakeSidecar(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const agent = { id: 's1', session: { header: { id: 's1', origin: 'root' } } }
+  const viewerOpen = sessions.openViewer({ agent, sessionId: 's1', reason: '请确认' })
+  await tick()
+  assert.equal(sessions.assistState().requests[0]?.mode, 'viewer')
+  const desktopBusy = await sessions.handoffDesktop({ desktop: 'virtual' }, { sessionId: 's2' })
+  assert.equal(desktopBusy.reason, 'handoff_busy')
+  const manualBusy = await sessions.openManualAssist({ sessionId: 's2' })
+  assert.equal(manualBusy.ok, false)
+  assert.equal(manualBusy.reason, 'handoff_busy')
+  await sessions.completeAssist({ id: sessions.assistState().requests[0].id, action: 'skip', sessionId: 's1' })
+  assert.equal((await viewerOpen).status, 'skipped')
+
+  const desktopP = sessions.handoffDesktop({ desktop: 'virtual' }, { sessionId: 's1' })
+  await tick()
+  const viewerBusy = await sessions.openViewer({ agent: { id: 's2', session: { header: { id: 's2', origin: 'root' } } }, sessionId: 's2' })
+  assert.equal(viewerBusy.ok, false)
+  assert.equal(viewerBusy.reason, 'handoff_busy')
+  assert.equal(sessions.assistState().requests.length, 1)
+
+  const crossManual = await sessions.openManualAssist({ sessionId: 's2' })
+  assert.equal(crossManual.ok, false)
+  assert.equal(crossManual.reason, 'handoff_busy')
+  await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop', sessionId: 's1' })
+  assert.equal((await desktopP).reason, 'handoff_cancelled')
+})
+
+test('占位失败回滚：openManualAssist 因接管画面创建失败后释放占位，重试可再建', async (t) => {
+  let shouldFail = true
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    sidecar: fakeSidecar(),
+    remoteSessionFactory: (init) => {
+      if (shouldFail) throw new Error('模拟创建失败')
+      return makeRemoteFactory()(init)
+    },
+  })
+  const failed = await sessions.openManualAssist({ sessionId: 's1' })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.reason, 'handoff_transport')
+  shouldFail = false
+  const retry = await sessions.openManualAssist({ sessionId: 's1' })
+  assert.equal(retry.ok, true, '前一次失败必须释放占位，不能永久 busy')
+  await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop', sessionId: 's1' })
+})
+
+/** 原生观看端 spawn 测试桩：流与 pid 都是假的，不走真实 pcwork-stream / taskkill */
+async function makeNativeReadySessions(t) {
+  let nextPid = 880000
+  const alivePids = new Set()
+  const spawned = []
+  const streams = []
+  let isAliveImpl = (pid) => alivePids.has(pid)
+  const sessions = await makeSessions(t, {
+    previewMode: 'client',
+    passwordMode: 'none',
+    streamName: 'pcwork-stream-missing-for-test.exe',
+    streamProbeMs: 10,
+  }, {
+    sidecar: { ...fakeSidecar(), async close() { this.closed = true } },
+    createStream: (params) => {
+      const stream = {
+        params,
+        alive: false,
+        closed: false,
+        get subscribers() { return 0 },
+        async open() { stream.alive = true },
+        async close() { stream.closed = true; stream.alive = false },
+        requestKeyframe() {},
+        attach() {},
+        subscribe() { return () => {} },
+      }
+      streams.push(stream)
+      return stream
+    },
+    launchStream: async () => ({ pid: 870000 }),
+    spawnViewer: (_exe, argv) => {
+      nextPid += 1
+      spawned.push({ pid: nextPid, argv })
+      alivePids.add(nextPid)
+      return nextPid
+    },
+    isViewerAlive: (pid) => isAliveImpl(pid),
+    run: async (command, args = []) => {
+      if (String(command).toLowerCase() === 'taskkill.exe') {
+        const at = args.indexOf('/PID')
+        if (at >= 0) alivePids.delete(Number(args[at + 1]))
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  })
+  sessions.attachPreviewStream({ url: 'http://pcwork.invalid/watch' }, { end() {}, destroy() {} }, Buffer.alloc(0))
+  const deadline = Date.now() + 5000
+  while ((streams.length === 0 || !streams[0].alive) && Date.now() < deadline) await tick()
+  await tick()
+  assert.ok(streams.length >= 1 && streams[0].alive, '测试流必须就位')
+  return {
+    sessions,
+    spawned,
+    alivePids,
+    setIsAlive(fn) { isAliveImpl = fn },
+    resetIsAlive() { isAliveImpl = (pid) => alivePids.has(pid) },
+  }
+}
+
+test('原生观看端并发去重：并发两次 completeAssist 只 spawn 一次窗口，并发 userInitiated openViewer 也只 spawn 一次', async (t) => {
+  const { sessions, spawned } = await makeNativeReadySessions(t)
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请操作桌面' }, { sessionId: 's1' })
+  await tick()
+  const id = sessions.assistState().requests[0].id
+  const [r1, r2] = await Promise.all([
+    sessions.completeAssist({ id, action: 'complete', sessionId: 's1' }),
+    sessions.completeAssist({ id, action: 'complete', sessionId: 's1' }),
+  ])
+  assert.deepEqual(r1, { ok: true, opened: true })
+  assert.deepEqual(r2, { ok: true, opened: true })
+  assert.equal(spawned.length, 1, '并发点同意只能开出一个原生窗口')
+  assert.equal(sessions.assistState().requests.find((item) => item.id === id)?.actionLabel, '操作完成')
+
+  await sessions.completeAssist({ id, action: 'complete', sessionId: 's1' })
+  assert.equal((await pending).status, 'completed')
+
+  const before = spawned.length
+  const [o1, o2] = await Promise.all([
+    sessions.openViewer({ userInitiated: true }),
+    sessions.openViewer({ userInitiated: true }),
+  ])
+  assert.equal(o1.ok, true)
+  assert.equal(o2.ok, true)
+  assert.equal(spawned.length - before, 1, 'userInitiated 并发 openViewer 也只 spawn 一次')
+})
+
+test('原生开窗期间请求被取消：spawn 结束后收掉刚开的孤儿窗口并回 assist_not_found', async (t) => {
+  const { sessions, spawned, alivePids, setIsAlive, resetIsAlive } = await makeNativeReadySessions(t)
+  const pending = sessions.handoffDesktop({ desktop: 'virtual' }, { sessionId: 's1' })
+  await tick()
+  const id = sessions.assistState().requests[0].id
+
+  let releaseAlive
+  const aliveGate = new Promise((resolve) => { releaseAlive = resolve })
+  let aliveEntered = false
+  setIsAlive(async () => {
+    aliveEntered = true
+    await aliveGate
+    return true
+  })
+  const completing = sessions.completeAssist({ id, action: 'complete', sessionId: 's1' })
+  const deadline = Date.now() + 2000
+  while (!aliveEntered && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(aliveEntered, true, '开窗流程已进入 viewerStatus 检查')
+  assert.equal(spawned.length, 1)
+
+  await sessions.cancelAssist({ desktop: 'virtual', target: 'desktop', sessionId: 's1' })
+  assert.equal((await pending).reason, 'handoff_cancelled')
+
+  resetIsAlive()
+  releaseAlive()
+  const late = await completing
+  assert.equal(late.ok, false)
+  assert.equal(late.reason, 'assist_not_found')
+  assert.equal(alivePids.size, 0, '请求已取消，刚开出来的原生窗口必须被 taskkill 收掉')
+})
+
+test('closeSession 与 dispose：带 viewer 的请求按 handoff_cancelled 结算，不被 viewer.end 抢成 transport 或 skipped', async (t) => {
+  const closableStream = () => ({ ...fakeStream(), close: async function () { for (const l of this.listeners) l.close(1000, 'closed') } })
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: closableStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+  })
+  const pending = sessions.handoffDesktop({ desktop: 'virtual', title: '请登录' }, { sessionId: 'sA' })
+  await tick()
+  assert.equal(sessions.assistState().requests.length, 1)
+  const closePromise = sessions.closeSession('lead', {})
+  const result = await pending
+  assert.equal(result.status, 'cancelled')
+  assert.equal(result.reason, 'handoff_cancelled')
+  await closePromise
+  assert.equal(sessions.assistState().requests.length, 0)
+
+  const sessions2 = await makeSessions(t, { previewMode: 'web' }, {
+    stream: closableStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+  })
+  const pending2 = sessions2.handoffDesktop({ desktop: 'virtual', title: '请登录' }, { sessionId: 'sB' })
+  await tick()
+  await sessions2.dispose()
+  const result2 = await pending2
+  assert.equal(result2.status, 'cancelled', 'dispose 也必须给 cancelled 而不是 transport')
+  assert.equal(result2.reason, 'handoff_cancelled')
+})
+
+test('/assist.ws 与 HTTP 集成：同源连接收不到活 ticket，viewer 地址与 complete 按会话隔离', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+  })
+  const options = { apiRoute: '/pcwork/api', previewRoute: '/pcwork/preview' }
+  const apiHandler = createApiHandler({ sessions, options, logger: undefined })
+  const server = createServer((request, response) => { void apiHandler(request, response) })
+  server.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+    if (pathname === '/pcwork/preview/assist.ws') {
+      sessions.attachAssistEvents(request, socket, head)
+      return
+    }
+    socket.destroy()
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  t.after(async () => {
+    await sessions.dispose()
+    await new Promise((resolve) => server.close(resolve))
+  })
+
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/pcwork/preview/assist.ws`)
+  const frames = []
+  ws.addEventListener('message', (event) => { frames.push(JSON.parse(String(event.data))) })
+  const nextFrame = async (predicate, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const hit = frames.find(predicate)
+      if (hit !== undefined) return hit
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error(`等 WS 帧超时，已收 ${frames.length} 帧`)
+  }
+  t.after(() => { try { ws.close() } catch {} })
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  await nextFrame((frame) => frame.type === 'assist' && Array.isArray(frame.requests))
+
+  const pendingA = sessions.handoffDesktop({ desktop: 'virtual', title: 'A 的协助' }, { sessionId: 'conv-A' })
+  await tick()
+  const meta = sessions.assistState().requests[0]
+  const wsFrame = await nextFrame((frame) => frame.requests?.some((item) => item.id === meta.id))
+  const wsItem = wsFrame.requests.find((item) => item.id === meta.id)
+  assert.equal(wsItem.viewer, undefined, 'assist.ws 帧不能携带 viewer')
+  assert.ok(!JSON.stringify(wsFrame).includes('ticket='), 'assist.ws 帧不能出现 ticket')
+  assert.equal(wsItem.sessionId, 'conv-A')
+  assert.equal(wsItem.hasViewer, true)
+
+  const httpList = await (await fetch(`${base}/pcwork/api/assist`)).json()
+  const httpItem = httpList.requests.find((item) => item.id === meta.id)
+  assert.ok(httpItem, '其它对话仍能拿到元数据，不会误关标签')
+  assert.equal(httpItem.viewer, undefined)
+  assert.ok(!JSON.stringify(httpList).includes('ticket='))
+
+  const bViewer = await fetch(`${base}/pcwork/api/assist/${meta.id}/viewer?session=conv-B`)
+  assert.equal(bViewer.status, 403)
+  assert.equal((await bViewer.json()).error.code, 'assist_forbidden')
+  assert.equal((await fetch(`${base}/pcwork/api/assist/${meta.id}/viewer`)).status, 403)
+  const bSkip = await fetch(`${base}/pcwork/api/assist/skip`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: meta.id, sessionId: 'conv-B' }),
+  })
+  assert.equal(bSkip.status, 403)
+
+  const aViewer = await fetch(`${base}/pcwork/api/assist/${meta.id}/viewer?session=conv-A`)
+  assert.equal(aViewer.status, 200)
+  assert.match((await aViewer.json()).viewer.url, /ticket=/)
+  const aComplete = await fetch(`${base}/pcwork/api/assist/complete`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: meta.id, sessionId: 'conv-A' }),
+  })
+  assert.equal(aComplete.status, 200)
+  assert.equal((await pendingA).status, 'completed')
+  assert.equal((await fetch(`${base}/pcwork/api/assist/${meta.id}/viewer?session=conv-A`)).status, 404)
+})
+
+test('assist.ws 生命周期：连接启动心跳，首帧与广播背压失败时关闭并移除 peer，dispose 关闭全部 peer', async (t) => {
+  const sessions = await makeSessions(t, { previewMode: 'web' }, {
+    stream: fakeStream(),
+    remoteSessionFactory: makeRemoteFactory(),
+    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+  })
+  const proto = WsConnection.prototype
+  const origHeartbeat = proto.startHeartbeat
+  const origSend = proto.sendText
+  const origClose = proto.close
+  let heartbeatCount = 0
+  const closedPeers = []
+  const sentByPeer = new Map()
+  let failNextSends = 0
+  proto.startHeartbeat = function (...args) { heartbeatCount += 1; return origHeartbeat.apply(this, args) }
+  proto.sendText = function (...args) {
+    sentByPeer.set(this, (sentByPeer.get(this) ?? 0) + 1)
+    if (failNextSends > 0) { failNextSends -= 1; return false }
+    return origSend.apply(this, args)
+  }
+  proto.close = function (...args) { closedPeers.push(this); return origClose.apply(this, args) }
+  t.after(() => {
+    proto.startHeartbeat = origHeartbeat
+    proto.sendText = origSend
+    proto.close = origClose
+  })
+
+
+  const makeRaw = () => {
+    const socket = { write: () => true, end() {}, on() {}, setNoDelay() {} }
+    return { request: { headers: { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' } }, socket }
+  }
+
+  let lastPeer = null
+  proto.sendText = function (text) {
+    lastPeer = this
+    sentByPeer.set(this, (sentByPeer.get(this) ?? 0) + 1)
+    if (failNextSends > 0) { failNextSends -= 1; return false }
+    return origSend.call(this, text)
+  }
+
+  const a = makeRaw()
+  sessions.attachAssistEvents(a.request, a.socket, Buffer.alloc(0))
+  const peerA = lastPeer
+  const b = makeRaw()
+  failNextSends = 1
+  sessions.attachAssistEvents(b.request, b.socket, Buffer.alloc(0))
+  const peerB = lastPeer
+  assert.equal(heartbeatCount, 2, '每条 assist.ws 连接都启动心跳')
+  assert.equal(closedPeers.length, 1)
+  assert.ok(closedPeers.includes(peerB), '首帧背压失败关闭 peerB')
+  assert.ok(!closedPeers.includes(peerA))
+
+  // 广播时 peerA 背压失败：被移出集合并 close，后续广播不再向它 sendText
+  const sendsBefore = sentByPeer.get(peerA)
+  failNextSends = 1
+  const pending = sessions.handoffDesktop({ desktop: 'virtual' }, { sessionId: 's1' })
+  await tick()
+  assert.equal(sentByPeer.get(peerA), sendsBefore + 1, 'peerA 收到了这次广播尝试')
+  assert.ok(closedPeers.includes(peerA), '广播背压失败时 peerA 被 close')
+  assert.equal(sentByPeer.get(peerB), 1, 'peerB 首帧失败后已不在集合里，未再收到广播')
+
+  await sessions.cancelAssist({ desktop: 'virtual' })
+  assert.equal(sentByPeer.get(peerA), sendsBefore + 1, '被移除后取消广播不再发给 peerA')
+  await pending
+
+  // dispose 关闭剩余存活 peer
+  const c = makeRaw()
+  failNextSends = 0
+  sessions.attachAssistEvents(c.request, c.socket, Buffer.alloc(0))
+  const peerC = lastPeer
+  await sessions.dispose()
+  assert.ok(closedPeers.includes(peerC), 'dispose 关闭存活的 assist.ws peer')
 })

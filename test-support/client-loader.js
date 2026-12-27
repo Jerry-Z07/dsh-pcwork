@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
-const CHUNK_ORDER = ['shared', 'stream', 'pip', 'panel', 'settings', 'onboarding']
+const CHUNK_ORDER = ['shared', 'stream', 'pip', 'panel', 'assist', 'settings', 'onboarding']
 
 function readClientFile(name) {
   return readFileSync(new URL(`../lib/${name}`, import.meta.url), 'utf8')
@@ -43,7 +43,7 @@ export function createClientLoader(options = {}) {
   function makeRequire(ownerId) {
     const require = (spec) => {
       if (spec === 'react') return react
-      if (spec === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      if (spec === '@deepseek-ai/dsh-client-ui-primitives' || spec === '@deepseek-ai/dsh-client-ui-primitives/client') return primitives
       if (spec.startsWith('dsh-pcwork/')) {
         const fileName = spec.slice('dsh-pcwork/'.length)
         if (fileName.startsWith('client.')) return materialize(fileName)

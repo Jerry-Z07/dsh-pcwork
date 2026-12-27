@@ -35,7 +35,7 @@
    真正执行过但失败的调用照常计数。
 
 6. **令牌不覆盖四类事。**
-   `pcwork_wait` 的 handoff、`pcwork_browser`（主桌面实例、`handoff`、`resume`）、主桌面 `exec`
+   `pcwork_wait` 的 handoff、`pcwork_browser`（主桌面实例、`handoff` 请求协助）、主桌面 `exec`
    与会话控制。前两类要用户看屏幕，第三类由 `lib/steps.js` 硬拒；令牌不是这些路径的旁路。
 
 7. **被拒信封带 `consent`。**

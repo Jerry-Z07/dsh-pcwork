@@ -16,9 +16,11 @@
 #include <windowsx.h>
 #include <wincodec.h>
 #include <cstdio>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <algorithm>
 #include <set>
 #include <string>
@@ -42,9 +44,6 @@ FILE *g_log = nullptr;
 
 // 攒字符的定时器 id，与窗口消息循环里处理的那条对应。
 constexpr UINT_PTR kTextTimerId = 1;
-
-// 控制条按钮的 id，只在本进程的 WM_COMMAND 里用
-constexpr int kControlButtonId = 1;
 
 // 剪贴板只同步纯文本，码元转十六进制后单行约 25KB。
 constexpr size_t kMaxClipboardUnits = 4096;
@@ -137,15 +136,16 @@ void Log(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
-// argv 是 UTF-8，标题要按码页转换，不能把字节逐个扩成宽字符。
-std::wstring ToWide(const std::string &text)
+// wmain 直接给宽字符参数；token、codec 这类窄字节字段转 UTF-8 使用。
+std::string ToNarrowUtf8(const wchar_t *text)
 {
-    if (text.empty()) return {};
-    const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0);
+    if (text == nullptr || *text == L'\0') return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
     if (size <= 0) return {};
-    std::wstring out((size_t)size, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), out.data(), size);
-    return out;
+    std::string narrow((size_t)size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, narrow.data(), size, nullptr, nullptr);
+    narrow.resize((size_t)(size - 1));
+    return narrow;
 }
 
 bool ParseDecodeMode(const std::string &text, DecodeMode *mode)
@@ -286,8 +286,8 @@ double EpochMsNow(){
     return (double)ticks / 10000.0 - 11644473600000.0;
 }
 
-// 控制条是独立于视频窗口的置顶小窗：视频由交换链直接画在客户区，子窗口会被盖住
-LRESULT CALLBACK ControlBarProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+// 提示条是独立于视频窗口的置顶小窗：视频由交换链直接画在客户区，子窗口会被盖住
+LRESULT CALLBACK BannerProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
 struct Viewer
 {
@@ -343,13 +343,21 @@ struct Viewer
     int latencyCount = 0;
     int latencyCursor = 0;
     std::wstring baseTitle;
-    // 窗口里的控制权：用户在画面内操作时接管，点「交还桌面」再交回 Agent。
-    // 状态由桥的 control 行确认，按钮只是把用户的意图发过去。
+    // 窗口里的控制权：用户在画面内操作时接管，按 Ctrl+Alt 或交还后回到 Agent。
+    // 状态由桥的 control 行确认，界面只是把用户的意图发过去。
     enum class ControlState { Agent, User };
     ControlState control = ControlState::Agent;
     bool controlPending = false;
-    HWND controlBar = nullptr;
-    HWND controlButton = nullptr;
+    // 顶部提示条：标题 + 主操作（操作完成 / 完成）+ 关闭；独立置顶窗盖在视频上方
+    HWND banner = nullptr;
+    std::wstring bannerTitle = L"接管独立桌面";
+    std::wstring actionLabel = L"操作完成";
+    int bannerHover = 0;
+    RECT bannerActionRect = {};
+    RECT bannerCloseRect = {};
+    bool bannerDone = false;
+    // 被 Ctrl+Alt 脱控吞掉的修饰键：抬起时不再转发给桌面
+    std::set<UINT> swallowedKeys;
     long long frames = 0;
     std::wstring pendingText;
     std::set<UINT> forwardedKeys;
@@ -607,73 +615,59 @@ struct Viewer
         SendRaw(std::string(line) + "\n");
     }
 
-    /** 桥断了：按钮先回到可点状态，重连后桥会补一条 control 行校准 */
+    /** 桥断了：控制权切换先回到可点状态，重连后桥会补一条 control 行校准 */
     void OnBridgeLost()
     {
         if (!controlPending) return;
         controlPending = false;
-        UpdateControlBar();
+        UpdateBanner();
     }
 
     /**
-     * 控制条：Agent 持有时显示「继续操作」，用户持有时显示「交还桌面」。
-     * 视频由交换链直接画在客户区，控制条必须是独立置顶窗，子窗口会被盖住。
+     * 顶部提示条：与网页端一致的标题、主操作与关闭按钮。
+     * 视频由交换链直接画在客户区，提示条必须是独立置顶窗，子窗口会被盖住。
      */
-    void CreateControlBar(HWND owner)
+    void CreateBanner(HWND owner)
     {
         WNDCLASSEXW cls = {};
         cls.cbSize = sizeof(cls);
-        cls.lpfnWndProc = ControlBarProc;
+        cls.lpfnWndProc = BannerProc;
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        cls.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-        cls.lpszClassName = L"PCWorkViewerBar";
+        cls.hbrBackground = nullptr;
+        cls.lpszClassName = L"PCWorkViewerBanner";
         RegisterClassExW(&cls);
-        controlBar = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                     cls.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10,
-                                     owner, nullptr, cls.hInstance, nullptr);
-        if (controlBar == nullptr)
+        banner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                 cls.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10,
+                                 owner, nullptr, cls.hInstance, nullptr);
+        if (banner == nullptr)
         {
-            Log("control bar failed err=%lu", GetLastError());
+            Log("banner failed err=%lu", GetLastError());
             return;
         }
-        controlButton = CreateWindowExW(0, L"BUTTON", L"继续操作",
-                                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        0, 0, 10, 10, controlBar,
-                                        (HMENU)(INT_PTR)kControlButtonId, cls.hInstance, nullptr);
-        if (controlButton != nullptr)
-            SendMessageW(controlButton, WM_SETFONT, (WPARAM)UiFont(hwnd), TRUE);
-        UpdateControlBar();
+        UpdateBanner();
     }
 
-    /** 控制条跟着窗口右下角走；窗口最小化或隐藏时一起收起 */
-    void LayoutControlBar()
+    /** 提示条贴在客户区顶部；窗口最小化或隐藏时一起收起 */
+    void LayoutBanner()
     {
-        if (controlBar == nullptr || hwnd == nullptr) return;
+        if (banner == nullptr || hwnd == nullptr) return;
         RECT client = {};
         if (!GetClientRect(hwnd, &client)) return;
         const int dpi = (int)GetDpiForWindow(hwnd);
-        const int margin = MulDiv(16, dpi, 96);
-        const int width = MulDiv(132, dpi, 96);
-        const int height = MulDiv(38, dpi, 96);
-        POINT at = { client.right - width - margin, client.bottom - height - margin };
+        const int height = MulDiv(44, dpi, 96);
+        POINT at = { 0, 0 };
         ClientToScreen(hwnd, &at);
-        SetWindowPos(controlBar, HWND_TOP, at.x, at.y, width, height, SWP_NOACTIVATE);
-        if (controlButton != nullptr)
-            SetWindowPos(controlButton, nullptr, 0, 0, width, height, SWP_NOACTIVATE);
+        SetWindowPos(banner, HWND_TOP, at.x, at.y, client.right, height, SWP_NOACTIVATE);
     }
 
-    void UpdateControlBar()
+    void UpdateBanner()
     {
-        if (controlButton == nullptr || controlBar == nullptr) return;
-        const wchar_t *text = controlPending
-            ? L"切换中…"
-            : (control == ControlState::User ? L"交还桌面" : L"继续操作");
-        SetWindowTextW(controlButton, text);
-        EnableWindow(controlButton, !controlPending);
+        if (banner == nullptr) return;
         const bool show = hwnd != nullptr && IsWindowVisible(hwnd) && !IsIconic(hwnd);
-        ShowWindow(controlBar, show ? SW_SHOWNOACTIVATE : SW_HIDE);
-        LayoutControlBar();
+        ShowWindow(banner, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+        LayoutBanner();
+        InvalidateRect(banner, nullptr, FALSE);
     }
 
     /** 用户第一次在画面内操作：先按用户操作处理，桥回 denied 再退回 Agent */
@@ -683,25 +677,36 @@ struct Viewer
         control = ControlState::User;
         controlPending = true;
         SendControlLine("begin");
-        UpdateControlBar();
+        UpdateBanner();
     }
 
-    /** 控制条按钮：用户点「继续操作」或「交还桌面」 */
-    void RequestToggle()
+    /** Ctrl+Alt 脱控：交还控制权给 Agent，请求本身继续等用户完成或跳过 */
+    void ReleaseControl()
     {
-        if (controlPending) return;
+        if (control != ControlState::User || controlPending) return;
         controlPending = true;
-        if (control == ControlState::User)
-        {
-            SendControlLine("release");
-            pendingMoveX = -1;
-        }
-        else
-        {
-            control = ControlState::User;
-            SendControlLine("begin");
-        }
-        UpdateControlBar();
+        SendControlLine("release");
+        pendingMoveX = -1;
+        pendingMoveY = -1;
+        UpdateBanner();
+    }
+
+    /** 提示条主操作：操作完成 / 完成 */
+    void RequestDone()
+    {
+        if (bannerDone) return;
+        bannerDone = true;
+        SendControlLine("done");
+        InvalidateRect(banner, nullptr, FALSE);
+    }
+
+    /** 提示条关闭：跳过本次请求并关窗 */
+    void RequestSkipAndClose()
+    {
+        if (bannerDone) return;
+        bannerDone = true;
+        SendControlLine("skip");
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 
     void SetControl(ControlState next)
@@ -714,7 +719,114 @@ struct Viewer
             pendingMoveX = -1;
             pendingMoveY = -1;
         }
-        UpdateControlBar();
+        UpdateBanner();
+    }
+
+    /** 提示条自绘：浅蓝底、信息图标、标题、主操作与关闭按钮 */
+    void PaintBanner(HWND target, HDC hdc)
+    {
+        RECT client = {};
+        if (!GetClientRect(target, &client)) return;
+        const int width = client.right - client.left;
+        const int height = client.bottom - client.top;
+        if (width <= 0 || height <= 0) return;
+        const int dpi = (int)GetDpiForWindow(target);
+        HDC mem = CreateCompatibleDC(hdc);
+        HBITMAP bitmap = CreateCompatibleBitmap(hdc, width, height);
+        HGDIOBJ oldBitmap = SelectObject(mem, bitmap);
+        const COLORREF background = RGB(232, 241, 255);
+        const COLORREF accent = RGB(31, 79, 209);
+        const COLORREF hover = RGB(212, 227, 255);
+        RECT full = { 0, 0, width, height };
+        HBRUSH back = CreateSolidBrush(background);
+        FillRect(mem, &full, back);
+        DeleteObject(back);
+        SetBkMode(mem, TRANSPARENT);
+        SetTextColor(mem, accent);
+        HFONT font = UiFont(target);
+        HGDIOBJ oldFont = SelectObject(mem, font);
+        const int pad = MulDiv(14, dpi, 96);
+        const int icon = MulDiv(16, dpi, 96);
+        const int gap = MulDiv(8, dpi, 96);
+        const int closeWidth = MulDiv(28, dpi, 96);
+        const int actionPad = MulDiv(10, dpi, 96);
+        const int actionHeight = MulDiv(28, dpi, 96);
+        SIZE actionSize = {};
+        GetTextExtentPoint32W(mem, actionLabel.c_str(), (int)actionLabel.size(), &actionSize);
+        const int actionWidth = std::max(MulDiv(48, dpi, 96), static_cast<int>(actionSize.cx) + actionPad * 2);
+        const int right = width - pad;
+        const int closeLeft = right - closeWidth;
+        const int actionLeft = closeLeft - gap - actionWidth;
+        const int actionTop = (height - actionHeight) / 2;
+        bannerActionRect = { actionLeft, actionTop, closeLeft - gap, actionTop + actionHeight };
+        bannerCloseRect = { closeLeft, actionTop, right, actionTop + actionHeight };
+        // 信息图标
+        HPEN iconPen = CreatePen(PS_SOLID, std::max(1, MulDiv(1, dpi, 96)), accent);
+        HGDIOBJ oldPen = SelectObject(mem, iconPen);
+        HGDIOBJ oldBrush = SelectObject(mem, GetStockObject(NULL_BRUSH));
+        const int iconTop = (height - icon) / 2;
+        Ellipse(mem, pad, iconTop, pad + icon, iconTop + icon);
+        SelectObject(mem, oldPen);
+        DeleteObject(iconPen);
+        HFONT smallFont = UiFont(target);
+        HGDIOBJ oldSmall = SelectObject(mem, smallFont);
+        const wchar_t *info = L"i";
+        RECT infoRect = { pad, iconTop, pad + icon, iconTop + icon };
+        DrawTextW(mem, info, -1, &infoRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(mem, oldSmall);
+        // 标题
+        RECT titleRect = { pad + icon + gap, 0, actionLeft - gap, height };
+        DrawTextW(mem, bannerTitle.c_str(), (int)bannerTitle.size(), &titleRect,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        // 主操作
+        if (bannerHover == 1 && !bannerDone)
+        {
+            HBRUSH hoverBrush = CreateSolidBrush(hover);
+            HPEN hoverPen = CreatePen(PS_SOLID, 1, hover);
+            HGDIOBJ prevPen = SelectObject(mem, hoverPen);
+            HGDIOBJ prevBrush = SelectObject(mem, hoverBrush);
+            RoundRect(mem, bannerActionRect.left, bannerActionRect.top, bannerActionRect.right, bannerActionRect.bottom,
+                      MulDiv(6, dpi, 96), MulDiv(6, dpi, 96));
+            SelectObject(mem, prevBrush);
+            SelectObject(mem, prevPen);
+            DeleteObject(hoverBrush);
+            DeleteObject(hoverPen);
+        }
+        SetTextColor(mem, bannerDone ? RGB(140, 160, 205) : accent);
+        RECT actionRect = bannerActionRect;
+        DrawTextW(mem, actionLabel.c_str(), (int)actionLabel.size(), &actionRect,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        // 关闭 X
+        if (bannerHover == 2 && !bannerDone)
+        {
+            HBRUSH hoverBrush = CreateSolidBrush(hover);
+            HPEN hoverPen = CreatePen(PS_SOLID, 1, hover);
+            HGDIOBJ prevPen = SelectObject(mem, hoverPen);
+            HGDIOBJ prevBrush = SelectObject(mem, hoverBrush);
+            RoundRect(mem, bannerCloseRect.left, bannerCloseRect.top, bannerCloseRect.right, bannerCloseRect.bottom,
+                      MulDiv(6, dpi, 96), MulDiv(6, dpi, 96));
+            SelectObject(mem, prevBrush);
+            SelectObject(mem, prevPen);
+            DeleteObject(hoverBrush);
+            DeleteObject(hoverPen);
+        }
+        HPEN closePen = CreatePen(PS_SOLID, std::max(1, MulDiv(2, dpi, 96)), accent);
+        HGDIOBJ prevClosePen = SelectObject(mem, closePen);
+        const int cx = (bannerCloseRect.left + bannerCloseRect.right) / 2;
+        const int cy = (bannerCloseRect.top + bannerCloseRect.bottom) / 2;
+        const int cross = MulDiv(4, dpi, 96);
+        MoveToEx(mem, cx - cross, cy - cross, nullptr);
+        LineTo(mem, cx + cross, cy + cross);
+        MoveToEx(mem, cx + cross, cy - cross, nullptr);
+        LineTo(mem, cx - cross, cy + cross);
+        SelectObject(mem, prevClosePen);
+        DeleteObject(closePen);
+        SelectObject(mem, oldBrush);
+        SelectObject(mem, oldFont);
+        BitBlt(hdc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBitmap);
+        DeleteObject(bitmap);
+        DeleteDC(mem);
     }
 
     /** 把实际解码路径回传给输入桥，宿主 viewerStatus 据此报 decode、backend 与回退原因。 */
@@ -971,7 +1083,7 @@ struct Viewer
         {
             if (line == "control user") SetControl(ControlState::User);
             else if (line == "control agent") SetControl(ControlState::Agent);
-            else { controlPending = false; UpdateControlBar(); }
+            else { controlPending = false; UpdateBanner(); }
             return;
         }
         if (line[0] != 'c' || (line.size() > 1 && line[1] != ' ')) return;
@@ -1489,18 +1601,39 @@ struct Viewer
 
 Viewer g_viewer;
 
-LRESULT CALLBACK ControlBarProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+LRESULT CALLBACK BannerProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message)
     {
-    case WM_COMMAND:
-        if (LOWORD(wparam) == kControlButtonId && HIWORD(wparam) == BN_CLICKED)
+    case WM_PAINT:
+    {
+        PAINTSTRUCT paint = {};
+        HDC hdc = BeginPaint(hwnd, &paint);
+        if (hdc != nullptr) g_viewer.PaintBanner(hwnd, hdc);
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+    {
+        const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        int hover = 0;
+        if (PtInRect(&g_viewer.bannerActionRect, point)) hover = 1;
+        else if (PtInRect(&g_viewer.bannerCloseRect, point)) hover = 2;
+        if (hover != g_viewer.bannerHover)
         {
-            g_viewer.RequestToggle();
-            return 0;
+            g_viewer.bannerHover = hover;
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
-        break;
-    // 点按钮不激活控制条：焦点留在视频窗口上，键盘输入才能继续转发
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+    {
+        const POINT point = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        if (PtInRect(&g_viewer.bannerActionRect, point)) g_viewer.RequestDone();
+        else if (PtInRect(&g_viewer.bannerCloseRect, point)) g_viewer.RequestSkipAndClose();
+        return 0;
+    }
+    // 点提示条不激活它：焦点留在视频窗口上，键盘输入才能继续转发
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_ERASEBKGND:
@@ -1511,10 +1644,19 @@ LRESULT CALLBACK ControlBarProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    // Ctrl+Alt 是脱控手势：不把它当成接管动作，也不转发给桌面
+    bool ctrlAlt = false;
+    if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+    {
+        const UINT pressed = (UINT)wparam;
+        const bool modifier = pressed == VK_CONTROL || pressed == VK_LCONTROL || pressed == VK_RCONTROL
+            || pressed == VK_MENU || pressed == VK_LMENU || pressed == VK_RMENU;
+        ctrlAlt = modifier && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && (GetKeyState(VK_MENU) & 0x8000) != 0;
+    }
     // 用户在画面内操作时接管：第一次点击或按键先把控制权要过来，Agent 的动作随即让路
-    if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
+    if (!ctrlAlt && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
         || message == WM_MOUSEWHEEL || message == WM_KEYDOWN || message == WM_SYSKEYDOWN
-        || message == WM_CHAR)
+        || message == WM_CHAR))
         g_viewer.EnsureUserControl();
     switch (message)
     {
@@ -1571,6 +1713,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         const UINT vk = (UINT)wparam;
         if (vk == VK_PACKET) return 0;
+        if (ctrlAlt)
+        {
+            // Ctrl+Alt 脱控：交还控制权，并吞掉修饰键的按下与随后抬起，避免远端留键
+            g_viewer.ReleaseControl();
+            for (UINT mod : { (UINT)VK_CONTROL, (UINT)VK_LCONTROL, (UINT)VK_RCONTROL,
+                              (UINT)VK_MENU, (UINT)VK_LMENU, (UINT)VK_RMENU })
+            {
+                if (g_viewer.forwardedKeys.erase(mod) > 0) g_viewer.SendKey(false, mod);
+                g_viewer.swallowedKeys.insert(mod);
+            }
+            return 0;
+        }
+        if (g_viewer.swallowedKeys.erase(vk) > 0) return 0;
         // 修饰键没有字符，按下与松开都转发，Shift+方向键、Ctrl+Shift 组合才能带全。
         if (IsModifierKey(vk))
         {
@@ -1626,20 +1781,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         g_viewer.FlushText();
         for (UINT vk : g_viewer.forwardedKeys) g_viewer.SendKey(false, vk);
         g_viewer.forwardedKeys.clear();
+        g_viewer.swallowedKeys.clear();
         return 0;
     }
     case WM_SIZE:
     case WM_MOVE:
-        g_viewer.UpdateControlBar();
+        g_viewer.UpdateBanner();
         g_viewer.ApplyImePosition();
         return 0;
     case WM_SHOWWINDOW:
-        g_viewer.UpdateControlBar();
+        g_viewer.UpdateBanner();
         return 0;
     case WM_DESTROY:
-        if (g_viewer.controlBar != nullptr) DestroyWindow(g_viewer.controlBar);
-        g_viewer.controlBar = nullptr;
-        g_viewer.controlButton = nullptr;
+        if (g_viewer.banner != nullptr) DestroyWindow(g_viewer.banner);
+        g_viewer.banner = nullptr;
         PostQuitMessage(0);
         return 0;
     default:
@@ -1648,27 +1803,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 }
 } // namespace
 
-int main(int argc, char **argv)
+int wmain(int argc, wchar_t **argv)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    std::string title = "PCWork 观看端", logPath, codec = "bgra", decode = "auto";
-    int port = 0;
-    int width = 0, height = 0, bridgePort = 0;
-    std::string token;
+    std::wstring title = L"PCWork 观看端", logPath, banner, action;
+    std::string codec = "bgra", decode = "auto", token;
+    int port = 0, width = 0, height = 0, bridgePort = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--bridge") && i + 1 < argc) bridgePort = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--token") && i + 1 < argc) token = argv[++i];
-        else if (!strcmp(argv[i], "--title") && i + 1 < argc) title = argv[++i];
-        else if (!strcmp(argv[i], "--log") && i + 1 < argc) logPath = argv[++i];
-        else if (!strcmp(argv[i], "--codec") && i + 1 < argc) codec = argv[++i];
-        else if (!strcmp(argv[i], "--decode") && i + 1 < argc) decode = argv[++i];
-        else if (!strcmp(argv[i], "--width") && i + 1 < argc) width = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--height") && i + 1 < argc) height = atoi(argv[++i]);
+        if (wcscmp(argv[i], L"--port") == 0 && i + 1 < argc) port = _wtoi(argv[++i]);
+        else if (wcscmp(argv[i], L"--bridge") == 0 && i + 1 < argc) bridgePort = _wtoi(argv[++i]);
+        else if (wcscmp(argv[i], L"--token") == 0 && i + 1 < argc) token = ToNarrowUtf8(argv[++i]);
+        else if (wcscmp(argv[i], L"--title") == 0 && i + 1 < argc) title = argv[++i];
+        else if (wcscmp(argv[i], L"--banner") == 0 && i + 1 < argc) banner = argv[++i];
+        else if (wcscmp(argv[i], L"--action") == 0 && i + 1 < argc) action = argv[++i];
+        else if (wcscmp(argv[i], L"--log") == 0 && i + 1 < argc) logPath = argv[++i];
+        else if (wcscmp(argv[i], L"--codec") == 0 && i + 1 < argc) codec = ToNarrowUtf8(argv[++i]);
+        else if (wcscmp(argv[i], L"--decode") == 0 && i + 1 < argc) decode = ToNarrowUtf8(argv[++i]);
+        else if (wcscmp(argv[i], L"--width") == 0 && i + 1 < argc) width = _wtoi(argv[++i]);
+        else if (wcscmp(argv[i], L"--height") == 0 && i + 1 < argc) height = _wtoi(argv[++i]);
     }
-    if (!logPath.empty()) g_log = fopen(logPath.c_str(), "wb");
+    if (!logPath.empty() && _wfopen_s(&g_log, logPath.c_str(), L"wb") != 0) {
+        Log("log open failed errno=%d", errno);
+    }
+    if (!banner.empty() || !action.empty()) {
+        const std::string bannerUtf8 = ToNarrowUtf8(banner.c_str());
+        const std::string actionUtf8 = ToNarrowUtf8(action.c_str());
+        Log("banner=%s action=%s", bannerUtf8.c_str(), actionUtf8.c_str());
+    }
     if (port <= 0)
     {
         Log("--port is required");
@@ -1727,7 +1890,7 @@ int main(int argc, char **argv)
         Log("register class failed err=%lu", GetLastError());
         return 3;
     }
-    const std::wstring wideTitle = ToWide(title);
+    const std::wstring wideTitle = title;
     g_viewer.baseTitle = wideTitle;
     RECT initial = { 0, 0, 1280, 720 };
     AdjustWindowRectEx(&initial, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_APPWINDOW);
@@ -1740,8 +1903,10 @@ int main(int argc, char **argv)
         return 4;
     }
     g_viewer.hwnd = hwnd;
+    if (!banner.empty()) g_viewer.bannerTitle = banner;
+    if (!action.empty()) g_viewer.actionLabel = action;
     ShowWindow(hwnd, SW_SHOW);
-    g_viewer.CreateControlBar(hwnd);
+    g_viewer.CreateBanner(hwnd);
     // 先连输入桥：第一次点击不用等建连，连不上会在下一次输入时重试。
     g_viewer.ConnectInput();
 

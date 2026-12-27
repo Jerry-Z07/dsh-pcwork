@@ -234,10 +234,10 @@ test('pcwork_apps 能列应用与按名称启动，启动只接虚拟桌面', ()
 test('pcwork_browser 的 CDP 与扩展动作齐全，且能指定桌面', () => {
   const tool = tools.get('pcwork_browser')
   assert.deepEqual([...tool.parameters.properties.action.enum].sort(), [
-    'click', 'close', 'fill', 'handoff', 'navigate', 'open', 'press', 'resume', 'screenshot', 'scroll', 'snapshot', 'status', 'tabs', 'wait',
+    'click', 'close', 'fill', 'handoff', 'navigate', 'open', 'press', 'screenshot', 'scroll', 'snapshot', 'status', 'tabs', 'wait',
   ])
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
-  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs', 'tabId', 'ref', 'text', 'key', 'direction', 'amount', 'selector']) {
+  for (const name of ['visible', 'proxy', 'downloadDir', 'windowSize', 'urlContains', 'timeoutMs', 'tabId', 'ref', 'text', 'key', 'direction', 'amount', 'selector', 'title', 'message']) {
     assert.ok(tool.parameters.properties[name], `pcwork_browser 缺少参数 ${name}`)
   }
 })
@@ -259,8 +259,11 @@ test('驱动字段带 attachNote，说明连接之后怎么继续', async () => 
 
 test('pcwork_handoff 的动作齐全，且只接虚拟桌面', async () => {
   const tool = tools.get('pcwork_handoff')
-  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ['cancel', 'handoff', 'resume'])
+  assert.deepEqual([...tool.parameters.properties.action.enum].sort(), ["cancel", "handoff"])
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
+  for (const name of ['title', 'message', 'timeoutMs']) {
+    assert.ok(tool.parameters.properties[name], `pcwork_handoff 缺少参数 ${name}`)
+  }
   const refused = await tool.execute({ action: 'handoff', desktop: 'main' }, undefined)
   assert.equal(refused.ok, false)
   assert.equal(refused.reason, 'handoff_unsupported')

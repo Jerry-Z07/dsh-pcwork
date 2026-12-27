@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pngSize } from '../lib/preview-page.js'
@@ -103,4 +104,44 @@ test('观看端未接管时不把鼠标移动发给桌面', () => {
   const step = source.match(/if \(pendingMoveX >= 0\)[\s\S]{0,240}?pendingMoveX = -1;/)
   assert.ok(step, '主循环应投递待发的鼠标位置')
   assert.match(step[0], /control == (?:Viewer::)?ControlState::User/, '投递前应再确认控制权在用户手里')
+})
+
+test('观看端提示条与统一操作：横幅参数、完成/跳过与 Ctrl+Alt 脱控', () => {
+  const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
+  assert.match(source, /wmain\(int argc, wchar_t \*\*argv\)/, '宽字符入口直接拿 UTF-16 参数')
+  assert.match(source, /_wfopen_s/, '日志路径用宽字符打开，支持中文路径')
+  assert.match(source, /L"--banner"/, '解析提示条标题参数')
+  assert.match(source, /L"--action"/, '解析提示条主操作参数')
+  assert.match(source, /SendControlLine\("done"\)/, '提示条主操作发 done')
+  assert.match(source, /SendControlLine\("skip"\)/, '提示条关闭发 skip')
+  assert.match(source, /ctrlAlt/, '识别 Ctrl+Alt 脱控手势')
+  assert.match(source, /swallowedKeys/, '吞掉脱控修饰键的按下与抬起')
+  assert.match(source, /void ReleaseControl\(\)/, '脱控把控制权交回 Agent')
+})
+
+test('观看端真进程：中文横幅、按钮与中文路径日志按 UTF-16 解析不乱码（不开窗口）', { skip: process.platform !== 'win32' ? '仅 Windows 原生程序' : false }, (t) => {
+  const exe = join(native, 'out', 'pcwork-viewer.exe')
+  if (!existsSync(exe)) return t.skip('未构建 pcwork-viewer.exe')
+  const viewerDir = join(native, 'viewer')
+  const sourceMtime = Math.max(statSync(join(viewerDir, 'viewer.cpp')).mtimeMs, statSync(join(viewerDir, 'h264_decoder.cpp')).mtimeMs)
+  if (statSync(exe).mtimeMs < sourceMtime) return t.skip('pcwork-viewer.exe 早于源码，先执行 npm run build:native')
+
+  const scratchRoot = join(root, '.tmp')
+  mkdirSync(scratchRoot, { recursive: true })
+  const dir = mkdtempSync(join(scratchRoot, 'pcwork-中文路径-'))
+  const logDir = join(dir, '日志子目录')
+  mkdirSync(logDir, { recursive: true })
+  const logPath = join(logDir, 'viewer-中文.log')
+  const banner = '请完成中文协助横幅'
+  const action = '完成协助按钮'
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  // 不传 --port：开完日志并写完参数记录就在建窗前退出，测试不会往桌面弹窗口
+  const run = spawnSync(exe, ['--banner', banner, '--action', action, '--log', logPath], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+
+  assert.equal(run.status, 2, `应在建窗前因缺 --port 退出，实得 code=${run.status} signal=${run.signal}`)
+  assert.ok(existsSync(logPath), '中文路径下的日志文件已创建')
+  assert.ok(readFileSync(logPath, 'utf8').includes(`banner=${banner} action=${action}`), '横幅标题与主按钮文案应与传入中文一致')
 })

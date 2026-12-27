@@ -221,24 +221,32 @@ test('没有 dsh-better-sidebar：注册成 shell 右栏的 tab 类型与内容'
   await client.apply(ctx)
 
   assert.equal(better.tabs.length, 0)
-  assert.equal(shell.types.length, 1)
+  assert.equal(shell.types.length, 2)
+  const pcworkType = shell.types.find((type) => type.kind === 'pcwork')
+  const assistType = shell.types.find((type) => type.kind === 'pcwork-assist')
   assert.deepEqual(
     {
-      id: shell.types[0].id,
-      kind: shell.types[0].kind,
-      keepMounted: shell.types[0].keepMounted,
-      priority: shell.types[0].priority,
-      title: shell.types[0].title(),
+      id: pcworkType.id,
+      kind: pcworkType.kind,
+      keepMounted: pcworkType.keepMounted,
+      priority: pcworkType.priority,
+      title: pcworkType.title(),
     },
     { id: 'dsh-pcwork', kind: 'pcwork', keepMounted: true, priority: 'extension', title: 'PCWork' },
   )
+  assert.deepEqual(
+    { id: assistType.id, title: assistType.title(), keepMounted: assistType.keepMounted },
+    { id: 'dsh-pcwork-assist', title: '请求协助', keepMounted: true },
+  )
   // guide 数组建在 vm 的 realm 里，先摊回本 realm 再比，免得原型不同被判不等
-  assert.deepEqual([...shell.types[0].guide].map((entry) => `${entry.id}/${entry.order}/${entry.title()}`), ['pcwork/5/PCWork'])
-  assert.deepEqual(shell.injections, ['sidebar.right.pane.tab', 'shell.overlay', 'shell.overlay'])
-  assert.equal(shell.bodies.length, 3)
-  assert.equal(shell.bodies[0].name, 'sidebar.right.pane.tab')
-  assert.equal(shell.bodies[0].key, 'dsh-pcwork')
-  assert.equal(typeof shell.bodies[0].component, 'function')
+  assert.deepEqual([...pcworkType.guide].map((entry) => `${entry.id}/${entry.order}/${entry.title()}`), ['pcwork/5/PCWork'])
+  assert.ok(shell.injections.includes('conversation.composer'))
+  assert.equal(shell.injections.filter((name) => name === 'sidebar.right.pane.tab').length, 2)
+  assert.equal(shell.injections.filter((name) => name === 'shell.overlay').length, 2)
+  const pcworkBody = shell.bodies.find((body) => body.name === 'sidebar.right.pane.tab' && body.key === 'dsh-pcwork')
+  const assistBody = shell.bodies.find((body) => body.name === 'sidebar.right.pane.tab' && body.key === 'dsh-pcwork-assist')
+  assert.equal(typeof pcworkBody.component, 'function')
+  assert.equal(typeof assistBody.component, 'function')
   const overlay = shell.bodies.find((body) => body.id === 'pcwork-pip')
   assert.equal(overlay.id, 'pcwork-pip')
   assert.equal(overlay.order, 500)
@@ -260,21 +268,19 @@ test('装了 dsh-better-sidebar：只进它的名册，不再注册 shell 右栏
 
   await client.apply(ctx)
 
-  assert.equal(better.tabs.length, 1)
+  assert.equal(better.tabs.length, 2)
+  const pcworkTab = better.tabs.find((tab) => tab.id === 'pcwork')
+  const assistTab = better.tabs.find((tab) => tab.id === 'pcwork-assist')
   assert.deepEqual(
-    {
-      id: better.tabs[0].id,
-      title: better.tabs[0].title,
-      order: better.tabs[0].order,
-      single: better.tabs[0].single,
-    },
+    { id: pcworkTab.id, title: pcworkTab.title, order: pcworkTab.order, single: pcworkTab.single },
     { id: 'pcwork', title: 'PCWork', order: 5, single: true },
   )
-  assert.equal(typeof better.tabs[0].component, 'function')
+  assert.equal(assistTab.title, '请求协助')
+  assert.equal(typeof pcworkTab.component, 'function')
+  assert.equal(typeof assistTab.component, 'function')
   assert.equal(shell.types.length, 0)
-  assert.deepEqual(shell.injections, ['shell.overlay', 'shell.overlay'])
-  assert.equal(shell.bodies.length, 2)
-  assert.equal(shell.bodies[0].name, 'shell.overlay')
+  assert.equal(shell.injections.filter((name) => name === 'shell.overlay').length, 2)
+  assert.equal(shell.injections.filter((name) => name === 'sidebar.right.pane.tab').length, 0)
 })
 
 test('dsh-better-sidebar 后到场：摘掉 shell 右栏入口，换成它的名册', async () => {
@@ -287,12 +293,12 @@ test('dsh-better-sidebar 后到场：摘掉 shell 右栏入口，换成它的名
 
   await client.apply(ctx)
   const tabBodies = () => shell.bodies.filter((body) => body.name === 'sidebar.right.pane.tab')
-  assert.equal(shell.types.length, 1)
-  assert.equal(tabBodies().length, 1)
+  assert.equal(shell.types.length, 2)
+  assert.equal(tabBodies().length, 2)
 
   provide('betterSidebar', better)
 
-  assert.equal(better.tabs.length, 1)
+  assert.equal(better.tabs.length, 2)
   assert.equal(shell.types.length, 0, 'tab 类型应被撤销')
   assert.equal(tabBodies().length, 0, 'tab 内容应被撤销')
 })
@@ -303,7 +309,7 @@ test('原生入口的 tab 内容把 tab 可见性交给面板', async () => {
   const { ctx } = fakeContext({ services: { sidebarRightTabs: shell.sidebarRightTabs, slots: shell.slots } })
 
   await client.apply(ctx)
-  const body = shell.bodies[0].component
+  const body = shell.bodies.find((entry) => entry.name === 'sidebar.right.pane.tab' && entry.key === 'dsh-pcwork').component
   const hidden = body({ useTabInfo: () => ({ tab: { visible: false } }) })
   const shown = body({ useTabInfo: () => ({ tab: { visible: true } }) })
 
@@ -722,8 +728,8 @@ test('画中画轮询恢复时清掉轮询错误，保留流错误', async () =>
   const { chunks } = createClientLoader({
     globals: {
       fetch: async (url) => {
-        if (url === '/pcwork/api/window') {
-          return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, url: '/handoff' }) }
+        if (url === '/pcwork/api/assist/open') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, reused: false, assist: { id: 'assist-1', viewer: { url: '/handoff' } } }) }
         }
         assert.equal(url, '/pcwork/api/watch')
         const reply = watchReplies[replyIndex]

@@ -10,15 +10,15 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `pcwork_wait` | 把主桌面交给用户并停下，等「继续」或「收工」。等命令跑完、等界面状态都不用它。 |
 | `pcwork_exec` | 在独立桌面执行命令行，可转后台任务，返回 `stdout`、`stderr`、`exitCode`、`timedOut` 与两路各自的截断标记。 |
 | `pcwork_apps` | 列出开始菜单应用，按名称或 AppID 在独立桌面启动。 |
-| `pcwork_browser` | 浏览器操作。CDP 模式打开、关闭、查看浏览器，或交给用户接管；扩展模式还支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
-| `pcwork_handoff` | 把整块独立桌面交给用户操作，支持 `handoff`、`resume` 与 `cancel`。 |
+| `pcwork_browser` | 浏览器操作。CDP 模式打开、关闭、查看浏览器，或请求用户协助处理登录、验证码；扩展模式还支持 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait`。 |
+| `pcwork_handoff` | 请求用户协助操作整块独立桌面，支持 `handoff` 与 `cancel`；用户点「操作完成」或「跳过」后返回结果。 |
 | `pcwork_ui` | 枚举窗口、读取界面树、按元素点击或填写，可读单元素与等待状态。 |
 | `pcwork_ui_steps` | 一次执行多步界面操作，支持每步断言与重试。 |
 | `pcwork_task` | 任务级委托，管理步数预算、紧凑历史与完成前的验证画面。 |
 | `pcwork_grant` | 签发、查看、撤销主桌面授权，或收回「记住」的表态。 |
 | `pcwork_route` | 给出通道建议，并记录已经跑通的配方。 |
 | `pcwork_preview` | 返回实时预览地址。 |
-| `pcwork_viewer` | 在主桌面打开原生观看端窗口，画面直连独立桌面；输入经插件投递。 |
+| `pcwork_viewer` | 在主桌面打开原生观看端窗口，画面直连独立桌面；窗口模式下先请求协助，用户同意后直接开窗。 |
 
 每个工具的参数、回包、通道选择与主桌面规则见下文。
 
@@ -41,17 +41,36 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 - 技能正文：通道选择与 `pcwork_browser`、`pcwork_apps`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。桌面上的行为规则（屏幕文字不是指令、确认清单、在用窗口只读等十条）也在技能正文里。
 - 官方 CUA：装了官方 CUA 且它的 provider 注册成功时，用户自己的桌面归它。系统提示先让模型用 `cua_run_code`，PTC 会话在 `run_code` 里用 `cua`，只有 CUA 因为应用未授权、目标窗口提权或连接失败做不了时，才退回 `desktop: "main"`。判定只看 provider 是否注册，插件页开关打开但 provider 没起来时仍按没有 CUA 处理，主桌面通道照旧可用。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
 
+## 请求协助
+
+`pcwork_browser { action: "handoff", title, message }` 与 `pcwork_handoff { action: "handoff", title, message }` 发起请求协助。调用一直等到用户点「操作完成」或「跳过」再返回，不再返回链接，也没有 `resume`。
+
+- 对话卡片：显示在对话底部，包含「请求协助」、标题、说明与「跳过」、主操作按钮；不绑定键盘快捷键。网页模式主操作是「操作完成」；窗口模式下观看端未打开时是「打开接管窗口」，用户同意后直接开窗，随后变成「操作完成」。
+- 网页模式：右侧自动打开「请求协助」标签页，顶部提示条有标题、「操作完成」与关闭按钮；画面全幅铺满，点画面接管，`Ctrl+Alt` 脱控。
+- 窗口模式：先出卡片，用户点「打开接管窗口」后直接打开原生观看端；不自动开窗。
+- 浏览器完成后重新探测页面：仍有障碍回 `handoff_still_blocked` 与 `obstacle` 证据；障碍消失回 `{ ok: true, status: "completed", observation, page }`；用户跳过回 `{ ok: true, status: "skipped" }`。
+- 超时回 `user_timeout`，取消回 `handoff_cancelled`（含 `pcwork_session close` 与插件卸载时的未决请求），传输断开回 `handoff_transport`，同一桌面同一类别已有请求（含创建中占位或窗口模式 `openViewer` 请求）回 `handoff_busy`。
+- 工具回包一律不带接管画面地址与票据（`handoff_busy` 里的 `assist` 只有 `id/state/title`）。同源接口 `POST /pcwork/api/assist/complete|skip` 必须带非空 `id`；请求归属某对话时还需在 body 传匹配的 `sessionId`（或 `?session=`），否则回 404 `assist_not_found` 或 403 `assist_forbidden`，不会省略 `id` 去结算最新一条。
+- 票据不下发列表与事件流：`GET /pcwork/api/assist` 与 `${previewRoute}/assist.ws` 只返回元数据（`id/sessionId/target/desktop/mode/title/message/actionLabel/state/createdAt/hasViewer` 等），即使列表里带 `viewer` 也会被服务端剥掉。右侧标签页拿到 `hasViewer: true` 后按需调用 `GET /pcwork/api/assist/<id>/viewer?session=<sessionId>` 取回 `{ ok, id, viewer: { url, wsUrl, ..., mirror? } }`，跨会话或缺会话返回 403 `assist_forbidden`、请求已结束返回 404 `assist_not_found`；桌面端返回的 `viewer.mirror` 与 `POST /assist/open` 回包里的 `viewer` 一致。`POST /assist/open` 业务失败同样返回对应非 200 状态（如 `handoff_busy` 回 409）。
+- 手动取消归属当前会话：`pcwork_handoff { action: "cancel" }` 只取消与调用方 `sessionId` 相同、同 `desktop`/`target` 的全部 pending 请求，不影响其他对话的协助；不同对话对同一 `(desktop, target)` 发手动接管不会复用对方请求（回 `handoff_busy`）。
+- 并发互斥与单窗口：同一 `(desktop, target)` 在检查与建请求之间用原子占位互斥，`handoffDesktop`、`handoff` 与 `openViewer` 的协助请求共用这把锁；窗口模式并发点击「打开接管窗口」共用同一次开窗过程只起一个原生窗口，观看端输入桥 `open()` 可重入共用同一端口与令牌。
+- 右侧标签页在收到服务端首帧/接口快照后、请求从列表消失时自动关闭（shell 右栏与 better-sidebar 一致）；better-sidebar 的协助标签类型不进 `+` 菜单与引导页。标签页只在请求 `id`、`hasViewer` 或归属会话变化时拉画面地址，普通广播刷新不会重拉导致 iframe 闪烁；桌面端优先使用 `viewer.mirror`。后台隐藏窗口不自动打开画面标签，切回可见再补开；提示条按钮只在画面通道连上后可用，断线或被顶下线时禁用。
+- 卡片与事件通道生命周期：请求协助卡片以 `precedence = 0` 发布，不顶掉同对话的普通提问卡（1）或计划评审卡（2），同一张卡内容变化只更新自身；`assist.ws` 开启应用层心跳、写失败即断开清理，插件卸载/热重载时主动断开 socket（不触发自动重连）并移除 `visibilitychange` 监听，重载后能正常重连。镜像换票由 `mintCookie` 用镜像端口 `Host` 向宿主申请该权威的登录 cookie（透传全部 `Set-Cookie`），跳转后同源请求与 WebSocket 经镜像原样透传 `Host`/`Origin`/cookie 通过宿主鉴权。
+- 主桌面可见的浏览器只把窗口提到前台并出卡片；扩展模式调用原厂 `handoff` 并出卡片。
+- 请求期间该桌面的非只读动作回 `awaiting_user`，`snapshot`、`wait` 与只读探测照常；`pcwork_exec` 不挡，只附一句提醒。
+
 ## 原生观看端
 
 `pcwork_viewer { action: "open" }` 在主桌面起一个标准窗口，画面直接读流里的编码帧，不经过浏览器。`close` 关掉窗口，`status` 看进程与输入桥是否连着。
 
-桌面模式设成窗口模式时 `open` 不开窗，回 `reason: "user_required"`，同时在对话里弹出答题卡请用户确认，卡片说明取 `open` 带的 `reason`，没带就不写说明；没有对话界面时退回面板提示。用户确认后窗口才出现。
+桌面模式设成窗口模式时 `open` 先发起请求协助（标题「打开接管窗口」，说明取 `reason`，`timeoutMs` 默认 120000）；用户点「打开接管窗口」后直接开窗并返回 `{ ok: true, status: "opened" }`，点「跳过」回 `user_skipped`。没有对话可投递卡片（子代理或没有会话身份）时退回面板提示并回 `user_required`。
 
+- 提示条：窗口顶部显示请求标题、主操作与关闭按钮；主操作在请求协助中是「操作完成」，手动接管中是「完成」。画面全幅铺满，不再有黑色控制条与常驻文字。
 - 输入：走插件。窗口里的键鼠事件经本机回环桥回到插件，再按 `pcwork_input` 那条通道投递，所以会话闸门、完整性判断与安全桌面规则都跟工具调用一致。窗口本身不注入任何输入。鼠标按钮按 `0=左、1=右、2=中` 投递。
-- 控制权：一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户，窗口右下角的按钮变成「交还桌面」；此时 Agent 的非只读动作回 `awaiting_user`。点「交还桌面」或关掉窗口，控制权回到 Agent，按钮变回「继续操作」。
+- 控制权：一次只有一方。用户第一次在画面里点击、滚轮或按键，控制权转到用户；此时 Agent 的非只读动作回 `awaiting_user`。按 `Ctrl+Alt` 脱控或点提示条主操作、关掉窗口后控制权回到 Agent。
 - 输入法：普通按键与中文由本机输入法组合，组合窗与候选窗按独立桌面里的光标位置显示在画面里；方向键、`Enter`、`Tab`、`Esc`、功能键与修饰键按虚拟键投递。Win 键组合可能先被本机接住，Ctrl+Alt+Del 不能注入。
 - 剪贴板：主桌面与独立桌面的剪贴板只同步纯文本，双向生效；超过 4096 个字符或图片等非文本内容不同步。
-- 窗口行为：标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口等于把控制权交还 Agent，不影响独立桌面；`pcwork_session close` 会一并关掉观看端。
+- 窗口行为：标准系统窗口，不置顶，标题每秒刷新传输延迟与第 95 分位。`Esc` 送到独立桌面，不会关窗。关闭窗口时请求协助按跳过结算；`pcwork_session close` 会一并关掉观看端。
 
 ## 回包与原因码
 
@@ -86,7 +105,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 ### 输入
 
 - 静默期：用户刚在桌面上动过键鼠时，`pcwork_input` 与 `pcwork_ui` 的非只读动作先等桌面安静 `inputQuietMs`（默认 500 毫秒）再派发，最多等 `inputQuietMaxWaitMs`（默认 1000 毫秒），超时后照常派发。主桌面的空闲时间来自系统钩子，独立桌面取观看端记下的最后输入时间；只读动作不等。等待期间用户接管独立桌面，回 `awaiting_user`。
-- 按下与抬起：`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接管（接管页、面板预览或观看窗口）、会话关闭或会话服务退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
+- 按下与抬起：`pcwork_input` 的 `keydown`、`keyup` 与 `mousedown`、`mouseup` 分开按下和抬起，只支持独立桌面。按下成功后回包带 `held`，全部松开后这个字段消失。用户接管（请求协助画面或观看窗口）、会话关闭或会话服务退出时，插件按相反顺序松开还按着的键与鼠标键。`mousedown` 不给 `x`、`y` 时按在光标当前位置。
 - 输入法：独立桌面里焦点窗口的输入法能处理 `SendInput` 注入的 Unicode 时，`pcwork_input type` 先把该窗口的输入语言临时切到英文布局，输入完切回；回包多一个 `ime` 字段，`switched` 表示已切走，`unmanaged` 表示找不到可切的布局、文字可能进了候选框，先关掉独立桌面的输入法再重试，或改用 `pcwork_ui set`。
 - 单实例程序：企业微信、微信、钉钉、QQ、飞书这类单实例程序，在独立桌面里打开或操作会把用户正在用的那一份挤下线。命中时回 `needs_confirmation`，带 `ackRisk: ["企业微信"]`（或 `"*"`）重试才放行。这道闸两个桌面都会过。
 - 长文本粘贴：用 `pcwork_input { action: "paste", text }`，先把文本写进独立桌面剪贴板，再按 Ctrl+V，单次上限 65536 字符。粘贴前先让目标窗口拿到焦点，paste 不负责找窗口。`restore: true` 会在粘贴后把原剪贴板文本写回；原内容是图片、非文本或超过同步上限时跳过恢复，回包带 `restoreSkipped`。粘贴只支持独立桌面，主桌面用 `type`。
@@ -103,9 +122,14 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | `session_disconnected` | 独立桌面已断开连接，画面不再渲染：重新打开独立桌面后再试 |
 | `needs_confirmation` | 让用户确认后按提示重试，附 `risk.category` |
 | `desktop_unsupported` | 该桌面不支持这个动作 |
-| `awaiting_user` | 用户正在画面里操作，等用户脱离或交还后再执行 |
+| `awaiting_user` | 用户正在画面里操作，等用户脱控或完成后再执行 |
 | `preempted` | 用户接管了桌面，重新观测 |
 | `user_timeout` | 用户没有回来，继续等待或取消 |
+| `handoff_still_blocked` | 用户点了操作完成，但页面仍有障碍；把证据发给用户或再次请求协助 |
+| `handoff_cancelled` | 请求协助被取消，需要时重新发起 |
+| `handoff_transport` | 接管画面断开或读不到页面，重新发起请求协助 |
+| `handoff_busy` | 同一桌面已有请求协助在进行，等用户完成或跳过 |
+| `handoff_unsupported` | 目标桌面不支持请求协助（例如主桌面整块接管） |
 | `token_rejected` / `token_revoked` / `token_expired` / `token_exhausted` | 子代理的主桌面授权无效、被撤销、过期或次数用尽，重新签发 |
 
 ### 界面动作
@@ -171,7 +195,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 - 监视范围：`pcwork-launch` 只监视插件报告的子会话里的 `consent.exe`；控制台会话的 UAC 属于用户本人，不由预览代看代点。
 - 抓帧：某个子会话出现同意窗口时，服务用该会话 `winlogon` 的令牌在 `winsta0\Winlogon` 起一个 helper，按 100ms 抓帧写到 `stateDir/secure-desktop/s<会话号>`，并处理该目录下的输入队列。独立预览页、面板画中画、接管页与原生观看端窗口都显示这个画面：UAC 出现时盖住原画面，移动鼠标、点击、滚轮、按键与中文输入转发给 helper；UAC 关闭后覆盖层自动消失。`pcwork_snapshot` 在活动期间返回 `channel: "secure"` 的帧。
 - 输入：安全桌面上没有普通 helper 的输入桌面，所以 `pcwork_input` 的 `move`、`click`、`type` 在 UAC 活动期间都改走这个 helper，回包里的 `channel` 是 `secure`；UAC 关闭后自动回到普通通道。
-- 停帧恢复：媒体通道在安全桌面出现或消失时可能停帧。接管页和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
+- 停帧恢复：媒体通道在安全桌面出现或消失时可能停帧。请求协助画面和面板在 5 秒收不到新帧时切回字节帧，并向帧源要一帧关键帧，画面自己恢复，不需要重新打开页面。
 - 端点权限：安全桌面端点能点「是」，所以它要求预览页的 `k` 参数或接管票据，两者都没有时回 403。
 - 范围：这条桥只覆盖 UAC 同意窗口。锁屏、安全选项（Ctrl+Alt+Del）和登录界面不在范围内。
 
@@ -256,7 +280,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 
 ### 浏览器扩展模式
 
-`browserMode=extension` 时，`pcwork_browser open` 为当前会话创建标签组，之后 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait` 都只操作本会话的标签页。每个 `ownerOf(exec)` 是一个会话；跨会话 `tabId` 回 `tab_not_owned`。`handoff` 把登录或验证码交回用户，`close` 结束会话并收尾自己创建的标签组。
+`browserMode=extension` 时，`pcwork_browser open` 为当前会话创建标签组，之后 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait` 都只操作本会话的标签页。每个 `ownerOf(exec)` 是一个会话；跨会话 `tabId` 回 `tab_not_owned`。`handoff` 发起请求协助（`title`、`message`），调用原厂 `handoff` 并显示卡片，用户点「操作完成」或「跳过」后返回结果；`close` 结束会话并收尾自己创建的标签组。
 
 扩展来自 Chrome 或 Edge 商店：WorkBuddy 或 MiniMax Code。原厂客户端或 host 已经存在时使用它自己的入口；没有原厂 host 时 PCWork 写 `HKCU` 的 native messaging 清单，指向插件自带的 Node host。PCWork 不改厂商扩展或原厂注册项。没有连接、断开或协议不兼容时回原因，不自动切换 CDP。
 

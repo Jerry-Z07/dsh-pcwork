@@ -118,16 +118,15 @@ test('桌面没开时画中画没有可看目标，mode 跟着设置走', async 
   assert.deepEqual(watch.targets, [])
 })
 
-test('桌面模式设成网页模式后，Agent 开窗被拒，画中画不再自动出现', async (t) => {
+test('桌面没开时 Agent 开窗被拒，窗口模式不自动出画中画', async (t) => {
   const { sessions } = await makeSessions(t)
   assert.equal(sessions.previewMode, 'client')
-  // 网页模式下这道门禁不生效，回的是桌面没开
   sessions.setPreviewMode('web')
   assert.equal((await sessions.openViewer()).reason, 'session_closed')
   sessions.setPreviewMode('client')
-  const opened = await sessions.openViewer()
-  assert.equal(opened.ok, false)
-  assert.equal(opened.reason, 'user_required')
+  const denied = await sessions.openViewer()
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'session_closed')
   assert.equal((await sessions.watchState()).mode, 'manual')
   sessions.setPreviewMode('nonsense')
   assert.equal(sessions.previewMode, 'client')
@@ -201,7 +200,7 @@ test('窗口模式下 Agent 开观看端会留下面板能读到的请求', asyn
   assert.ok(status.viewerRequest.at > 0)
 })
 
-test('接管请求做成答题卡时不再留下面板提示', async (t) => {
+test('接管请求做成请求协助卡片时不再留下面板提示', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-prompt-'))
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
@@ -215,28 +214,26 @@ test('接管请求做成答题卡时不再留下面板提示', async (t) => {
     onExit: () => () => {},
     async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
   }
-  const asked = []
-  const prompts = {
-    requestOpen(params) { asked.push(params); return true },
-    cancel() {},
-  }
-  const sessions = new SessionManager(stubCtx(), options, { sidecar, prompts })
+  const sessions = new SessionManager(stubCtx(), options, { sidecar })
   t.after(async () => { await sessions.dispose?.().catch(() => {}) })
 
-  const agent = { id: 'root' }
-  const result = await sessions.openViewer({ agent, reason: '需要你在页面上登录' })
-  assert.equal(result.reason, 'user_required')
-  assert.equal(result.requested, true)
-  assert.match(result.detail, /对话/)
-  assert.equal(asked.length, 1)
-  assert.equal(asked[0].agent, agent)
-  assert.equal(asked[0].reason, '需要你在页面上登录')
+  const agent = { id: 'root', session: { header: { id: 'root', origin: 'root' } } }
+  const pending = sessions.openViewer({ agent, reason: '需要你在页面上登录' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const request = sessions.assistState().requests[0]
+  assert.equal(request.mode, 'viewer')
+  assert.equal(request.sessionId, 'root')
+  assert.equal(request.title, '打开接管窗口')
+  assert.equal(request.message, '需要你在页面上登录')
   // 卡片已经请过用户，面板不该再标一次入口
   const status = await sessions.status({ touch: false })
   assert.equal(status.viewerRequest, undefined)
+  await sessions.completeAssist({ id: request.id, action: 'skip', sessionId: 'root' })
+  const result = await pending
+  assert.equal(result.reason, 'user_skipped')
 })
 
-test('接不下答题卡时请求退回面板提示', async (t) => {
+test('没有对话可投递卡片时请求退回面板提示', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-fallback-'))
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
@@ -250,11 +247,10 @@ test('接不下答题卡时请求退回面板提示', async (t) => {
     onExit: () => () => {},
     async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
   }
-  const prompts = { requestOpen: () => false, cancel() {} }
-  const sessions = new SessionManager(stubCtx(), options, { sidecar, prompts })
+  const sessions = new SessionManager(stubCtx(), options, { sidecar })
   t.after(async () => { await sessions.dispose?.().catch(() => {}) })
 
-  const result = await sessions.openViewer({ agent: { id: 'root' } })
+  const result = await sessions.openViewer({ agent: { id: 'root', session: { header: { id: 'root', origin: 'subagent' } } } })
   assert.match(result.detail, /面板/)
   const status = await sessions.status({ touch: false })
   assert.equal(typeof status.viewerRequest?.at, 'number')

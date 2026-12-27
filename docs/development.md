@@ -44,12 +44,12 @@ PCWork/
 
 ```text
 lib/
-├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.settings.js prompt.js
+├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.assist.js client.settings.js
 ├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js skill.js ui-tree.js cua.js tool-visibility.js
 ├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js apps.js coordinates.js escalation.js exec-guard.js held-inputs.js snapshot.js
 ├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js native-stage.js integrity.js lease.js
 ├─ 预览流：preview-page.js stream.js stream-probe.js webrtc.js ws.js decode-backpressure.js mirror.js
-├─ 接管：remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js viewer-bridge.js
+├─ 请求协助：assist.js remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js viewer-bridge.js
 ├─ 浏览器：browser.js browser-session.js cdp.js
 ├─ 主桌面：desktop.js desktop-guard.js grants.js secure-desktop.js main-activity.js
 ├─ 安装与就绪：readiness.js setup.js setup-install.js
@@ -73,7 +73,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 | `npm test` | 单元与契约测试：配置校验、15 个工具的 `output.schema`、WebSocket 握手与帧编解码、Annex-B 切分与 codec 字符串，以及流分片、消息缓冲、租约并发、帧源关闭与客户端恢复等边界 | 无 |
 | `npm run test:live` | 真实 `open → 工具链路 → close`，验证 Medium、名额回 0、无残留 | 真机桌面与唯一子会话名额；两次运行间隔 60 秒以上 |
 | `npm run test:remote` | 无头 Chrome 的接管链路：CDP 帧、点击、文本输入与完成后的页面探测 | Chrome 或 Edge |
-| `npm run test:desktop` | 整块桌面的接管链路：真实子会话、预览流、模拟用户、首帧与 `resume` 换新观测；再起一次真的观看端窗口，确认出帧后进程还在 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
+| `npm run test:desktop` | 整块桌面的请求协助链路：真实子会话、预览流、模拟用户操作完成换新观测；再起一次真的观看端窗口，确认出帧后进程还在 | `PCWORK_E2E_DESKTOP=1`，`native/out` 有会话服务与桌面服务，机器登过桌面 |
 | `npm run test:app` | 桌面端集成：把仓库 link 进独立 desktop profile，启动安装好的 DeepSeek Harness，打开 PCWork 面板与独立桌面 | `PCWORK_APP_E2E=1`，桌面端未运行，`native/out` 有 sidecar；用 `PCWORK_APP_EXE` 指定安装路径 |
 
 `test/session-keep-session.test.js` 用假会话服务与预置租约覆盖 `keepSessionWhenClosed` 的 `close` 收尾和新实例的 `child_session_occupied`，不启动真实会话控制工具与会话服务。真实断开子会话的状态，以及 `resetSession:false` 与 `_preexistingSessionId` 的重连路径，不在单元测试覆盖范围内，也没有 `test:live` 用例。
@@ -117,15 +117,15 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 </details>
 
 <details>
-<summary>接管页 WebRTC</summary>
+<summary>请求协助画面 WebRTC</summary>
 
-- 信令与打包：接管页的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。
-- 连接建立：远端候选可能早于 SDP 到达，接管页与侧栏预览会先排队，等 `setRemoteDescription()` 完成后再调用 `addIceCandidate()`。
+- 信令与打包：请求协助画面的 WebRTC 主路径走 `/pcwork/preview/webrtc.ws` 信令，访问单元由 `node-datachannel` 打包成 RTP（H.264/HEVC 用长度前缀，AV1 用 `TemporalUnit`，载荷类型 96/97/98），浏览器 `<video>` 解码后再画到画布。
+- 连接建立：远端候选可能早于 SDP 到达，请求协助画面与侧栏预览会先排队，等 `setRemoteDescription()` 完成后再调用 `addIceCandidate()`。
 - 关键帧：轨道打开后，`previewStream.requestKeyframe()` 向流进程发一字节命令，NVENC 与 oneVPL 在下一帧强制 IDR；轨道打开前的请求会因还没有 `#open` 而丢掉。其它编码器仍靠 2 秒 GOP。
 - 回退：node-datachannel 加载失败、ICE 不通或浏览器解不了当前编码器时回 WebCodecs。同一张接管票只保留最新控制连接，旧连接以 4001 关闭；控制 WS 与 WebRTC 信令都有心跳，30 秒收不到入站帧就断开。
 - 解码恢复：WebCodecs 解码器报错或配置失败时会清理背压和待处理关键帧，重新向服务端请求配置；重建前旧解码器的迟到输出会被丢弃。
 - 面板与画中画：面板主画布与画中画优先 WebRTC，失败时回 WebCodecs；面板在播同一块桌面时画中画镜像面板画布，不再单开一条观看端。
-- 桌面端镜像：桌面端的预览页与接管页由 `lib/mirror.js` 起的回环镜像端口承载：镜像只转发 `<previewRoute>/` 前缀，`enter` 用 launch token 换宿主 cookie，WS 升级原样转给宿主端口。
+- 桌面端镜像：桌面端的预览页与请求协助画面由 `lib/mirror.js` 起的回环镜像端口承载：镜像只转发 `<previewRoute>/` 前缀，`enter` 用 launch token 换宿主 cookie，WS 升级原样转给宿主端口。
 
 </details>
 

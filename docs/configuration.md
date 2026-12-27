@@ -25,7 +25,7 @@
 - 画面编码、帧率、画面尺寸改动会重启预览编码；会话没开时先记下，下次打开时采用。
 - 预览比例只改变预览外框，保存后立即生效，不重启编码。
 - 预览传输决定怎么接画面：自动先试 WebRTC，连不上改用 WebCodecs；本机连接时 WebCodecs 少一层抖动缓冲，延迟更低。重新打开预览生效。
-- 桌面模式决定观看与接管走哪条路：窗口模式用原生观看端，预览页、画中画与预览传输不出现；网页模式在浏览器里看预览页、画中画与接管页。保存后下一次开窗生效。
+- 桌面模式决定观看与接管走哪条路：窗口模式用原生观看端，预览页、画中画与预览传输不出现；网页模式在浏览器里看预览页、画中画与右侧「请求协助」标签页。保存后下一次开窗生效。
 - 桌面尺寸选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
 
 > [!NOTE]
@@ -85,7 +85,7 @@
 | `previewCapture` | `printwindow` | 抓帧后端：`printwindow`（可用）或 `bitblt`（本机实测全黑，仅作实验开关） |
 | `previewRoute` | `/pcwork/preview` | 挂在宿主 HTTP 上的预览路径前缀；WebSocket 固定在其下的 `stream.ws` |
 | `pipMode` | `auto` | 画中画出现时机：`auto` 有新画面就出现，`manual` 只在侧栏面板点「显示画中画」之后出现 |
-| `previewMode` | `client` | 桌面模式，默认窗口模式：`client` 用原生观看端窗口观看与接管，`web` 在浏览器里看预览页、画中画与接管页。设置页可改，下一次开窗生效 |
+| `previewMode` | `client` | 桌面模式，默认窗口模式：`client` 用原生观看端窗口观看与接管，`web` 在浏览器里看预览页、画中画与右侧「请求协助」标签页。设置页可改，下一次开窗生效 |
 | `previewAspect` | `auto` | 预览比例：`auto` 按桌面实际分辨率；`16:9`、`16:10`、`4:3`、`21:9` 固定预览外框比例，画面等比缩放 |
 | `apiRoute` | `/pcwork/api` | 侧栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
@@ -267,7 +267,7 @@ AMD 的 `*_amf` 走 AMF 直连（`amfrt64.dll` 随驱动安装），Intel 的 `*
 </details>
 
 - `auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试硬件编码器，NVENC、Intel QSV 与 AMD AMF 走 GPU 直连，失败后退 `libx264`：1080p 实时下 `libx265`、`libsvtav1` 跟不上。浏览器解不了当前 codec 时面板自动 `POST /stream` 降到 H.264，只降一次。
-- 面板、画中画与接管页的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
+- 面板、画中画与请求协助画面的 WebRTC 通道支持 H.264、HEVC、AV1；浏览器解不了当前编码器时回退 `stream.ws` 加 WebCodecs。
 
 <details>
 <summary>抓帧与缩放</summary>

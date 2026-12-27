@@ -531,3 +531,29 @@ test('控制权被拒时把当前持有者推回去，按钮据此复位', async
   socket.write('begin\n')
   assert.equal(await reader.next(), 'control user')
 })
+
+test('open 可重入：并发多次 open 共用一次启动拿到相同有效 port/token，close 后可重新开桥', async (t) => {
+  const bridge = createViewerBridge({ input: async () => ({ ok: true }) })
+  t.after(() => bridge.close())
+
+  const results = await Promise.all([bridge.open(), bridge.open(), bridge.open()])
+  for (const item of results) {
+    assert.equal(Number.isInteger(item.port) && item.port > 0, true, '并发 open 都拿到非 undefined 的端口')
+    assert.equal(typeof item.token === 'string' && item.token.length > 0, true)
+  }
+  assert.equal(new Set(results.map((item) => item.port)).size, 1, '并发 open 必须共用同一个监听端口')
+  assert.equal(new Set(results.map((item) => item.token)).size, 1, '并发 open 的 token 一致')
+  assert.equal(bridge.state().port, results[0].port)
+
+  // 第一次 open 后立即 close（不等 listen 完成），随后再 open 也不能拿到旧的挂起 Promise 或失效端口
+  const racing = bridge.open()
+  racing.catch(() => {})
+  bridge.close()
+  const reopened = await bridge.open()
+  assert.ok(Number.isInteger(reopened.port) && reopened.port > 0)
+  assert.equal(reopened.port, bridge.state().port)
+  const socket = await dial(reopened.port)
+  socket.destroy()
+  const again = await bridge.open()
+  assert.equal(again.port, reopened.port)
+})

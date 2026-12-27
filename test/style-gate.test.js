@@ -32,6 +32,7 @@ const uiFiles = [
   'lib/client.stream.js',
   'lib/client.pip.js',
   'lib/client.panel.js',
+  'lib/client.assist.js',
   'lib/client.settings.js',
   'lib/remote-viewer.js',
   'native/helper/Badge.cs',
@@ -46,6 +47,7 @@ const clientFiles = [
   'lib/client.stream.js',
   'lib/client.pip.js',
   'lib/client.panel.js',
+  'lib/client.assist.js',
   'lib/client.settings.js',
 ]
 

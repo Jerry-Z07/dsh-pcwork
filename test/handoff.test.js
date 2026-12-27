@@ -1,14 +1,8 @@
-// 接管判断：只看页面事实（地址、密码框、验证码 iframe、拦截字样、连续没变化），不靠模型猜。
+// 请求协助的页面判断：只看页面事实（地址、密码框、验证码 iframe、拦截字样），不靠模型猜。
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  HANDOFF_REASONS,
-  createHandoff,
-  detectObstacle,
-  handoffMessage,
-  pageFingerprint,
-} from '../lib/handoff.js'
+import { detectObstacle } from '../lib/handoff.js'
 
 const loginPage = {
   url: 'https://example.com/login',
@@ -34,7 +28,6 @@ test('登录墙：地址像登录页或有密码框', () => {
   const obstacle = detectObstacle(loginPage)
   assert.equal(obstacle.kind, 'login')
   assert.ok(obstacle.evidence.length >= 2)
-  assert.match(handoffMessage(obstacle), /登录/)
 })
 
 test('验证码：iframe 域名或页面字样都算', () => {
@@ -68,59 +61,8 @@ test('正常页面没有障碍', () => {
   assert.equal(detectObstacle(undefined), undefined)
 })
 
-test('指纹随页面实质变化而变', () => {
-  assert.equal(pageFingerprint(workPage), pageFingerprint({ ...workPage }))
-  assert.notEqual(pageFingerprint(workPage), pageFingerprint({ ...workPage, elementCount: 401 }))
-  assert.notEqual(pageFingerprint(workPage), pageFingerprint({ ...workPage, text: '另外一段更长的正文' }))
-})
-
-test('连续同样的观测达到阈值才判卡住', () => {
-  const handoff = createHandoff({ stallLimit: 3 })
-  // 这一页本身没有登录墙也没有验证码：前两次只记计数，第三次才算「没变化」
-  assert.equal(handoff.observe(workPage).obstacle, undefined)
-  assert.equal(handoff.observe(workPage).stallCount, 1)
-  assert.equal(handoff.observe(workPage).stallCount, 2)
-  const third = handoff.observe(workPage)
-  assert.equal(third.stalled, true)
-  assert.equal(third.obstacle.kind, 'stalled')
-})
-
-test('状态机：idle → observing → awaiting_user → resuming → done', () => {
-  const handoff = createHandoff()
-  handoff.observe(loginPage)
-  assert.equal(handoff.state, 'observing')
-  const begun = handoff.begin()
-  assert.equal(begun.ok, true)
-  assert.equal(handoff.state, 'awaiting_user')
-  assert.equal(begun.obstacle.kind, 'login')
-  assert.equal(handoff.resume().state, 'resuming')
-  assert.equal(handoff.complete().state, 'done')
-})
-
-test('没有障碍时不允许把用户叫来', () => {
-  const handoff = createHandoff()
-  handoff.observe(workPage)
-  const begun = handoff.begin()
-  assert.equal(begun.ok, false)
-  assert.equal(begun.reason, HANDOFF_REASONS.notReady)
-  assert.equal(handoff.state, 'observing')
-})
-
-test('没有在等用户时 resume 直接拒', () => {
-  const handoff = createHandoff()
-  handoff.observe(loginPage)
-  const resume = handoff.resume()
-  assert.equal(resume.ok, false)
-  assert.equal(resume.reason, HANDOFF_REASONS.notReady)
-})
-
-test('取消与重置', () => {
-  const handoff = createHandoff()
-  handoff.observe(loginPage)
-  handoff.begin()
-  const cancelled = handoff.cancel('用户不想处理')
-  assert.equal(cancelled.reason, HANDOFF_REASONS.cancelled)
-  assert.equal(handoff.state, 'done')
-  assert.equal(handoff.reset(), 'idle')
-  assert.equal(handoff.stallCount, 0)
+test('完成后再探一次：仍有障碍时给出证据', () => {
+  const obstacle = detectObstacle({ ...loginPage, url: 'https://example.com/home' })
+  assert.equal(obstacle.kind, 'login')
+  assert.ok(obstacle.evidence.some((line) => line.includes('密码')))
 })
