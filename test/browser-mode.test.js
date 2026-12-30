@@ -51,12 +51,20 @@ function fakeContext(service) {
   return ctx
 }
 
-test('browserMode 和 browserExtension 的未知值回退到兼容默认值', () => {
+test('browserMode 和 browserExtension 的未知值回退到默认值：浏览器插件与自动适配', () => {
   assert.deepEqual([...BROWSER_MODES], ['cdp', 'extension', 'dsh-browser', 'none'])
   assert.equal(normalizeBrowserMode('extension'), 'extension')
-  assert.equal(normalizeBrowserMode('unknown'), 'cdp')
+  assert.equal(normalizeBrowserMode('cdp'), 'cdp')
+  assert.equal(normalizeBrowserMode('unknown'), 'extension')
   assert.equal(normalizeBrowserExtension('workbuddy'), 'workbuddy')
   assert.equal(normalizeBrowserExtension('other'), 'auto')
+})
+
+test('不指定 browserMode 时默认使用浏览器插件模式', () => {
+  const service = fakeRegistry(undefined)
+  const state = createBrowserMode(fakeContext(service))
+  assert.equal(state.mode, 'extension')
+  assert.equal(service.providerName, 'pcwork')
 })
 
 test('cdp 与 extension 都登记同一个 pcwork provider，不按传输拆名', () => {

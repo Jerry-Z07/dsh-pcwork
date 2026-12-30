@@ -292,7 +292,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 
 ### 浏览器扩展模式
 
-`pcwork_browser` 的工具声明在插件启动时按 `browserMode` 固定：`cdp` 与 `dsh-browser` 下的 PCWork 浏览器只声明 `open`、`close`、`status`、`handoff` 与对应参数；`extension` 声明 13 个动作并省略 CDP 独有参数；`none` 只声明 `status` 与禁用说明。运行期在设置页改动后重载插件生效。
+`pcwork_browser` 的工具声明在插件启动时按 `browserMode` 固定：`cdp` 与 `dsh-browser` 下的 PCWork 浏览器只声明 `open`、`close`、`status`、`handoff` 与对应参数；`extension` 声明 13 个动作并省略 CDP 独有参数；`none` 只声明 `status` 与禁用说明。默认是浏览器插件（`extension`）。插件设置页的浏览器分组可以在浏览器插件与独立浏览器之间切换，点「应用并重载」写 profile 并重载 PCWork 插件条目后生效；工具声明不会在运行期直接变化。
 
 `browserMode=extension` 时，`pcwork_browser open` 为当前会话创建标签组，之后 `tabs`、`navigate`、`snapshot`、`click`、`fill`、`press`、`scroll`、`screenshot`、`wait` 都只操作本会话的标签页。每个 `ownerOf(exec)` 是一个会话；跨会话 `tabId` 回 `tab_not_owned`。`handoff` 发起请求协助（`title`、`message`），调用原厂 `handoff` 并显示卡片，用户点「操作完成」或「跳过」后返回结果；`close` 结束会话并收尾自己创建的标签组。
 

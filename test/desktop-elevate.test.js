@@ -98,7 +98,7 @@ function harness(options = {}) {
   const child = { on() {}, unref() {}, kill() {} }
   const backend = new DesktopBackend({
     nativeDir: dir,
-    mainDesktopHud: false,
+    mainDesktopHud: options.mainDesktopHud ?? false,
     mainDesktopElevate: options.elevate,
     brokerClient: () => fakeClient(state, script, calls),
     spawnBroker: (exe, argv) => {
@@ -214,4 +214,26 @@ test('起 Medium 时把二进制指纹与身份标签传给 broker', async () =>
   assert.ok(argv.includes('--build'))
   assert.deepEqual(argv.slice(argv.indexOf('--tag'), argv.indexOf('--tag') + 2), ['--tag', 'medium'])
   assert.ok(argv.includes('--hud'))
+})
+
+test('updateOptions 热更新主桌面开关：提权关闭立即生效，HUD 下次起 broker 生效', async () => {
+  const { backend, calls } = harness()
+  backend.updateOptions({ mainDesktopElevate: false })
+  await assert.rejects(
+    () => backend.run('snapshot', { hwnd: 777, allowElevate: true }),
+    (error) => error.code === 'blocked' && /mainDesktopElevate/.test(error.message),
+  )
+  assert.equal(calls.some((call) => call.command === 'elevate'), false)
+
+  backend.updateOptions({ mainDesktopElevate: true })
+  const shot = await backend.run('snapshot', { hwnd: 777, allowElevate: true })
+  assert.equal(shot.hwnd, 777)
+
+  const spawnLog = []
+  const hud = harness({ mainDesktopHud: true, spawnLog })
+  hud.backend.updateOptions({ mainDesktopHud: false })
+  await hud.backend.run('uiProbe', {})
+  assert.equal(spawnLog.length, 1)
+  const { argv } = spawnLog[0]
+  assert.deepEqual(argv.slice(argv.indexOf('--hud'), argv.indexOf('--hud') + 2), ['--hud', '0'])
 })

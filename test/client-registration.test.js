@@ -22,6 +22,7 @@ function loadClient(globals = {}) {
     globals: {
       ...(globals.location === undefined ? {} : { location: globals.location }),
       ...(globals.transport === undefined ? {} : { __DSH_TRANSPORT__: globals.transport }),
+      ...(globals.pcworkBoot === undefined ? {} : { pcworkBoot: globals.pcworkBoot }),
     },
     react,
     primitives: fakePrimitives(),
@@ -54,7 +55,15 @@ function fakePrimitives() {
     }
     dispose() {}
   }
-  return { models, SettingsForm: 'SettingsForm', SegmentedControl: 'SegmentedControl', SettingsFormModel }
+  return {
+    models,
+    SettingsForm: 'SettingsForm',
+    SegmentedControl: 'SegmentedControl',
+    SettingsValueField: 'SettingsValueField',
+    Switch: 'Switch',
+    Tag: 'Tag',
+    SettingsFormModel,
+  }
 }
 
 /** better-sidebar 的名册替身：只记 registerTab 收到的描述符。 */
@@ -317,7 +326,7 @@ test('原生入口的 tab 内容把 tab 可见性交给面板', async () => {
   assert.equal(shown.props.visible, true)
 })
 
-test('设置页：命名空间被服务时挂到设置菜单分区，不再被服务时摘掉', async () => {
+test('设置页：命名空间被服务时挂到插件设置槽位，不再被服务时摘掉', async () => {
   const client = loadClient()
   const shell = fakeShell()
   const configForms = fakeConfigForms(['pcwork'])
@@ -333,18 +342,16 @@ test('设置页：命名空间被服务时挂到设置菜单分区，不再被�
 
   await client.apply(ctx)
 
-  const pages = () => shell.bodies.filter((body) => body.name === 'settings.section')
+  const pages = () => shell.bodies.filter((body) => body.name === 'plugins.bundle.config')
   assert.equal(pages().length, 1)
-  assert.equal(pages()[0].id, 'pcwork')
-  assert.equal(pages()[0].order, 30)
-  assert.equal(pages()[0].label(), 'dsh-pcwork/settings:nav')
+  assert.equal(pages()[0].key, 'dsh-pcwork')
   assert.equal(pages()[0].locale, 'dsh-pcwork/settings')
-  const icons = () => shell.bodies.filter((body) => body.name === 'settings.section.icon')
-  assert.equal(icons().length, 1, '导航项要有自己的图标')
-  assert.equal(icons()[0].id, 'pcwork')
-  const icon = icons()[0].component({ size: 16, active: true })
-  assert.equal(icon.type, 'svg')
-  assert.equal(icon.props.width, 16)
+  assert.ok(shell.injections.includes('plugins.bundle.config'))
+  assert.equal(
+    shell.bodies.filter((body) => body.name === 'settings.section' || body.name === 'settings.section.icon').length,
+    0,
+    '设置窗口左侧不再注册 PCWork',
+  )
   assert.deepEqual(configForms.ids, ['pcwork'], '命名空间用的是 profile 条目 id')
   assert.deepEqual(locale.dictionaries.map((entry) => entry.ns), ['dsh-pcwork/settings'])
   // 注入面必须把快照 store 收在 hooks 下，渲染器才会绑成 usePcworkSettings
@@ -356,7 +363,9 @@ test('设置页：命名空间被服务时挂到设置菜单分区，不再被�
   configForms.unserve('pcwork')
 
   assert.equal(pages().length, 0, '命名空间不再被服务时页面应撤下')
-  assert.equal(icons().length, 0, '页面撤下时图标也要摘掉')
+
+  configForms.serve('pcwork')
+  assert.equal(pages().length, 1, '重新被服务后页面恢复')
 })
 
 test('Desktop 主窗口：相对 WebSocket 用宿主 streamBaseUrl，hash 只跳同源', () => {
@@ -396,8 +405,88 @@ test('Web 页面：没有 streamBaseUrl 时退回 location.origin', () => {
   )
 })
 
-test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规格提交', async () => {
-  const client = loadClient()
+/** 把函数组件递归展开成元素树，便于按 props 查找控件。 */
+function expandTree(node) {
+  if (node === null || node === undefined || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map(expandTree)
+  if (typeof node.type === 'function') return expandTree(node.type(node.props ?? {}))
+  const props = node.props ?? {}
+  if (props.children === undefined) return node
+  return { ...node, props: { ...props, children: expandTree(props.children) } }
+}
+
+function walkTree(node, visit) {
+  if (node === null || node === undefined) return
+  if (Array.isArray(node)) {
+    for (const child of node) walkTree(child, visit)
+    return
+  }
+  if (typeof node !== 'object') return
+  visit(node)
+  walkTree(node.props?.children, visit)
+}
+
+function collectTree(tree, predicate) {
+  const found = []
+  walkTree(tree, (node) => { if (predicate(node)) found.push(node) })
+  return found
+}
+
+function findById(tree, id) {
+  return collectTree(tree, (node) => node.props?.id === id)[0]
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  const children = node.props?.children
+  if (children === undefined) return ''
+  return Array.isArray(children) ? children.map(textOf).join('') : textOf(children)
+}
+
+/** 28 个配置键的默认字段快照，测试按需覆盖。 */
+function makeFields(overrides = {}) {
+  const base = {
+    previewMode: 'web', previewAspect: 'auto', pipMode: 'auto', streamTransport: 'auto',
+    streamCodec: 'auto', streamFps: '30', streamBitrate: '0', streamWidth: '0', streamHeight: '0',
+    ffmpegPath: '', desktopWidth: '0', desktopHeight: '0', windowAutoPark: 'true',
+    idleCloseSeconds: '300', idleRenewMaxSeconds: '3600', sessionHud: 'true',
+    keepSessionWhenClosed: 'false', takeOverForeignChildSession: 'false', passwordMode: 'dpapi',
+    passwordEnvVar: 'PCWORK_DESKTOP_PASSWORD', browserPath: '', browserDriver: 'auto',
+    mainDesktopHud: 'true', mainDesktopElevate: 'true', inputQuietMs: '500',
+    inputQuietMaxWaitMs: '1000', uiEffectWaitMs: '500', execPromoteOnTimeout: 'true',
+  }
+  const fields = {}
+  for (const [key, text] of Object.entries(base)) {
+    fields[key] = { text, overridden: false, invalid: false }
+  }
+  for (const [key, patch] of Object.entries(overrides)) fields[key] = { ...fields[key], ...patch }
+  return fields
+}
+
+function pageProps(fields, shell = {}, actions = {}) {
+  const calls = { edits: [], resets: [], saves: 0, discards: 0 }
+  const props = {
+    view: 'page',
+    t: (key) => key,
+    usePcworkSettings: (select) => select({
+      shell: {
+        available: true, writable: true, dirty: false, invalid: false, saving: false, failed: false,
+        ...shell,
+      },
+      fields,
+    }),
+    edit: (name, text) => calls.edits.push([name, text]),
+    resetField: (name) => calls.resets.push(name),
+    save: () => { calls.saves += 1 },
+    discard: () => { calls.discards += 1 },
+    ...actions,
+  }
+  return { calls, props }
+}
+
+async function loadSettingsPage(globals = {}) {
+  const client = loadClient(globals)
   const shell = fakeShell()
   const { ctx } = fakeContext({
     services: {
@@ -408,206 +497,377 @@ test('设置页：基础与高级两组，字段都按 SettingsFormModel 的规�
     },
   })
   await client.apply(ctx)
+  const entry = shell.bodies.find((body) => body.name === 'plugins.bundle.config')
+  return entry.component
+}
 
-  const page = shell.bodies.find((body) => body.name === 'settings.section').component
-  const field = () => ({ text: '0', overridden: false, invalid: false })
-  const fields = {
-    streamCodec: { text: 'auto', overridden: false, invalid: false },
-    streamTransport: { text: 'auto', overridden: false, invalid: false },
-    streamFps: { text: '30', overridden: false, invalid: false },
-    streamWidth: field(),
-    streamHeight: field(),
-    desktopWidth: field(),
-    desktopHeight: field(),
-    previewAspect: { text: 'auto', overridden: false, invalid: false },
-    previewMode: { text: 'web', overridden: false, invalid: false },
-    pipMode: { text: 'auto', overridden: false, invalid: false },
-    idleCloseSeconds: { text: '300', overridden: false, invalid: false },
-    idleRenewMaxSeconds: { text: '3600', overridden: false, invalid: false },
-    browserPath: { text: 'C:/Chrome/chrome.exe', overridden: true, invalid: false },
-    browserDriver: { text: 'none', overridden: true, invalid: false },
-    passwordMode: { text: 'env', overridden: true, invalid: false },
-    passwordEnvVar: { text: 'PCWORK_TEST_PASSWORD', overridden: true, invalid: false },
-    keepSessionWhenClosed: { text: 'true', overridden: true, invalid: false },
-    takeOverForeignChildSession: { text: 'true', overridden: true, invalid: false },
+/** 字段键到渲染树里控件 id 的映射：宽高组合共享两个底层输入。 */
+function controlIdOf(field) {
+  if (field === 'streamWidth') return 'pcwork-settings-streamSize-width'
+  if (field === 'streamHeight') return 'pcwork-settings-streamSize-height'
+  if (field === 'desktopWidth') return 'pcwork-settings-desktopSize-width'
+  if (field === 'desktopHeight') return 'pcwork-settings-desktopSize-height'
+  return `pcwork-settings-${field}`
+}
+
+test('设置页：28 个配置键各有规格，码率按 Mbps 换算，zh/en 字典键一致', () => {
+  const primitives = fakePrimitives()
+  const loader = createClientLoader({
+    globals: { window: {} },
+    react: {
+      createElement: () => null,
+      useState: (init) => [init, () => {}],
+      useEffect: () => {},
+      useRef: (init) => ({ current: init }),
+    },
+    primitives,
+  })
+  const settings = loader.chunks.settings
+  assert.equal(settings.SETTINGS_FIELDS.length, 28)
+  assert.equal(new Set(settings.SETTINGS_FIELDS).size, 28)
+  assert.deepEqual(
+    [...Object.keys(settings.SETTINGS_DICTIONARY.zh)].sort(),
+    [...Object.keys(settings.SETTINGS_DICTIONARY.en)].sort(),
+  )
+
+  settings.createSettingsController({
+    getSnapshot: () => ({ revision: 1 }),
+    subscribe: () => () => {},
+    mutate: async () => true,
+  })
+  const specs = primitives.models[0].specs
+  assert.equal(specs.length, 28)
+  assert.deepEqual(
+    [...specs.map((spec) => spec.field)].sort(),
+    [...settings.SETTINGS_FIELDS].sort(),
+  )
+
+  const parsedClear = settings.bitrateSpec.parse('0')
+  assert.equal(parsedClear.kind, 'clear')
+  const parsedSet = settings.bitrateSpec.parse('12.5')
+  assert.equal(parsedSet.kind, 'set')
+  assert.equal(parsedSet.value, 12500000)
+  assert.equal(settings.bitrateSpec.parse('abc'), undefined)
+  assert.equal(settings.bitrateSpec.parse('-1'), undefined)
+  assert.equal(settings.bitrateSpec.parse(''), undefined)
+  assert.equal(settings.bitrateSpec.format(12500000), '12.5')
+  assert.equal(settings.bitrateSpec.format(0), '0')
+  assert.equal(settings.bitrateSpec.format(undefined), '0')
+  assert.equal(settings.numberSpec('streamFps', 30, 1).parse('0'), undefined, '帧率不能暂存 0')
+})
+
+test('设置页：六个分组铺开 28 个字段，条件显隐与控件交互', async () => {
+  const page = await loadSettingsPage()
+  const fields = makeFields()
+  const { calls, props } = pageProps(fields)
+  let tree = expandTree(page(props))
+
+  const titles = collectTree(tree, (node) => node.type === 'h3' && String(node.props?.className ?? '').includes('pcw-set-group-title'))
+  assert.deepEqual(titles.map(textOf), [
+    'groupView', 'groupPicture', 'groupDesktop', 'groupCredential', 'groupBrowser', 'groupMain',
+  ])
+
+  for (const field of Object.keys(fields)) {
+    if (field === 'passwordEnvVar' || field === 'browserPath' || field === 'browserDriver') continue
+    assert.ok(findById(tree, controlIdOf(field)), `缺少 ${field} 的控件`)
   }
-  const edits = []
-  const props = {
-    t: (key) => key,
-    usePcworkSettings: (select) => select({
-      shell: { available: true, writable: true, dirty: false, invalid: false, saving: false, failed: false },
-      fields,
-    }),
-    edit: (name, text) => edits.push([name, text]),
-    resetField: () => {},
-    save: () => {},
-    discard: () => {},
-  }
+  assert.ok(findById(tree, 'pcwork-settings-browserAccess'))
+  assert.ok(findById(tree, 'pcwork-settings-browserExtension'))
 
-  const rendered = page(props)
-  assert.equal(rendered.props.children[0].props.children, 'title')
-  assert.equal(rendered.props.children[1].props.children, 'intro')
-  const formChildren = [...rendered.props.children[2].props.children]
-  const tablist = formChildren[0]
-  assert.equal(tablist.props.role, 'tablist')
-  assert.deepEqual(Array.from(tablist.props.children, (tab) => tab.props.children), ['tabBasic', 'tabAdvanced'])
-  assert.equal(tablist.props.children[0].props['aria-selected'], 'true')
-  assert.equal(tablist.props.children[1].props['aria-selected'], 'false')
+  const previewMode = findById(tree, 'pcwork-settings-previewMode')
+  assert.equal(previewMode.type, 'SegmentedControl')
+  assert.equal(previewMode.props.value, 'web')
+  previewMode.props.onChange('client')
+  assert.deepEqual(calls.edits, [['previewMode', 'client']])
 
-  const children = [...formChildren[1].props.children]
-  assert.deepEqual(children.filter((child) => child.props.id).map((child) => child.props.id), [
-    'pcwork-settings-mode',
-    'pcwork-settings-codec',
-    'pcwork-settings-fps',
-    'pcwork-settings-output',
-    'pcwork-settings-preview-aspect',
-    'pcwork-settings-pip',
-    'pcwork-settings-transport',
-    'pcwork-settings-desktop',
-    'pcwork-settings-idle-close',
-    'pcwork-settings-idle-renew',
-  ])
-  assert.deepEqual(children.filter((child) => child.type === 'h3').map((child) => child.props.children), [
-    'groupPicture',
-    'groupView',
-    'groupDesktop',
-    'groupSessionBasic',
-  ])
-  const advanced = [...formChildren[2].props.children]
-  assert.deepEqual(advanced.filter((child) => child.props.id).map((child) => child.props.id), [
-    'pcwork-settings-browser-path',
-    'pcwork-settings-browser-driver',
-    'pcwork-settings-keep-session',
-    'pcwork-settings-take-over',
-    'pcwork-settings-password-mode',
-    'pcwork-settings-password',
-    'pcwork-settings-password-env-var',
-  ])
+  calls.edits.length = 0
+  findById(tree, 'pcwork-settings-output').props.onChange('1920x1080')
+  assert.deepEqual(calls.edits, [['streamWidth', '1920'], ['streamHeight', '1080']])
 
-  // 选项组是组件，渲染器才会把它展开；这里直接调一次获取到它的 DOM 描述
-  const byId = new Map(children.filter((child) => child.props.id).map((child) => [child.props.id, child]))
-  const control = (id) => {
-    const element = byId.get(id)
-    const field = element.type(element.props)
-    return field.props.children[1]
-  }
+  calls.edits.length = 0
+  findById(tree, 'pcwork-settings-streamSize-width').props.onChange({ target: { value: '2560' } })
+  assert.deepEqual(calls.edits, [['streamWidth', '2560'], ['streamHeight', '720']])
 
-  // 桌面模式：默认网页模式，选了窗口模式就按 client 提交
-  assert.equal(control('pcwork-settings-mode').props.value, 'web')
-  control('pcwork-settings-mode').props.onChange('client')
-  assert.deepEqual(edits, [['previewMode', 'client']])
+  calls.edits.length = 0
+  const hudRow = findById(tree, 'pcwork-settings-mainDesktopHud')
+  const hudSwitch = collectTree(hudRow, (node) => node.type === 'Switch')[0]
+  assert.equal(hudSwitch.props.checked, true)
+  assert.equal(hudSwitch.props.describedBy, 'pcwork-settings-mainDesktopHud-hint')
+  assert.ok(findById(tree, 'pcwork-settings-mainDesktopHud-hint'))
+  hudSwitch.props.onChange(false)
+  assert.deepEqual(calls.edits, [['mainDesktopHud', 'false']])
 
-  edits.length = 0
-  assert.equal(control('pcwork-settings-pip').props.value, 'auto')
-  control('pcwork-settings-pip').props.onChange('manual')
-  assert.deepEqual(edits, [['pipMode', 'manual']])
-
-  edits.length = 0
-  assert.equal(control('pcwork-settings-preview-aspect').props.value, 'auto')
-  control('pcwork-settings-preview-aspect').props.onChange('16:9')
-  assert.deepEqual(edits, [['previewAspect', '16:9']])
-
-  edits.length = 0
-  assert.equal(control('pcwork-settings-transport').props.value, 'auto')
-  control('pcwork-settings-transport').props.onChange('webcodecs')
-  assert.deepEqual(edits, [['streamTransport', 'webcodecs']])
-
-  edits.length = 0
-  assert.equal(control('pcwork-settings-desktop').props.value, '0x0')
-  control('pcwork-settings-desktop').props.onChange('1920x1080')
-  assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '1080']])
-
-  // 输出尺寸也可以直接填宽高；只填一边时补齐另一边，避免被当成原始尺寸
-  edits.length = 0
-  const outputChoice = byId.get('pcwork-settings-output')
-  const outputField = outputChoice.type(outputChoice.props)
-  const outputSizes = outputField.props.children[3].type(outputField.props.children[3].props)
-  const outputWidth = outputSizes.props.children[0].props.children[1]
-  outputWidth.props.onChange({ target: { value: '2560' } })
-  assert.deepEqual(edits, [['streamWidth', '2560'], ['streamHeight', '720']])
-
-  // 预设之外的分辨率可以直接填宽高；只填一边时补齐另一边，避免被当成跟随主显示器
-  edits.length = 0
-  const desktopChoice = byId.get('pcwork-settings-desktop')
-  const desktopField = desktopChoice.type(desktopChoice.props)
-  const sizes = desktopField.props.children[3].type(desktopField.props.children[3].props)
-  const widthInput = sizes.props.children[0].props.children[1]
-  widthInput.props.onChange({ target: { value: '1920' } })
-  assert.deepEqual(edits, [['desktopWidth', '1920'], ['desktopHeight', '800']])
-
-  edits.length = 0
-  const idleClose = byId.get('pcwork-settings-idle-close').type(byId.get('pcwork-settings-idle-close').props).props.children[1]
-  assert.equal(idleClose.props.value, '300')
-  idleClose.props.onChange({ target: { value: '600' } })
-  assert.deepEqual(edits, [['idleCloseSeconds', '600']])
-
-  edits.length = 0
-  const idleRenew = byId.get('pcwork-settings-idle-renew').type(byId.get('pcwork-settings-idle-renew').props).props.children[1]
-  assert.equal(idleRenew.props.value, '3600')
-  idleRenew.props.onChange({ target: { value: '1800' } })
-  assert.deepEqual(edits, [['idleRenewMaxSeconds', '1800']])
-
-  // 高级页：浏览器路径、驱动、会话策略与凭据来源
-  const browserPath = advanced[2].type(advanced[2].props).props.children[1]
-  assert.equal(browserPath.props.value, 'C:/Chrome/chrome.exe')
-  edits.length = 0
-  browserPath.props.onChange({ target: { value: 'D:/Edge/msedge.exe' } })
-  assert.deepEqual(edits, [['browserPath', 'D:/Edge/msedge.exe']])
-
-  const browserDriver = advanced[3].type(advanced[3].props).props.children[1]
-  assert.equal(browserDriver.props.value, 'none')
-  browserDriver.props.onChange('playwright-cli')
-  assert.deepEqual(edits, [['browserPath', 'D:/Edge/msedge.exe'], ['browserDriver', 'playwright-cli']])
-
-  const keepSession = advanced[5].type(advanced[5].props).props.children[1]
-  assert.equal(keepSession.props.value, 'true')
-  keepSession.props.onChange('false')
-  assert.deepEqual(edits, [
-    ['browserPath', 'D:/Edge/msedge.exe'],
-    ['browserDriver', 'playwright-cli'],
-    ['keepSessionWhenClosed', 'false'],
-  ])
-
-  const takeOver = advanced[6].type(advanced[6].props).props.children[1]
-  assert.equal(takeOver.props.value, 'true')
-  takeOver.props.onChange('false')
-
-  const passwordMode = advanced[8].type(advanced[8].props).props.children[1]
-  assert.equal(passwordMode.props.value, 'env')
-  passwordMode.props.onChange('none')
-
-  // 设置页的密码框：不影响配置表单，凭据通道不是 DPAPI 时禁用并说明原因
-  const passwordField = advanced[9].type(advanced[9].props)
-  assert.equal(advanced[9].props.id, 'pcwork-settings-password')
-  assert.equal(passwordField.props.children[1].props.children[0].props.type, 'password')
-  assert.equal(passwordField.props.children[1].props.children[0].props.disabled, true)
-  assert.equal(passwordField.props.children[1].props.children[0].props.autoComplete, 'new-password')
-
-  edits.length = 0
-  const passwordEnvVar = advanced[10].type(advanced[10].props).props.children[1]
-  assert.equal(passwordEnvVar.props.value, 'PCWORK_TEST_PASSWORD')
-  passwordEnvVar.props.onChange({ target: { value: 'OTHER_PASSWORD' } })
-  assert.deepEqual(edits, [['passwordEnvVar', 'OTHER_PASSWORD']])
-
-  // 窗口模式下只对浏览器生效的画中画、预览传输与「观看」分组一起隐藏
   fields.previewMode.text = 'client'
-  const windowBasic = page(props).props.children[2].props.children[1]
-  const windowChildren = [...windowBasic.props.children]
-  assert.deepEqual(windowChildren.filter((child) => child !== null && child.props.id).map((child) => child.props.id), [
-    'pcwork-settings-mode',
-    'pcwork-settings-codec',
-    'pcwork-settings-fps',
-    'pcwork-settings-output',
-    'pcwork-settings-preview-aspect',
-    'pcwork-settings-desktop',
-    'pcwork-settings-idle-close',
-    'pcwork-settings-idle-renew',
-  ])
-  assert.deepEqual(windowChildren.filter((child) => child !== null && child.type === 'h3').map((child) => child.props.children), [
-    'groupPicture',
-    'groupDesktop',
-    'groupSessionBasic',
-  ])
+  tree = expandTree(page(props))
+  assert.equal(findById(tree, 'pcwork-settings-pipMode'), undefined)
+  assert.equal(findById(tree, 'pcwork-settings-streamTransport'), undefined)
+  fields.previewMode.text = 'web'
+  tree = expandTree(page(props))
+  assert.ok(findById(tree, 'pcwork-settings-pipMode'))
+  assert.ok(findById(tree, 'pcwork-settings-streamTransport'))
+
+  // 凭据通道按模式只显示对应控件
+  assert.ok(findById(tree, 'pcwork-settings-password-input'))
+  assert.equal(findById(tree, 'pcwork-settings-passwordEnvVar'), undefined)
+  assert.equal(collectTree(tree, (node) => node.props?.role === 'note').length, 0)
+
+  fields.passwordMode.text = 'env'
+  tree = expandTree(page(props))
+  assert.ok(findById(tree, 'pcwork-settings-passwordEnvVar'))
+  assert.equal(findById(tree, 'pcwork-settings-password-input'), undefined)
+  assert.equal(collectTree(tree, (node) => node.props?.role === 'note').length, 0)
+
+  fields.passwordMode.text = 'none'
+  tree = expandTree(page(props))
+  const notes = collectTree(tree, (node) => node.props?.role === 'note')
+  assert.equal(notes.length, 1)
+  assert.equal(textOf(notes[0]), 'passwordNoneNote')
+  assert.equal(findById(tree, 'pcwork-settings-password-input'), undefined)
+  assert.equal(findById(tree, 'pcwork-settings-passwordEnvVar'), undefined)
+
+  // 空闲自动关闭为 0 时续期禁用并换提示
+  fields.passwordMode.text = 'dpapi'
+  fields.idleCloseSeconds.text = '0'
+  tree = expandTree(page(props))
+  const idleRenew = findById(tree, 'pcwork-settings-idleRenewMaxSeconds')
+  assert.equal(idleRenew.props.disabled, true)
+  assert.equal(idleRenew.props.hint, 'idleRenewDisabledHint')
+
+  // 非法字段把 invalid 传给宿主的 SettingsValueField
+  fields.idleCloseSeconds.text = '300'
+  fields.inputQuietMs.invalid = true
+  tree = expandTree(page(props))
+  assert.equal(findById(tree, 'pcwork-settings-inputQuietMs').props.invalid, true)
+})
+
+test('设置页：浏览器接入方式默认浏览器插件，独立浏览器才显示路径与驱动', async () => {
+  const extensionPage = await loadSettingsPage()
+  let tree = expandTree(extensionPage(pageProps(makeFields()).props))
+  assert.equal(findById(tree, 'pcwork-settings-browserAccess').props.value, 'extension')
+  assert.ok(findById(tree, 'pcwork-settings-browserExtension'))
+  assert.equal(findById(tree, 'pcwork-settings-browserPath'), undefined)
+  assert.equal(findById(tree, 'pcwork-settings-browserDriver'), undefined)
+
+  const cdpPage = await loadSettingsPage({ pcworkBoot: { browserMode: 'cdp', browserExtension: 'auto' } })
+  tree = expandTree(cdpPage(pageProps(makeFields()).props))
+  assert.equal(findById(tree, 'pcwork-settings-browserAccess').props.value, 'cdp')
+  assert.equal(findById(tree, 'pcwork-settings-browserExtension'), undefined)
+  assert.ok(findById(tree, 'pcwork-settings-browserPath'))
+  assert.ok(findById(tree, 'pcwork-settings-browserDriver'))
+
+  const dshPage = await loadSettingsPage({ pcworkBoot: { browserMode: 'dsh-browser', browserExtension: 'auto' } })
+  tree = expandTree(dshPage(pageProps(makeFields()).props))
+  assert.equal(findById(tree, 'pcwork-settings-browserAccess').props.value, 'dsh-browser')
+  assert.equal(
+    collectTree(tree, (node) => node.props?.role === 'note' && textOf(node) === 'browserDshNote').length,
+    1,
+  )
+  assert.equal(findById(tree, 'pcwork-settings-browserPath'), undefined)
+
+  const nonePage = await loadSettingsPage({ pcworkBoot: { browserMode: 'none', browserExtension: 'auto' } })
+  tree = expandTree(nonePage(pageProps(makeFields()).props))
+  assert.equal(findById(tree, 'pcwork-settings-browserAccess').props.value, 'none')
+  assert.equal(
+    collectTree(tree, (node) => node.props?.role === 'note' && textOf(node) === 'browserNoneNote').length,
+    1,
+  )
+  assert.equal(findById(tree, 'pcwork-settings-browserExtension'), undefined)
+})
+
+test('设置页：切换浏览器接入方式并应用后调用 /browser-choice，成功后不再可应用', async () => {
+  const states = []
+  let stateIndex = 0
+  const react = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: children.length === 0 ? props : { ...props, children: children.length === 1 ? children[0] : children },
+    }),
+    useState(initial) {
+      const index = stateIndex
+      stateIndex += 1
+      if (!(index in states)) states[index] = initial
+      return [states[index], (next) => {
+        states[index] = typeof next === 'function' ? next(states[index]) : next
+      }]
+    },
+    useEffect: () => {},
+  }
+  const requests = []
+  const loader = createClientLoader({
+    globals: {
+      pcworkBoot: {
+        apiRoute: '/pcwork/api',
+        previewRoute: '/pcwork/preview',
+        browserMode: 'extension',
+        browserExtension: 'auto',
+      },
+      fetch: async (url, init) => {
+        requests.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : undefined })
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      },
+    },
+    react,
+    primitives: fakePrimitives(),
+  })
+  const { PcworkSettingsPage } = loader.chunks.settings
+  const fields = makeFields({ passwordMode: { text: 'none' } })
+  const { props } = pageProps(fields)
+  const render = () => {
+    stateIndex = 0
+    return PcworkSettingsPage(props)
+  }
+
+  let tree = expandTree(render())
+  assert.equal(findById(tree, 'pcwork-settings-browserAccess').props.value, 'extension')
+  assert.ok(findById(tree, 'pcwork-settings-browserExtension'))
+  assert.equal(findById(tree, 'pcwork-settings-browserPath'), undefined)
+
+  const accessElement = collectTree(
+    render(),
+    (node) => node.props?.id === 'pcwork-settings-browserAccess' && typeof node.type === 'function',
+  )[0]
+  accessElement.props.onSelect({ value: 'cdp' })
+  tree = expandTree(render())
+  assert.equal(findById(tree, 'pcwork-settings-browserAccess').props.value, 'cdp')
+  assert.ok(findById(tree, 'pcwork-settings-browserPath'))
+  assert.ok(findById(tree, 'pcwork-settings-browserDriver'))
+  assert.equal(findById(tree, 'pcwork-settings-browserExtension'), undefined)
+
+  const applyButton = collectTree(tree, (node) => node.type === 'button' && textOf(node) === 'browserChoiceApply')[0]
+  assert.equal(applyButton.props.disabled, false)
+  applyButton.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(requests, [{
+    url: '/pcwork/api/browser-choice',
+    method: 'POST',
+    body: { browserMode: 'cdp', browserExtension: 'auto' },
+  }])
+
+  tree = expandTree(render())
+  assert.ok(collectTree(tree, (node) => node.props?.role === 'status' && textOf(node) === 'browserChoiceSaved')[0])
+  const savedApply = collectTree(tree, (node) => node.type === 'button' && textOf(node) === 'browserChoiceApply')[0]
+  assert.equal(savedApply.props.disabled, true, '保存后不再可应用')
+})
+
+test('设置页：只读、保存中、失败与放弃/保存/恢复默认行为', async () => {
+  const page = await loadSettingsPage()
+  const fields = makeFields()
+  const { calls, props } = pageProps(fields)
+  const findButton = (root, text) => collectTree(root, (node) => node.type === 'button' && textOf(node) === text)[0]
+  let tree = expandTree(page(props))
+
+  assert.equal(findButton(tree, 'save').props.disabled, true)
+  assert.equal(findButton(tree, 'discard').props.disabled, true)
+
+  props.usePcworkSettings = (select) => select({
+    shell: { available: true, writable: true, dirty: true, invalid: false, saving: false, failed: false },
+    fields,
+  })
+  tree = expandTree(page(props))
+  assert.equal(findButton(tree, 'save').props.disabled, false)
+  assert.equal(findButton(tree, 'discard').props.disabled, false)
+  assert.ok(collectTree(tree, (node) => node.type === 'p' && textOf(node) === 'unsaved')[0])
+  findButton(tree, 'discard').props.onClick()
+  assert.equal(calls.discards, 1)
+
+  const form = collectTree(tree, (node) => node.type === 'form')[0]
+  let prevented = false
+  form.props.onSubmit({ preventDefault: () => { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(calls.saves, 1)
+
+  // 有非法字段时不能保存
+  props.usePcworkSettings = (select) => select({
+    shell: { available: true, writable: true, dirty: true, invalid: true, saving: false, failed: false },
+    fields,
+  })
+  tree = expandTree(page(props))
+  assert.equal(findButton(tree, 'save').props.disabled, true)
+  const invalidForm = collectTree(tree, (node) => node.type === 'form')[0]
+  invalidForm.props.onSubmit({ preventDefault: () => {} })
+  assert.equal(calls.saves, 1, '非法时提交不会触发保存')
+
+  // 保存中禁用输入与按钮
+  props.usePcworkSettings = (select) => select({
+    shell: { available: true, writable: true, dirty: true, invalid: false, saving: true, failed: false },
+    fields,
+  })
+  tree = expandTree(page(props))
+  assert.equal(findButton(tree, 'saving').props.disabled, true)
+  assert.equal(findById(tree, 'pcwork-settings-previewMode').props.disabled, true)
+  assert.equal(collectTree(findById(tree, 'pcwork-settings-mainDesktopHud'), (node) => node.type === 'Switch')[0].props.disabled, true)
+  assert.equal(findById(tree, 'pcwork-settings-inputQuietMs').props.disabled, true)
+
+  // 保存失败：提示 role=alert，放弃可用
+  props.usePcworkSettings = (select) => select({
+    shell: { available: true, writable: true, dirty: false, invalid: false, saving: false, failed: true },
+    fields,
+  })
+  tree = expandTree(page(props))
+  const alert = collectTree(tree, (node) => node.props?.role === 'alert')[0]
+  assert.equal(textOf(alert), 'saveFailed')
+  assert.equal(findButton(tree, 'discard').props.disabled, false)
+
+  // 只读：提示条 + 控件全部禁用
+  props.usePcworkSettings = (select) => select({
+    shell: { available: true, writable: false, dirty: false, invalid: false, saving: false, failed: false },
+    fields,
+  })
+  tree = expandTree(page(props))
+  const readonly = collectTree(tree, (node) => node.props?.className === 'pcw-set-readonly')[0]
+  assert.equal(readonly.props.role, 'status')
+  assert.equal(textOf(readonly), 'readOnly')
+  assert.equal(findById(tree, 'pcwork-settings-previewMode').props.disabled, true)
+  assert.equal(findById(tree, 'pcwork-settings-inputQuietMs').props.disabled, true)
+
+  // 已覆盖的开关行有徽标与恢复默认
+  props.usePcworkSettings = (select) => select({
+    shell: { available: true, writable: true, dirty: false, invalid: false, saving: false, failed: false },
+    fields,
+  })
+  fields.mainDesktopHud.overridden = true
+  tree = expandTree(page(props))
+  const row = findById(tree, 'pcwork-settings-mainDesktopHud')
+  const tag = collectTree(row, (node) => node.type === 'Tag')[0]
+  assert.equal(textOf(tag), 'overridden')
+  const reset = collectTree(row, (node) => node.type === 'button' && String(node.props?.className ?? '').includes('pcw-reset'))[0]
+  reset.props.onClick()
+  assert.deepEqual(calls.resets, ['mainDesktopHud'])
+})
+
+test('设置页：不可用、非页面视图与卸载清理', async () => {
+  const page = await loadSettingsPage()
+  const fields = makeFields()
+  const { props } = pageProps(fields, { available: false })
+  const unavailable = page(props)
+  assert.equal(unavailable.type, 'p')
+  assert.equal(unavailable.props.role, 'status')
+  assert.equal(textOf(unavailable), 'unavailable')
+  assert.equal(collectTree(unavailable, (node) => node.props?.id !== undefined).length, 0)
+
+  const { props: otherProps } = pageProps(fields)
+  otherProps.view = 'overview'
+  assert.equal(page(otherProps), null)
+
+  const effects = []
+  const react = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: children.length === 0 ? props : { ...props, children: children.length === 1 ? children[0] : children },
+    }),
+    useState: (init) => [init, () => {}],
+    useEffect: (effect) => { effects.push(effect) },
+    useRef: (init) => ({ current: init }),
+  }
+  const loader = createClientLoader({ globals: { window: {} }, react, primitives: fakePrimitives() })
+  const { PcworkSettingsPage } = loader.chunks.settings
+  const { calls: unmountCalls, props: unmountProps } = pageProps(makeFields())
+  PcworkSettingsPage(unmountProps)
+  assert.equal(effects.length, 1)
+  const cleanup = effects[0]()
+  assert.equal(typeof cleanup, 'function')
+  cleanup()
+  assert.equal(unmountCalls.discards, 1)
 })
 
 test('保存前用最新 revision，冲突后按新 revision 重试一次', async () => {

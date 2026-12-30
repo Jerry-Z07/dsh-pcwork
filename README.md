@@ -60,12 +60,12 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 
 | 依赖 | 用在哪 | 没有时 |
 | --- | --- | --- |
-| Chrome 或 Edge | `pcwork_browser` 打开浏览器，CDP 操作网页 | 回 `browser_missing`，在设置页的「高级」选项卡里指定浏览器路径（`browserPath`）；桌面、UIA、命令行照常 |
+| Chrome 或 Edge | `pcwork_browser` 打开浏览器，CDP 操作网页 | 回 `browser_missing`，在插件页 PCWork 的「设置」里指定浏览器路径（`browserPath`）；桌面、UIA、命令行照常 |
 | `playwright-cli` 或 `agent-browser` | 宿主侧驱动网页操作，插件只提供调试端口 | 回包只给 `cdpUrl`，任意 CDP 客户端都能接 |
 | ffmpeg | 预览流的软件编码 | NVENC、Intel oneVPL、AMD AMF 直连都不解析 ffmpeg；三家都不可用时回 `ffmpeg_missing` |
 | GPU 驱动（NVENC / oneVPL / AMF） | 预览流硬件编码 | 退回软件编码，需要 ffmpeg |
 
-网页驱动可在设置页的「高级」选项卡里选择，探测顺序见 [`browserDriver`](docs/configuration.md#浏览器与主桌面)。
+网页驱动可在插件页 PCWork 的「设置」里选择，探测顺序见 [`browserDriver`](docs/configuration.md#浏览器与主桌面)。
 
 ### 快速开始
 
@@ -78,7 +78,7 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 
 2. 在 DSH 侧边栏打开 PCWork，按面板提示完成「设置登录密码」「安装并开启」或「更新启动器」。按钮只在对应项缺失时出现。
 
-   首次打开会出现三步向导：登录密码、管理员安装、选择浏览器方式。浏览器可以选独立桌面里的 Chrome（CDP）、Chrome/Edge 里的 WorkBuddy 或 MiniMax Code 扩展，或已安装的 dsh-browser。扩展模式复用浏览器登录态，只操作本会话创建的标签组；原厂 host 已注册时不覆盖。
+   首次打开会出现三步向导：登录密码、管理员安装、选择浏览器方式。浏览器方式默认是浏览器插件，也可选独立桌面里的 Chrome（CDP）、已安装的 dsh-browser 或暂不使用；浏览器插件用 Chrome/Edge 里的 WorkBuddy 或 MiniMax Code 扩展，复用浏览器登录态，只操作本会话创建的标签组，原厂 host 已注册时不覆盖。
 
 > [!TIP]
 > 可以在更新弹窗中勾选勾选「把远程会话帧率上限提高到 60 fps」以获得更好的远程体验，此项会更改注册表，重启电脑后生效。
@@ -87,7 +87,7 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 
 ### 凭据
 
-子会话登录需要一次当前 Windows 账户的密码。密码只以 DPAPI 密文保存在 `%USERPROFILE%\.dsh\pcwork\credential.dpapi`，可以在 PCWork 面板点「设置登录密码」，也可以在设置页「高级」选项卡的「登录密码」里直接填写。其他凭据模式见 [配置与高级选项](docs/configuration.md#目录与凭据)。
+子会话登录需要一次当前 Windows 账户的密码。密码只以 DPAPI 密文保存在 `%USERPROFILE%\.dsh\pcwork\credential.dpapi`，可以在 PCWork 面板点「设置登录密码」，也可以在插件页 PCWork 的「设置」里直接填写「登录密码」。其他凭据模式见 [配置与高级选项](docs/configuration.md#目录与凭据)。
 
 > [!IMPORTANT]
 > 这里需要的凭据不是PIN码，而是账户密码！

@@ -113,11 +113,12 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
   }
   const handler = createApiHandler({
     sessions,
-    options,
+    options: { ...options, ...(overrides.options ?? {}) },
     logger: undefined,
     platform,
     previewOpenUrl,
     mirrorUrl: overrides.mirrorUrl,
+    persistBrowserChoice: overrides.persistBrowserChoice,
   })
   const server = createServer((request, response) => {
     void handler(request, response)
@@ -700,6 +701,59 @@ test('密码超过 256 个字符时 /credential/save 回 400', async () => {
     assert.equal(response.status, 400)
     assert.equal((await response.json()).error.code, 'invalid_request')
     assert.deepEqual(calls, [])
+  } finally {
+    await close()
+  }
+})
+
+test('GET /browser-choice 回当前接入方式，POST 校验后经配置编辑器持久化', async () => {
+  const calls = []
+  const persisted = []
+  const { base, close } = await serve(calls, [], undefined, [], undefined, [], {
+    options: { browserMode: 'cdp', browserExtension: 'minimax' },
+    persistBrowserChoice: async (value) => { persisted.push(value) },
+  })
+  try {
+    const initial = await (await fetch(`${base}/pcwork/api/browser-choice`)).json()
+    assert.equal(initial.browserMode, 'cdp')
+    assert.equal(initial.browserExtension, 'minimax')
+
+    const saved = await fetch(`${base}/pcwork/api/browser-choice`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ browserMode: 'extension', browserExtension: 'workbuddy' }),
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual(await saved.json(), { ok: true, browserMode: 'extension', browserExtension: 'workbuddy' })
+    assert.deepEqual(persisted, [{ browserMode: 'extension', browserExtension: 'workbuddy' }])
+
+    const badMode = await fetch(`${base}/pcwork/api/browser-choice`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ browserMode: 'nope' }),
+    })
+    assert.equal(badMode.status, 400)
+    assert.equal((await badMode.json()).error.code, 'invalid_request')
+
+    const badExt = await fetch(`${base}/pcwork/api/browser-choice`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ browserMode: 'extension', browserExtension: 'nope' }),
+    })
+    assert.equal(badExt.status, 400)
+    assert.equal(persisted.length, 1)
+  } finally {
+    await close()
+  }
+})
+
+test('未配置 browserMode 时 /browser-choice 回默认浏览器插件模式', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const value = await (await fetch(`${base}/pcwork/api/browser-choice`)).json()
+    assert.equal(value.browserMode, 'extension')
+    assert.equal(value.browserExtension, 'auto')
   } finally {
     await close()
   }

@@ -46,7 +46,7 @@ npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才
 
 默认 Agent 停止操作 5 分钟后，PCWork 会自动关闭独立桌面，释放 Windows 子会话。状态牌会显示自动关闭倒计时；后台命令还在跑时不会关。重新打开即可。
 
-要改时长，在设置菜单的 PCWork 项目里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。
+要改时长，在插件页 PCWork 的「设置」里改「空闲自动关闭」（配置键 `idleCloseSeconds`）；单次续期上限在同一页的「单次续期上限」里改（配置键 `idleRenewMaxSeconds`）。
 
 只这一次要跨过空闲窗口，让 Agent 调 `pcwork_session renew` 续期。见[配置项](configuration.md#子会话与租约)。
 
@@ -58,7 +58,7 @@ npm 包已经包含 `native/out`，不需要单独构建。从源码运行时才
 
 Windows 同时只允许一个子会话。远程控制软件、另一个用户或残留会话占着名额时，`open` 会报 `child_session_occupied`；提示 `child_session_ghost` 时会话表里查不到占用方但名额没释放，重启电脑后再试。
 
-在设置页的「高级」选项卡打开「强制关闭被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
+在插件页 PCWork 的「设置」里打开「强制关闭被占用的会话」（`takeOverForeignChildSession`）后才会注销占用名额的 Windows 会话，默认不开。
 
 ## 系统
 
@@ -72,7 +72,7 @@ Windows 同时只允许一个子会话。远程控制软件、另一个用户或
 
 Windows 默认不允许空白密码的本地账户远程登录，对应策略是「账户：限制使用空密码的本地账户仅进行控制台登录」（`LimitBlankPasswordUse`，默认开启）。独立桌面走远程桌面协议，所以账户必须有密码，插件才能登录。
 
-先给这个账户设置一个密码，再在面板点「设置登录密码」，或在设置页「高级」选项卡的「登录密码」里填写。设置密码后日常仍可以用 PIN 或 Windows Hello 登录，插件需要的是账户密码本身。
+先给这个账户设置一个密码，再在面板点「设置登录密码」，或在插件页 PCWork 的「设置」里填写「登录密码」。设置密码后日常仍可以用 PIN 或 Windows Hello 登录，插件需要的是账户密码本身。
 
 ### 不用面板怎么设置登录密码
 
@@ -86,4 +86,4 @@ powershell -ExecutionPolicy Bypass -File native\credential\store-credential.ps1
 
 ### 想用环境变量提供密码
 
-在设置页的「高级」选项卡把「凭据通道」改为「环境变量」，密码放进「密码环境变量」指向的环境变量（默认 `PCWORK_DESKTOP_PASSWORD`）。插件通过 stdin 交给会话服务，明文不会出现在进程命令行里。
+在插件页 PCWork 的「设置」里把「凭据通道」改为「环境变量」，密码放进「密码环境变量」指向的环境变量（默认 `PCWORK_DESKTOP_PASSWORD`）。插件通过 stdin 交给会话服务，明文不会出现在进程命令行里。

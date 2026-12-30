@@ -514,6 +514,29 @@ test('uiEffectWaitMs 为 0 时 effect 只读一次，没有变化就是 no_chang
   assert.equal(click.effect, 'no_change')
 })
 
+test('applyLiveOptions 热更新界面等待：下一次 uiClick 按新等待轮询到变化', async (t) => {
+  const base = { ...CLOSE_NODE, ck: false }
+  const toggled = { ...CLOSE_NODE, ck: true }
+  const replies = [treeReply('s1', [base]), treeReply('s2', [base]), treeReply('s3', [toggled])]
+  const commands = []
+  const helper = {
+    connected: true,
+    close() {},
+    async request(command, params) {
+      commands.push({ command, params })
+      if (command === 'ui_tree') return replies.shift()
+      if (command === 'ui_click') return { ok: true, mode: 'click' }
+      throw new Error(`unexpected ${command}`)
+    },
+  }
+  const { sessions, options } = await makeSessions(t, [], { helper }, { uiEffectWaitMs: 0 })
+  sessions.applyLiveOptions({ ...options, uiEffectWaitMs: 300 })
+  await sessions.uiTree({ hwnd: 100 })
+  const click = await sessions.uiClick({ token: 's1:0' })
+  assert.equal(click.effect, 'changed')
+  assert.equal(commands.filter((entry) => entry.command === 'ui_tree').length, 3)
+})
+
 test('openSession 桌面服务连不上时回滚侧车、名额与租约', async (t) => {
   const proto = ChildSessionCtl.prototype
   const original = { status: proto.status, token: proto.token, logoff: proto.logoff }
@@ -562,6 +585,59 @@ test('openSession 桌面服务连不上时回滚侧车、名额与租约', async
   assert.equal(status.slot.mine, false)
   assert.equal(status.slot.owner, undefined)
   assert.equal(status.slot.token, undefined)
+})
+
+test('applyLiveOptions 热更新 windowAutoPark 与 sessionHud：下次打开桌面按新值建侧车与 helper', async (t) => {
+  const proto = ChildSessionCtl.prototype
+  const original = { status: proto.status, token: proto.token, logoff: proto.logoff }
+  proto.status = async () => ({ ok: true, enabled: true, childSessionId: 0, enumerated: null })
+  proto.token = async () => ({})
+  proto.logoff = async () => ({ ok: true, loggedOff: true, skipped: false })
+  t.after(() => {
+    proto.status = original.status
+    proto.token = original.token
+    proto.logoff = original.logoff
+  })
+  const seenOptions = []
+  const createSidecar = (ctx, options) => {
+    seenOptions.push(options)
+    return {
+      closed: false,
+      sessionId: 5,
+      onExit: () => () => {},
+      async start() { return { port: 1234, sessionId: 5 } },
+      async status() { return { desktopWidth: 1280, desktopHeight: 800, width: 1, frames: 1 } },
+      async close() { this.closed = true },
+    }
+  }
+  const runCalls = []
+  const { sessions, options } = await makeSessions(t, [], {
+    createSidecar,
+    run: async (command, args) => { runCalls.push([command, args]); return { stdout: '' } },
+    spawnHelper: async () => undefined,
+  }, {
+    passwordMode: 'none',
+    helperOpenWaitMs: 10,
+    firstFrameWaitMs: 0,
+    sessionHud: true,
+    windowAutoPark: true,
+    slotWaitMs: 0,
+    sessionAttempts: 1,
+  })
+
+  sessions.applyLiveOptions({ ...options, windowAutoPark: false, sessionHud: false })
+  await assert.rejects(
+    () => sessions.openSession({ owner: 'agent-a' }),
+    (error) => error.code === 'helper_unavailable',
+  )
+
+  assert.equal(seenOptions.length, 1)
+  assert.equal(seenOptions[0].windowAutoPark, false, '下一次打开桌面按新值传 --window-auto-park')
+  assert.equal(seenOptions[0].sessionHud, false, '下一次打开桌面按新值决定是否推状态牌')
+  const reg = runCalls.find(([command, args]) => command === 'reg' && args.includes('add'))
+  assert.ok(reg, '应写登录项')
+  const commandLine = reg[1][reg[1].indexOf('/d') + 1]
+  assert.ok(commandLine.includes('--badge 0'), `登录项参数应带 --badge 0：${commandLine}`)
 })
 
 test('openSession 侧车启动超时后回滚并释放租约', async (t) => {

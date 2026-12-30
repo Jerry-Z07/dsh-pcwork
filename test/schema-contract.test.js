@@ -23,6 +23,7 @@ const { tools, dispose } = collectTools(makeConfig({
   stateDir,
   passwordBlobPath: join(stateDir, 'credential.dpapi'),
   userName: 'schema-test',
+  browserMode: 'cdp',
 }))
 
 test.after(async () => {
@@ -402,7 +403,7 @@ test('pcwork_apps 能列应用与按名称启动，只接独立桌面', () => {
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['virtual'])
 })
 
-test('pcwork_browser 默认 CDP 模式只暴露 4 个有效动作，扩展与 none 模式各自静态裁剪', async () => {
+test('pcwork_browser 的 CDP 模式只暴露 4 个有效动作，扩展与 none 模式各自静态裁剪', async () => {
   const tool = tools.get('pcwork_browser')
   assert.deepEqual(tool.parameters.properties.action.enum, ['open', 'close', 'status', 'handoff'])
   assert.deepEqual([...tool.parameters.properties.desktop.enum].sort(), ['main', 'virtual'])
@@ -425,6 +426,18 @@ test('pcwork_browser 默认 CDP 模式只暴露 4 个有效动作，扩展与 no
   const noneSpec = browserToolSpec('none')
   assert.deepEqual(noneSpec.parameters.action.enum, ['status'])
   assert.match(noneSpec.description, /browserMode=none/)
+})
+
+test('未配置 browserMode 时默认使用浏览器插件模式', () => {
+  const config = new Config({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'schema-test',
+  })
+  assert.equal(config.browserMode, 'extension')
+  assert.equal(config.browserExtension, 'auto')
+  assert.equal(resolveOptions(config).browserMode, 'extension')
 })
 
 test('驱动字段带 attachNote，说明连接之后怎么继续', async () => {
@@ -1003,7 +1016,7 @@ test('attachSnapshotImage 仅在路由支持图片时保存附件并附带 image
   assert.deepEqual(fallback, missing)
 })
 
-test('设置页改的十八个字段是 volatile 的，其余字段不随设置页变化', () => {
+test('设置页改的二十八个字段是 volatile 的，其余字段不随设置页变化', () => {
   const volatile = Object.entries(Config.dict)
     .filter(([, schema]) => schema?.meta?.volatile === true)
     .map(([key]) => key)
@@ -1013,20 +1026,30 @@ test('设置页改的十八个字段是 volatile 的，其余字段不随设置�
     'browserPath',
     'desktopHeight',
     'desktopWidth',
+    'execPromoteOnTimeout',
+    'ffmpegPath',
     'idleCloseSeconds',
     'idleRenewMaxSeconds',
+    'inputQuietMaxWaitMs',
+    'inputQuietMs',
     'keepSessionWhenClosed',
+    'mainDesktopElevate',
+    'mainDesktopHud',
     'passwordEnvVar',
     'passwordMode',
     'pipMode',
     'previewAspect',
     'previewMode',
+    'sessionHud',
+    'streamBitrate',
     'streamCodec',
     'streamFps',
     'streamHeight',
     'streamTransport',
     'streamWidth',
     'takeOverForeignChildSession',
+    'uiEffectWaitMs',
+    'windowAutoPark',
   ])
 })
 
@@ -1056,6 +1079,45 @@ test('配置里的 volatile 字段以引用下发，运行期选项按当前值�
   assert.equal(options.pipMode, 'manual')
   assert.equal(options.previewAspect, '16:10')
   assert.equal(options.streamTransport, 'webcodecs')
+})
+
+test('新提升为 volatile 的十个字段同样按引用下发并摊平成标量', () => {
+  const config = makeConfig({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir,
+    passwordBlobPath: join(stateDir, 'credential.dpapi'),
+    userName: 'schema-test',
+    streamBitrate: 12500000,
+    inputQuietMs: 800,
+    inputQuietMaxWaitMs: 1500,
+    uiEffectWaitMs: 700,
+    mainDesktopHud: false,
+    mainDesktopElevate: false,
+    sessionHud: false,
+    windowAutoPark: false,
+    execPromoteOnTimeout: false,
+    ffmpegPath: 'D:/tools/ffmpeg.exe',
+  })
+
+  for (const key of [
+    'streamBitrate', 'inputQuietMs', 'inputQuietMaxWaitMs', 'uiEffectWaitMs',
+    'mainDesktopHud', 'mainDesktopElevate', 'sessionHud', 'windowAutoPark',
+    'execPromoteOnTimeout', 'ffmpegPath',
+  ]) {
+    assert.equal(typeof config[key].get, 'function', `${key} 应该是引用`)
+  }
+
+  const options = resolveOptions(config)
+  assert.equal(options.streamBitrate, 12500000)
+  assert.equal(options.inputQuietMs, 800)
+  assert.equal(options.inputQuietMaxWaitMs, 1500)
+  assert.equal(options.uiEffectWaitMs, 700)
+  assert.equal(options.mainDesktopHud, false)
+  assert.equal(options.mainDesktopElevate, false)
+  assert.equal(options.sessionHud, false)
+  assert.equal(options.windowAutoPark, false)
+  assert.equal(options.execPromoteOnTimeout, false)
+  assert.equal(options.ffmpegPath, 'D:/tools/ffmpeg.exe')
 })
 
 test('pcwork_grant 只给主 Agent 用，问不到用户就不发令牌', async () => {

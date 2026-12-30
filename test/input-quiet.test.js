@@ -248,3 +248,32 @@ test('许可还有效：照常派发', async (t) => {
   assert.equal(checked, 1)
   assert.notEqual(result.reason, 'token_revoked')
 })
+
+test('applyLiveOptions 热更新输入静默期：下一次输入立即按新值等待', async (t) => {
+  const { sessions, options } = await makeSessions(t, { inputQuietMs: 0, inputQuietMaxWaitMs: 500 })
+  sessions.registerViewer(desktopViewer({ holder: 'agent', epoch: 1, lastInputAt: Date.now() }))
+  sessions.applyLiveOptions({ ...options, inputQuietMs: 250, inputQuietMaxWaitMs: 1000 })
+  const started = Date.now()
+  const result = await sessions.act({ desktop: 'virtual', command: 'click', params: { x: 1, y: 1 } })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed >= 200, `等了 ${elapsed}ms，没有采用新的静默期`)
+  assert.notEqual(result.reason, 'awaiting_user')
+})
+
+test('applyLiveOptions 热更新静默期上限：等满新上限就放弃派发', async (t) => {
+  const { sessions, options } = await makeSessions(t, { inputQuietMs: 60, inputQuietMaxWaitMs: 2000 })
+  const backend = mainDesktopBackend(options, undefined)
+  backend.idleMs = async () => 10
+  t.after(() => { delete backend.idleMs })
+  sessions.applyLiveOptions({ ...options, inputQuietMs: 60, inputQuietMaxWaitMs: 120 })
+  const started = Date.now()
+  const result = await sessions.act({
+    desktop: 'main',
+    command: 'click',
+    params: { x: 1, y: 1, allowTakeover: true },
+  })
+  assert.ok(Date.now() - started < 600, '应按新的上限尽快放弃')
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'user_active')
+  assert.equal(result.delivery, 'not_delivered')
+})

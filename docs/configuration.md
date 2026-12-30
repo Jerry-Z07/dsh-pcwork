@@ -1,6 +1,6 @@
 # 配置与高级选项
 
-设置菜单改常用的桌面模式、画面、尺寸与会话时长，「高级」选项卡放浏览器、子会话策略与凭据。「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
+插件设置页改常用的桌面模式、画面、尺寸、会话时长与响应参数；浏览器、凭据、主桌面与独立桌面的其余开关也在这里分组呈现。「配置项」是完整参考；「HTTP API」「生命周期」「埋点」「画质与带宽」用于集成、排障和性能调优。
 
 ## 目录
 
@@ -13,20 +13,21 @@
 
 ## 设置
 
-设置菜单默认快捷键 `Ctrl+Alt+,`，入口在 DSH 设置菜单的 PCWork 项目里。
+在「插件」页打开 PCWork 组合包详情，进入「设置」标签即可修改。表单按观看、画面、独立桌面、凭据、浏览器、主桌面与响应分组，改动先暂存，点「保存」写入 profile，逐项可以恢复默认。
 
-- 「基础」选项卡：桌面模式、画面编码、帧率、画面尺寸、预览比例、画中画、预览传输、桌面尺寸、空闲自动关闭与单次续期上限，改动后可以逐项恢复默认。
-- 「高级」选项卡：浏览器路径与驱动、关闭时保留子会话、强制关闭被占用的会话、凭据通道、登录密码与密码环境变量。浏览器方式（`browserMode` 与 `browserExtension`）由首次向导选择，改动后重载插件；`pcwork_browser` 的工具声明形状按启动时的 `browserMode` 固定。这些选项在下次打开或关闭浏览器、独立桌面时生效；凭据改动会清掉已就绪的检查结果，重新打开独立桌面时按新凭据登录。
+浏览器分组的「接入方式」在浏览器插件与独立浏览器之间二选一，默认是浏览器插件（`extension`）：选浏览器插件时只显示扩展适配器（`browserExtension`），选独立浏览器（`cdp`）时才显示浏览器路径与页面操作驱动（`browserPath` / `browserDriver`）。接入方式与扩展适配器属于启动期配置，在卡片里点「应用并重载」会保存到 profile 并重载 PCWork 插件条目，工具声明与首次引导行为随之更新；`pcwork_browser` 的工具声明形状按启动时的 `browserMode` 固定。
 
 各项的生效时机：
 
 - 保存后立刻写入 profile，不用重启宿主。
 - 空闲自动关闭与单次续期上限保存后立即作用于当前会话；空闲自动关闭为 `0` 时不会自动关闭。
-- 画面编码、帧率、画面尺寸改动会重启预览编码；会话没开时先记下，下次打开时采用。
+- 画面编码、帧率、画面尺寸、出流码率改动会重启预览编码；独立桌面没开时先记下，下次起流采用。
 - 预览比例只改变预览外框，保存后立即生效，不重启编码。
 - 预览传输决定怎么接画面：自动先试 WebRTC，连不上改用 WebCodecs；本机连接时 WebCodecs 少一层抖动缓冲，延迟更低。重新打开预览生效。
 - 桌面模式决定观看与接管走哪条路：窗口模式用原生观看端，预览页、画中画与预览传输不出现；网页模式在浏览器里看预览页、画中画与右侧「请求协助」标签页。保存后下一次开窗生效。
 - 桌面尺寸选具体尺寸且会话开着时当场重设桌面；「跟随主显示器」要重开一次会话才成立。
+- 主桌面提权开关下一次主桌面动作立即生效；输入静默期、静默期上限、界面变化等待与超时转后台在下一次对应动作立即生效。
+- 主桌面操作提示、独立桌面状态牌、自动停靠窗口与 ffmpeg 路径在下次启动对应通道或预览流时生效。
 
 > [!NOTE]
 > 设置页只在配置里有唯一的 `pcwork` 条目（包名 `dsh-pcwork`）时出现。
@@ -60,7 +61,7 @@
 | `childClsid` | `{1DF7C823-…}` | mstscax 控件类；本机不可用时换 v10 |
 | `desktopWidth` / `desktopHeight` | `0` / `0` | 子会话桌面尺寸；`0` 表示主显示器的当前模式，读不到模式才退回 1280×800。跟随模式下宽度上限 1920，超过则等比缩小，因为抓帧与 PNG 编码耗时随像素数线性增长；需要更大的桌面请显式填写宽高。设置页可选择预设或直接填写宽高，两项都大于 0 才生效；会话开着时改成具体尺寸会当场重设桌面 |
 | `windowParkX` / `windowParkY` | `-2400` / `-2400` | 停靠坐标回退值；`windowAutoPark` 打开时不使用 |
-| `windowAutoPark` | `true` | 按当前独立桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧 |
+| `windowAutoPark` | `true` | 按当前独立桌面边界把控件窗口挪到屏幕左侧外，只留 1px 与桌面相交，保证 DWM 合成与 PrintWindow 抓帧。设置页可改，下次打开独立桌面时生效 |
 | `keepSessionWhenClosed` | `false` | `close` 后保留子会话，仅用于排障；会话服务退出后不重连，被保留的会话停在断开状态并一直占用唯一名额，见[生命周期](#生命周期)。设置页可改 |
 | `takeOverForeignChildSession` | `false` | 名额被别的程序或用户占用时，打开独立桌面会注销占用名额的 Windows 会话。设置页可改 |
 | `sessionLogoffWaitMs` | `15000` | 注销子会话后等名额真正空出来的最长时间 |
@@ -90,11 +91,11 @@
 | `apiRoute` | `/pcwork/api` | 侧栏面板的状态 / 开关 / 截取画面接口路径前缀 |
 | `streamName` | `pcwork-stream.exe` | 子会话里的编码进程 |
 | `viewerName` | `pcwork-viewer.exe` | 宿主会话里的原生观看端进程 |
-| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有软件编码需要它：NVENC、oneVPL 与 AMF 直连都不解析 ffmpeg，硬件路径起不来时才由 `pcwork-stream` 用它回退；硬件都不可用又没有 ffmpeg 时报 `ffmpeg_missing` |
+| `ffmpegPath` | 空 | ffmpeg 可执行文件；留空则从 `PATH` 里找。只有软件编码需要它：NVENC、oneVPL 与 AMF 直连都不解析 ffmpeg，硬件路径起不来时才由 `pcwork-stream` 用它回退；硬件都不可用又没有 ffmpeg 时报 `ffmpeg_missing`。设置页可改，下次启动或重开预览流时生效 |
 | `streamCodec` | `h264` | 画面编码：默认 H.264 优先保证低延迟和浏览器兼容性；`auto` 按 `av1_nvenc → hevc_nvenc → av1_qsv → hevc_qsv → av1_amf → hevc_amf → h264_nvenc → h264_qsv → h264_amf` 逐个试，最后退 `libx264`；启动前会用 `--probe` 去掉 NVENC 不支持的 codec 和没有对应适配器的 QSV/AMF 候选；也可固定 `hevc` / `av1` |
 | `streamTransport` | `auto` | 预览传输：`auto` 先试 WebRTC，连不上或没有通道时用 WebCodecs；`webcodecs` 直接连 `viewer.ws` 解码，不试 WebRTC。设置页可改，新连接按新值选路 |
 | `streamWidth` / `streamHeight` | `0` / `0` | 画面尺寸，默认按采集尺寸出流，不缩放桌面；都大于 0 时编码前缩放。设置页可选择预设或直接填写宽高。GPU 直连路径由 VideoProcessor 缩放，其它路径在 ffmpeg 里插 `-vf scale` |
-| `streamFps` / `streamBitrate` | `30` / `0` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率填 `0` 按出流尺寸与帧率推算，每像素每帧 0.25 bit，1080p30 约 15.6 Mbps、1440p60 约 55 Mbps，限制在 4 Mbps 到 60 Mbps 之间。填具体值就固定用该值。码率改完要重启宿主才生效，一次性调整走 `POST /stream` |
+| `streamFps` / `streamBitrate` | `30` / `0` | 编码帧率与 CBR 码率（bps）。帧率可在设置页改；码率填 `0` 按出流尺寸与帧率推算，每像素每帧 0.25 bit，1080p30 约 15.6 Mbps、1440p60 约 55 Mbps，限制在 4 Mbps 到 60 Mbps 之间。填具体值就固定用该值。设置页可改（单位 Mbps，0 为自动）；独立桌面开着时保存会重启预览流立即生效，一次性调整走 `POST /stream` |
 | `streamArgs` | `-flush_packets 1` | 追加给 ffmpeg 的参数，NVENC GPU 路径不使用 |
 | `streamProbeMs` | `5000` | 启动流之前跑一次 `pcwork-stream --probe` 的超时；探测失败就按原顺序逐个尝试编码器 |
 | `streamWaitMs` | `4000` | 每个编码器等首帧的最长时间，超时就换下一个、进程一并收掉 |
@@ -117,7 +118,7 @@
 | `commandTimeoutMs` | `30000` | 单条 helper 命令超时 |
 | `execTimeoutMs` | `120000` | `pcwork_exec` 单条命令上限；到点按 `execPromoteOnTimeout` 处理：转入后台，或结束进程树并返回 `timedOut: true` |
 | `execMaxBytes` | `65536` | stdout / stderr 各自保留的字节上限；超出部分继续读走以免管道堵塞，但不再进回包，返回 `truncated: true` |
-| `execPromoteOnTimeout` | `true` | 前台命令到 `execTimeoutMs` 仍在运行时转入后台任务；关掉则按进程树结束并回 `timedOut: true` |
+| `execPromoteOnTimeout` | `true` | 前台命令到 `execTimeoutMs` 仍在运行时转入后台任务；关掉则按进程树结束并回 `timedOut: true`。设置页可改，下一次前台命令立即生效 |
 | `execLogMaxBytes` | `33554432` | 后台与转入后台的命令，单路日志最多写多少字节；超出部分不落盘，`job_output` 会标日志截断 |
 | `execSpillKeep` | `8` | 前台截断写下的 spill 文件保留条数，按时间淘汰 |
 | `execJobPollMs` | `500` | 后台任务 `status.json` 的轮询间隔 |
@@ -127,22 +128,22 @@
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测。设置页可改 |
-| `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint`。设置页可改 |
-| `browserMode` | `cdp` | 浏览器平面：`cdp` 用 PCWork 自己的 CDP 浏览器；`extension` 用 Chrome/Edge 的 WorkBuddy 或 MiniMax Code 扩展；`dsh-browser` 交给已安装的 dsh-browser；`none` 关闭浏览器操作。`pcwork_browser` 的工具声明按插件启动时的值固定，改动在重载插件后生效 |
-| `browserExtension` | `auto` | 扩展模式用哪一家：`auto` 按已连接的适配器选择，也可以固定 `workbuddy` 或 `minimax` |
+| `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测。设置页在独立浏览器模式下可改 |
+| `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint`。设置页在独立浏览器模式下可改 |
+| `browserMode` | `extension` | 浏览器平面，默认浏览器插件：`extension` 用 Chrome/Edge 的 WorkBuddy 或 MiniMax Code 扩展；`cdp` 用 PCWork 独立桌面里的 CDP 浏览器；`dsh-browser` 交给已安装的 dsh-browser；`none` 关闭浏览器操作。设置页浏览器分组的「接入方式」可切换，应用后重载该插件条目生效；`pcwork_browser` 的工具声明按启动时的值固定 |
+| `browserExtension` | `auto` | 扩展模式用哪一家：`auto` 按已连接的适配器选择，也可以固定 `workbuddy` 或 `minimax`。设置页在浏览器插件模式下可改，与接入方式一起应用并重载插件生效 |
 | `browserDebugPort` | `9333` | 调试端口的起始值，从这个口往后连续 10 个里挑第一个空闲的；只绑 `--remote-debugging-address=127.0.0.1` |
 | `browserProfileDir` | `stateDir/chrome-profile` | 独立桌面的浏览器 profile；主桌面用同名的 `-main` 后缀那一份 |
 | `cdpProbeTimeoutMs` | `30000` | open 里等 `/json/version` 就绪的上限 |
-| `mainDesktopHud` | `true` | 主桌面立租约时在屏幕右上角显示操作提示；`false` 关掉（`pcwork-desktop.exe` 起时带 `--hud 0`） |
-| `sessionHud` | `true` | 独立桌面里的常驻状态牌：归属、已开时长、空闲与自动注销倒计时、等待用户数，用户能在状态牌上用两步关闭独立桌面 |
-| `mainDesktopElevate` | `true` | 遇到高完整性窗口（任务管理器、管理员程序）时用 UAC 起一个提权代理；`false` 关掉，这类窗口直接回 `blocked` |
+| `mainDesktopHud` | `true` | 主桌面立租约时在屏幕右上角显示操作提示；`false` 关掉（`pcwork-desktop.exe` 起时带 `--hud 0`）。设置页可改，下次启动主桌面控制通道时生效 |
+| `sessionHud` | `true` | 独立桌面里的常驻状态牌：归属、已开时长、空闲与自动注销倒计时、等待用户数，用户能在状态牌上用两步关闭独立桌面。设置页可改，下次打开独立桌面时生效 |
+| `mainDesktopElevate` | `true` | 遇到高完整性窗口（任务管理器、管理员程序）时用 UAC 起一个提权代理；`false` 关掉，这类窗口直接回 `blocked`。设置页可改，下一次主桌面动作立即生效 |
 | `uiTimeoutMs` | `10000` | `pcwork_ui` 单条命令超时（一棵大树可能要走几百毫秒） |
-| `uiEffectWaitMs` | `500` | 界面动作后等可见变化的最长毫秒数，期间轮询同窗口的树；`0` 只读一次 |
+| `uiEffectWaitMs` | `500` | 界面动作后等可见变化的最长毫秒数，期间轮询同窗口的树；`0` 只读一次。设置页可改，下一次界面动作立即生效 |
 | `probeCacheTtlMs` | `30000` | `pcwork_ui probe` 结果的复用窗口；`0` 关掉缓存 |
 | `uiToolMode` | `full` | 界面工具静态模式：`full` 开放全部 UIA 动作与步骤；`readonly` 时 `pcwork_ui` 只列 `probe/tree/get/wait`，`pcwork_ui_steps` 只列只读步骤（`probe/tree/get/snapshot/wait`，不含 `exec`），`pcwork_task` 的 `run` 也只能执行这些步骤。它只收窄 UIA 工具与步骤，不影响 `pcwork_input` 和 `pcwork_exec`；要限制桌面不能被键鼠或命令行改动，需同时把 `exposeInputTool` 和 `exposeExecTool` 设为 `false`。按插件启动时的值固定，改动在重载插件后生效 |
-| `inputQuietMs` | `500` | 用户刚在桌面上动过键鼠时，非只读输入等桌面安静这么久再派发；`0` 关掉 |
-| `inputQuietMaxWaitMs` | `1000` | 静默期最多等这么久；等满仍有人动键鼠则回 `user_active` 拒绝本次输入（不派发） |
+| `inputQuietMs` | `500` | 用户刚在桌面上动过键鼠时，非只读输入等桌面安静这么久再派发；`0` 关掉。设置页可改，下一次输入动作立即生效 |
+| `inputQuietMaxWaitMs` | `1000` | 静默期最多等这么久；等满仍有人动键鼠则回 `user_active` 拒绝本次输入（不派发）。设置页可改，下一次输入动作立即生效 |
 
 ### 埋点与工具开关
 
@@ -167,6 +168,8 @@
 | `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
 | `POST /pcwork/api/credential` | 弹密码框采集当前 Windows 账户凭据，返回 `setup` 状态 |
 | `POST /pcwork/api/credential/save` | 保存设置页输入的密码：请求体 `{ password }`，写成 DPAPI 密文，返回 `setup` 状态。仅 `passwordMode=dpapi` 可用，回包不含密码 |
+| `GET /pcwork/api/browser-choice` | 读取当前浏览器接入方式 `{ browserMode, browserExtension, browserExt, dshBrowserAvailable }` |
+| `POST /pcwork/api/browser-choice` | 切换浏览器接入方式 `{ browserMode, browserExtension }`，写入 profile 并重载 PCWork 插件条目生效 |
 | `GET /pcwork/api/watch` | 画中画可看的目标与出现时机（`mode`），只读状态，不推迟空闲计时 |
 | `GET /pcwork/api/preview` | 预览页的可打开地址 `{ url }`；取不到地址回 503 `preview_unavailable` |
 | `POST /pcwork/api/open` | 打开独立桌面，返回与 `state` 同构的状态 |
