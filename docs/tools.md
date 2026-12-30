@@ -161,6 +161,10 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 | 五六步以上的界面任务 | `pcwork_task`，管理步数预算、历史与完成证据 |
 
 - 单元素状态用 `pcwork_ui get` 或 `wait` 读，比每次重读整棵树便宜；`pcwork_ui_steps` 里 `get` 配 `tryMs` 可以轮询，`wait` 步只是等待，不碰界面。
+- 步骤字段按 action 预检：每步只接受该 action 的参数，填了其他动作的参数或当前 `uiToolMode` 不允许的 action 时，整批在动手前报错（`executed: 0`）。预检一次报出全部问题步骤，并对常见误填给出直接改法（如 `type` 误传 `value` 提示改用 `text`、拼写相近的参数名提示正确拼写），未命中特定改法的字段附该 action 的可用参数列表；不按「忽略多余字段后照常执行」放行，避免丢掉字段后执行了不符合原意图的桌面动作。`pcwork_ui` 串了其他动作的参数同样在执行前返回 `reason: 'invalid_args'` 与具体改法。`uiToolMode` 的取值与默认值见 [配置说明](configuration.md#浏览器与主桌面)。
+- 步骤断言 `expect` 同样在动手前预检：`equals`、`gte`、`lte`、`oneOf`、`notEmpty`、`empty` 必须配 `field`（点分路径，如 `count`、`windows.0.class`）才生效。`tryMs` 只对 `probe`、`tree`、`get`、`exec`、`snapshot`、`wait` 开放，用于在时限内每 500ms 重试一次；步骤的 `wait` 只等待 `ms` 毫秒，元素条件等待用 `pcwork_ui` 的 `wait`。
+- 步骤 `tree` 返回结构化结果，用 `root`、`query`、`maxNodes` 收窄；`offset`、`limit`、`compact` 属于单次 `pcwork_ui tree` 的文本分页参数。
+- 总线步骤（不含 `exec`、`wait`）可带 `observation`：它作为请求信封的观测号参与过期校验与相对坐标参照系核对，后端 `params` 只收该 action 的业务字段。
 - `pcwork_task` 一轮最多 10 步，整条任务上限 200 步。`run` 只回本轮新增的历史行（一步一行，外加 `hint`），更早的历史用 `read` 指定 `limit` 回看。`finish` 要求最后一次状态变更之后有新的 `snapshot`，文本报告不算证据。任务存在内存里，进程退出即消失。
 
 ## 命令行

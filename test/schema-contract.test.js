@@ -5,12 +5,13 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
-import { Config } from '../lib/index.js'
+import { defineTool, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
+import { Config, uiToolSpec } from '../lib/index.js'
 import { INPUT_ACTIONS } from '../lib/api.js'
 import { driverFields } from '../lib/browser.js'
 import { browserToolSpec } from '../lib/tools-exec.js'
 import { resolveOptions } from '../lib/options.js'
+import { STEP_ACTIONS, STEP_ACTION_FIELDS, UI_ACTION_FIELDS } from '../lib/ui-actions.js'
 import { attachSnapshotImage } from '../lib/tools-session.js'
 import { collectTools, makeConfig, packageRoot } from '../test-support/harness.js'
 
@@ -235,6 +236,152 @@ test('pcwork_ui_steps 的 snapshot 步骤声明裁剪与长边上限', () => {
   const step = tools.get('pcwork_ui_steps').parameters.properties.steps.items.properties
   assert.equal(step.rect.type, 'array')
   assert.equal(step.maxDimension.type, 'number')
+})
+
+test('pcwork_ui / pcwork_ui_steps 扁平 schema 字段集合与预检白名单保持一致', () => {
+  const uiProps = tools.get('pcwork_ui').parameters.properties
+  for (const [action, fields] of Object.entries(UI_ACTION_FIELDS)) {
+    for (const field of fields) assert.ok(field in uiProps, `pcwork_ui 缺少 ${action} 的参数 ${field}`)
+  }
+  const stepProps = tools.get('pcwork_ui_steps').parameters.properties.steps.items.properties
+  for (const action of STEP_ACTIONS) {
+    for (const field of STEP_ACTION_FIELDS[action]) {
+      assert.ok(field in stepProps, `pcwork_ui_steps schema 漏了预检允许的 ${action}.${field}`)
+    }
+  }
+  assert.equal(stepProps.normalized.type, 'boolean')
+  assert.equal(stepProps.observation.type, 'string')
+})
+
+test('扁平 schema 放行并集内字段时，pcwork_ui 与 pcwork_ui_steps 执行器给出具体字段错误', async () => {
+  const ui = tools.get('pcwork_ui')
+  const misplaced = { action: 'probe', value: 'abc' }
+  assert.deepEqual(validateJsonSchemaValue(ui.parameters, misplaced), [], '扁平 schema 本身不拒绝并集字段，正是预检要补的边界')
+  const uiResult = await ui.execute(misplaced, undefined)
+  assert.equal(uiResult.ok, false)
+  assert.equal(uiResult.reason, 'invalid_args')
+  assert.match(uiResult.detail, /value/)
+  assert.deepEqual(validateJsonSchemaValue(ui.output.schema, uiResult), [])
+  assert.match(ui.output.render(misplaced, uiResult)[0].text, /invalid_args/)
+
+  const steps = tools.get('pcwork_ui_steps')
+  const badSteps = { steps: [{ action: 'click', token: 's1:1', value: 'abc' }] }
+  assert.deepEqual(validateJsonSchemaValue(steps.parameters, badSteps), [])
+  const stepsResult = await steps.execute(badSteps, undefined)
+  assert.equal(stepsResult.ok, false)
+  assert.equal(stepsResult.reason, 'invalid_args')
+  assert.match(stepsResult.error, /value/)
+  assert.equal(stepsResult.executed, 0)
+  assert.deepEqual(validateJsonSchemaValue(steps.output.schema, stepsResult), [])
+})
+
+test('pcwork_ui 预检给出针对性改法，坐标与键值误填提示对应替代工具且去重', async () => {
+  const ui = tools.get('pcwork_ui')
+  const wrongValue = await ui.execute({ action: 'set', token: 's1:1', text: 'abc' }, undefined)
+  assert.equal(wrongValue.reason, 'invalid_args')
+  assert.match(wrongValue.detail, /把 text 改为 value/)
+
+  const wrongCoord = await ui.execute({ action: 'click', x: 10, y: 20 }, undefined)
+  assert.equal(wrongCoord.reason, 'invalid_args')
+  assert.match(wrongCoord.detail, /pcwork_input/)
+  assert.equal((wrongCoord.detail.match(/pcwork_input/g) ?? []).length, 1, 'x 与 y 触发的同一条提示只写一次')
+  assert.deepEqual(validateJsonSchemaValue(ui.output.schema, wrongCoord), [])
+
+  const task = tools.get('pcwork_task')
+  const created = await task.execute({ action: 'create', goal: '校验宽松 schema 步骤预检' }, undefined)
+  const run = await task.execute({
+    action: 'run',
+    taskId: created.taskId,
+    steps: [{ action: 'type', value: 'x' }, { action: 'click', desktop: 'main' }],
+  }, undefined)
+  assert.equal(run.used, 0)
+  assert.equal(run.executed, 0)
+  assert.match(run.error, /共 2 个步骤参数有误/)
+  assert.match(run.error, /把 value 改为 text/)
+  assert.match(run.error, /顶层参数 desktop/)
+  await task.execute({ action: 'drop', taskId: created.taskId }, undefined)
+})
+
+test('pcwork_task run 命中步骤预检时返回具体字段错误且不扣步数预算', async () => {
+  const tool = tools.get('pcwork_task')
+  const created = await tool.execute({ action: 'create', goal: '校验预检' }, undefined)
+  const result = await tool.execute({
+    action: 'run',
+    taskId: created.taskId,
+    steps: [{ action: 'wait', ms: 1 }, { action: 'click', token: 't', value: '错参' }],
+  }, undefined)
+  assert.equal(result.ok, false)
+  assert.equal(result.used, 0)
+  assert.equal(result.executed, 0)
+  assert.deepEqual(result.history, [])
+  assert.match(result.error, /value/)
+  await tool.execute({ action: 'drop', taskId: created.taskId }, undefined)
+})
+
+test('uiToolSpec full 与注册结果一致，readonly 静态收窄动作、参数并集与运行时白名单', async () => {
+  const full = uiToolSpec('full')
+  const compile = (name, spec) => defineTool({ name, description: spec.description, parameters: spec.parameters, output: { schema: { type: 'object', additionalProperties: true } }, execute: async () => ({}) })
+  const compiledUi = compile('pcwork_ui', full.ui)
+  const compiledSteps = compile('pcwork_ui_steps', full.steps)
+  assert.equal(compiledUi.description, tools.get('pcwork_ui').description)
+  assert.deepEqual(compiledUi.parameters, tools.get('pcwork_ui').parameters)
+  assert.equal(compiledSteps.description, tools.get('pcwork_ui_steps').description)
+  assert.deepEqual(compiledSteps.parameters, tools.get('pcwork_ui_steps').parameters)
+  assert.equal(new Config({}).uiToolMode, 'full')
+  assert.equal(new Config({ uiToolMode: 'readonly' }).uiToolMode, 'readonly')
+
+  const readonly = uiToolSpec('readonly')
+  assert.deepEqual(readonly.ui.parameters.action.enum, ['probe', 'tree', 'get', 'wait'])
+  assert.equal('button' in readonly.ui.parameters, false)
+  assert.equal('pixel' in readonly.ui.parameters, false)
+  for (const keep of ['token', 'predicate', 'value', 'timeoutMs', 'offset', 'limit', 'root', 'since']) {
+    assert.ok(keep in readonly.ui.parameters, `readonly pcwork_ui 仍需要 ${keep}`)
+  }
+  assert.deepEqual(readonly.steps.parameters.steps.items.properties.action.enum, ['probe', 'tree', 'get', 'snapshot', 'wait'])
+  for (const dropped of ['value', 'command', 'text', 'x', 'relative']) {
+    assert.equal(dropped in readonly.steps.parameters.steps.items.properties, false, `readonly steps 不该暴露 ${dropped}`)
+  }
+  assert.equal('allowTakeover' in readonly.steps.parameters, false)
+  assert.equal('allowTakeover' in full.steps.parameters, true)
+  assert.equal(readonly.ui.description.includes('uiToolMode'), false)
+  assert.equal(full.steps.parameters.steps.items.properties.timeoutMs.description.includes('wait'), false)
+
+  // 步骤特有的参数有说明，UIA 同名字段由 steps.action 指向 pcwork_ui，不重复长说明
+  const stepProps = full.steps.parameters.steps.items.properties
+  for (const key of ['text', 'vk', 'modifiers', 'lane', 'command', 'shell', 'timeoutMs', 'cwd', 'ms', 'rect', 'maxDimension', 'relative', 'normalized', 'observation', 'x', 'y']) {
+    assert.equal(typeof stepProps[key].description, 'string', `步骤特有参数 ${key} 要有说明`)
+  }
+  assert.match(stepProps.action.description, /pcwork_ui/)
+  assert.match(stepProps.expect.description, /field/)
+
+  const dir = await mkdtemp(join(tmpdir(), 'pcwork-readonly-ui-'))
+  const collected = collectTools(makeConfig({
+    nativeDir: join(packageRoot, 'native', 'out'),
+    stateDir: dir,
+    passwordBlobPath: join(dir, 'credential.dpapi'),
+    userName: 'readonly-test',
+    uiToolMode: 'readonly',
+  }))
+  try {
+    const ui = collected.tools.get('pcwork_ui')
+    assert.deepEqual(ui.parameters.properties.action.enum, ['probe', 'tree', 'get', 'wait'])
+    await assert.rejects(ui.execute({ action: 'click', token: 't' }, undefined), (error) => error.code === 'INVALID_ARGS')
+
+    const steps = collected.tools.get('pcwork_ui_steps')
+    assert.equal('allowTakeover' in steps.parameters.properties, false)
+    await assert.rejects(steps.execute({ steps: [{ action: 'click', token: 't' }] }, undefined), (error) => error.code === 'INVALID_ARGS')
+    assert.equal((await steps.execute({ steps: [{ action: 'wait', ms: 1 }] }, undefined)).ok, true)
+
+    const task = collected.tools.get('pcwork_task')
+    const created = await task.execute({ action: 'create', goal: 'readonly 任务' }, undefined)
+    const taskDenied = await task.execute({ action: 'run', taskId: created.taskId, steps: [{ action: 'set', token: 't', value: 'x' }] }, undefined)
+    assert.equal(taskDenied.ok, false)
+    assert.match(taskDenied.error, /uiToolMode/)
+    assert.equal(taskDenied.used, 0)
+    await task.execute({ action: 'drop', taskId: created.taskId }, undefined)
+  } finally {
+    await collected.dispose()
+  }
 })
 
 test('pcwork_input 写清 key 可配 modifiers，键盘不用传 observation', () => {

@@ -148,6 +148,15 @@ test('关掉输入与应用通道时 ackRisk 与截取画面建议一起消失',
   assert.match(content, /pcwork_ui_steps/)
 })
 
+test('uiToolMode=readonly 时技能正文只写只读界面动作', () => {
+  const content = contentOf({ uiToolMode: 'readonly' })
+  assert.match(content, /uiToolMode=readonly/)
+  assert.match(content, /pcwork_ui_steps/)
+  assert.doesNotMatch(content, /expand\/collapse/)
+  assert.doesNotMatch(content, /点开菜单/)
+  assert.match(contentOf({}), /expand\/collapse/)
+})
+
 test('skill 工具调用把回执记到对应会话', () => {
   const { ctx, fire } = fakeContext()
   const gate = createSkillGate({ ctx: hostWithSkillTool })

@@ -2,7 +2,7 @@
 // 失败要恢复「首错即停」，主桌面的 allowTakeover 要跟着会改状态的动作走。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runSteps } from '../lib/steps.js'
+import { checkExpect, runSteps } from '../lib/steps.js'
 
 /** 记录 act 收到的请求，按脚本回包；不碰任何真实进程。 */
 function fakeSessions(replies = []) {
@@ -134,4 +134,148 @@ test('snapshot 步骤把裁剪矩形与长边上限原样带给总线', async ()
   assert.equal(sessions.calls.length, 1)
   assert.equal(sessions.calls[0].command, 'snapshot')
   assert.deepEqual(sessions.calls[0].params, { hwnd: 9, rect: [10, 20, 300, 200], maxDimension: 1024 })
+})
+
+test('步骤字段预检在发出任何桌面动作前拦下串动作字段，并指出可用字段', async () => {
+  const sessions = fakeSessions()
+  const output = await runSteps(sessions, {
+    steps: [{ action: 'click', token: 's1:1' }, { action: 'click', token: 's1:2', value: '多余' }],
+  })
+  assert.equal(output.ok, false)
+  assert.equal(output.reason, 'invalid_args')
+  assert.equal(output.executed, 0)
+  assert.equal(output.skipped, 2)
+  assert.equal(output.failedIndex, 1)
+  assert.match(output.error, /value/)
+  assert.match(output.error, /action="click" 可用参数/)
+  assert.equal(sessions.calls.length, 0, '预检失败时一步都不发，避免前面已产生副作用')
+})
+
+test('步骤预检提前拦下未知 action 与非读动作 tryMs', async () => {
+  const sessions = fakeSessions()
+  const unknown = await runSteps(sessions, { steps: [{ action: 'wait', ms: 1 }, { action: 'nope' }] })
+  assert.equal(unknown.ok, false)
+  assert.equal(unknown.executed, 0)
+  assert.match(unknown.error, /不认识的 action/)
+  const retry = await runSteps(sessions, { steps: [{ action: 'click', token: 't', tryMs: 500 }] })
+  assert.equal(retry.ok, false)
+  assert.match(retry.error, /不能重试/)
+  assert.equal(sessions.calls.length, 0)
+})
+
+test('步骤 tree 误带文本分页参数时提示用 root/query/maxNodes 收窄', async () => {
+  const sessions = fakeSessions()
+  const output = await runSteps(sessions, { steps: [{ action: 'tree', hwnd: 1, offset: 20 }] })
+  assert.equal(output.ok, false)
+  assert.match(output.error, /offset/)
+  assert.match(output.error, /root、query、maxNodes/)
+  assert.equal(sessions.calls.length, 0)
+})
+
+test('observation 只在总线步骤顶层透传：不进 params，exec/wait 拒绝带它', async () => {
+  const sessions = fakeSessions()
+  const ok = await runSteps(sessions, {
+    steps: [{ action: 'click', token: 't', x: 1, y: 2, relative: true, observation: 'obs-42' }, { action: 'key', vk: 13 }],
+  })
+  assert.equal(ok.ok, true)
+  assert.equal(sessions.calls[0].observation, 'obs-42')
+  assert.deepEqual(sessions.calls[0].params, { token: 't', x: 1, y: 2, relative: true })
+  assert.equal('observation' in sessions.calls[1], false)
+
+  for (const bad of [{ action: 'exec', command: 'echo x', observation: 'o' }, { action: 'wait', ms: 5, observation: 'o' }]) {
+    const rejected = await runSteps(fakeSessions(), { steps: [bad] })
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.error, /observation/)
+  }
+})
+
+test('probe 的 maxNodes、坐标 normalized 与主桌面 lane 在步骤里如实传给后端', async () => {
+  const sessions = fakeSessions()
+  await runSteps(sessions, {
+    desktop: 'main',
+    steps: [
+      { action: 'probe', maxNodes: 40 },
+      { action: 'move', x: 10, y: 20, normalized: true },
+      { action: 'type', text: 'hi', lane: 'foreground' },
+      { action: 'key', vk: 13, lane: 'message' },
+    ],
+  })
+  assert.deepEqual(sessions.calls[0].params, { maxNodes: 40 })
+  assert.deepEqual(sessions.calls[1].params, { x: 10, y: 20, normalized: true })
+  assert.deepEqual(sessions.calls[2].params, { text: 'hi', lane: 'foreground' })
+  assert.deepEqual(sessions.calls[3].params, { vk: 13, lane: 'message' })
+})
+
+test('expect 缺 field 的比较条件与未知键在预检拦下，不执行动作也不进入重试', async () => {
+  for (const fieldless of [{ lte: 5 }, { notEmpty: true }, { empty: false }, { equals: 1 }]) {
+    const sessions = fakeSessions()
+    const result = await runSteps(sessions, { steps: [{ action: 'click', token: 't', expect: fieldless }] })
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'invalid_args')
+    assert.match(result.error, /必须配 field/)
+    assert.equal(sessions.calls.length, 0)
+    assert.equal(checkExpect(fieldless, { count: 1 }), 'expect 的 equals/gte/lte/oneOf/notEmpty/empty 必须配 field 才有效')
+  }
+
+  const sessions = fakeSessions()
+  const extra = await runSteps(sessions, { steps: [{ action: 'get', token: 't', expect: { field: 'count', wrongKey: 1 } }] })
+  assert.equal(extra.ok, false)
+  assert.match(extra.error, /expect 不接受字段 wrongKey/)
+  assert.equal(sessions.calls.length, 0)
+})
+
+test('合法的 expect 在步骤回包上判断并在 tryMs 内轮询到成立', async () => {
+  const sessions = fakeSessions([{ count: 0 }, { count: 3 }])
+  const result = await runSteps(sessions, {
+    steps: [{ action: 'probe', expect: { field: 'count', gte: 2, notEmpty: true }, tryMs: 1500 }],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.steps[0].attempts, 2)
+  assert.equal(sessions.calls.length, 2)
+
+  assert.equal(checkExpect({ notContains: 'error', empty: true, field: 'items' }, { items: [], text: 'ok' }), null)
+  assert.match(String(checkExpect({ notContains: 'error' }, { text: 'an error happened' })), /不该出现/)
+})
+
+test('预检一次报出全批所有问题步骤并给出逐字段改法，任何桌面动作都不执行', async () => {
+  const sessions = fakeSessions()
+  const output = await runSteps(sessions, {
+    steps: [
+      { action: 'click', token: 's1:1' },
+      { action: 'type', value: 'hello' },
+      { action: 'key', text: 'a' },
+      { action: 'tree', hwnd: 1, maxnodes: 50 },
+    ],
+  })
+  assert.equal(output.ok, false)
+  assert.equal(output.reason, 'invalid_args')
+  assert.equal(output.executed, 0)
+  assert.equal(output.failedIndex, 1)
+  assert.equal(output.skipped, 4)
+  assert.equal(sessions.calls.length, 0)
+  assert.match(output.error, /共 3 个步骤参数有误/)
+  assert.match(output.error, /把 value 改为 text/)
+  assert.match(output.error, /action="type" 并写 text: "a"/)
+  assert.match(output.error, /把 maxnodes 改为 maxNodes/)
+  assert.match(output.error, /第 2 步失败/)
+  assert.match(output.error, /第 3 步失败/)
+})
+
+test('预检对参数拼写、键名误填、clear 意图与步骤内 desktop 分别给出对应改法', async () => {
+  const cases = [
+    [{ action: 'click', tokens: 's1:1' }, /把 tokens 改为 token/],
+    [{ action: 'key', key: 'Enter' }, /对应 vk: 13/],
+    [{ action: 'key', key: 'F9' }, /填数字虚拟键码/],
+    [{ action: 'type', text: 'abc', clear: true }, /vk: 65, modifiers: \[17\]/],
+    [{ action: 'click', token: 't', desktop: 'main' }, /顶层参数 desktop/],
+    [{ action: 'tree', hwnd: 1, offset: 20 }, /root、query、maxNodes/],
+  ]
+  for (const [step, pattern] of cases) {
+    const sessions = fakeSessions()
+    const result = await runSteps(sessions, { steps: [step] })
+    assert.equal(result.reason, 'invalid_args', JSON.stringify(step))
+    assert.match(result.error, pattern)
+    assert.match(result.error, /可用参数：/)
+    assert.equal(sessions.calls.length, 0)
+  }
 })
