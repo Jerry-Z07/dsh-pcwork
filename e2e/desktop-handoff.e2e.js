@@ -89,6 +89,8 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
     passwordMode: 'dpapi',
     passwordBlobPath,
     userName: process.env.USERNAME ?? 'e2e',
+    // 本条验的是网页接管画面背后的帧与输入；窗口模式（默认）走原生观看端，由第二条用例覆盖
+    previewMode: 'web',
   }))
   // webServer 只在签发接管链接时用到：真宿主这里给的是 DSH 的 origin
   const sessions = new SessionManager(createContext(), options)
@@ -113,10 +115,12 @@ test('PCWork 真机端到端：把整块独立桌面交给用户', { skip }, asy
     request = sessions.assistState().requests.find((item) => item.target === 'desktop')
     return request !== undefined
   }, 15_000, '请求协助登记')
-  assert.match(request.viewer.url, /\/viewer\/\?ticket=/)
+  const view = sessions.assistViewer({ id: request.id, sessionId: request.sessionId })
+  assert.equal(view.ok, true, `取不到接管画面：${JSON.stringify(view)}`)
+  assert.match(view.viewer.url, /\/viewer\/\?ticket=/)
 
   // 一条票据对应一个 RemoteSession：直接接上假观看端，跳过 HTTP 与鉴权（那是宿主的事）
-  const remote = sessions.viewerSession(new URL(request.viewer.url).searchParams.get('ticket'))
+  const remote = sessions.viewerSession(new URL(view.viewer.url).searchParams.get('ticket'))
   assert.ok(remote, '票据没换到观看会话')
   const viewer = fakeViewer()
   remote.attachViewer(viewer)

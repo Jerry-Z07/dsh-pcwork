@@ -217,14 +217,20 @@ test('PCWork 桌面端端到端：插件装进桌面端并打开独立桌面', {
   await waitFor(async () => (await pageText()).includes('新会话'), 60_000, '进入工作区')
 
   t.diagnostic('打开右侧边栏与 PCWork 面板')
-  const panelVisible = async () => (await pageText()).includes('PCWork')
+  const pcworkEntry = `(button.textContent || '').includes('PCWork') && (button.textContent || '').includes('独立桌面')`
+  const hasEntry = async () => Boolean(await ask(
+    `[...document.querySelectorAll('button')].some((button) => ${pcworkEntry})`,
+  ))
   await waitFor(async () => {
-    if (await panelVisible()) return true
+    if (await hasEntry()) return true
     await click(`(button.getAttribute('aria-label') || '').includes('右侧边栏') && !(button.getAttribute('aria-label') || '').includes('收起')`)
-    return await panelVisible()
+    if (await hasEntry()) return true
+    // 0.3.x 桌面端的空右栏先显示「新标签页」按钮，点开才列出 PCWork 等入口
+    await click(`(button.getAttribute('aria-label') || '').trim() === '新标签页'`)
+    return await hasEntry()
   }, 30_000, async () => `侧边栏出现 PCWork 入口（当前界面：${(await pageText()).slice(0, 600)}）`)
   assert.ok(
-    await click(`(button.textContent || '').includes('PCWork') && (button.textContent || '').includes('独立桌面')`),
+    await click(pcworkEntry),
     '侧边栏没有 PCWork 入口',
   )
   await waitFor(async () => (await pageText()).includes('独立桌面未打开'), 20_000, 'PCWork 面板加载')

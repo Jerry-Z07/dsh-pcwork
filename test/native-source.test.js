@@ -124,7 +124,7 @@ test('观看端未接管时不把鼠标移动发给桌面', () => {
 test('观看端提示条与统一操作：横幅参数、完成/跳过与 Ctrl+Alt 脱控', () => {
   const source = readFileSync(join(native, 'viewer', 'viewer.cpp'), 'utf8')
   assert.match(source, /wmain\(int argc, wchar_t \*\*argv\)/, '宽字符入口直接拿 UTF-16 参数')
-  assert.match(source, /_wfopen_s/, '日志路径用宽字符打开，支持中文路径')
+  assert.match(source, /_wfsopen/, '日志路径用宽字符打开，支持中文路径且允许运行中读取')
   assert.match(source, /L"--banner"/, '解析提示条标题参数')
   assert.match(source, /L"--action"/, '解析提示条主操作参数')
   assert.match(source, /SendControlLine\("done"\)/, '提示条主操作发 done')

@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <share.h>
 #include <algorithm>
 #include <set>
 #include <string>
@@ -2070,8 +2071,10 @@ int wmain(int argc, wchar_t **argv)
         else if (wcscmp(argv[i], L"--width") == 0 && i + 1 < argc) width = _wtoi(argv[++i]);
         else if (wcscmp(argv[i], L"--height") == 0 && i + 1 < argc) height = _wtoi(argv[++i]);
     }
-    if (!logPath.empty() && _wfopen_s(&g_log, logPath.c_str(), L"wb") != 0) {
-        Log("log open failed errno=%d", errno);
+    if (!logPath.empty()) {
+        // 共享读：排障与 e2e 需要在观看端运行时读取 viewer.log
+        g_log = _wfsopen(logPath.c_str(), L"wb", _SH_DENYNO);
+        if (g_log == nullptr) Log("log open failed errno=%d", errno);
     }
     if (!banner.empty() || !action.empty()) {
         const std::string bannerUtf8 = ToNarrowUtf8(banner.c_str());

@@ -5,6 +5,7 @@ import {
   BROWSER_MODES,
   createBrowserMode,
   detectDshBrowser,
+  hasDshBrowserStatusTool,
   normalizeBrowserExtension,
   normalizeBrowserMode,
 } from '../lib/browser-mode.js'
@@ -111,6 +112,22 @@ test('browser_status 工具在场时优先让 dsh-browser，不让 PCWork 抢登
   assert.equal(injected, false)
   assert.equal(state.status().status, 'provider-conflict')
   assert.equal(state.status().provider, 'browser-native')
+})
+
+test('组合没有工具注册表时 ctx.tools.get 抛错，按 browser_status 不在场继续登记', () => {
+  const service = fakeRegistry(undefined)
+  const ctx = {
+    ...fakeContext(service),
+    tools: {
+      get() {
+        throw new Error('The selected tool registry is unavailable.')
+      },
+    },
+  }
+  assert.equal(hasDshBrowserStatusTool(ctx), false)
+  const state = createBrowserMode(ctx, 'cdp')
+  assert.equal(state.status().status, 'registered')
+  assert.equal(service.providerName, 'pcwork')
 })
 
 test('detectDshBrowser 同时识别 provider 名和 browser_status 工具', () => {

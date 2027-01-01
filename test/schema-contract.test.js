@@ -304,6 +304,13 @@ test('pcwork_ui 预检给出针对性改法，坐标与键值误填提示对应�
   await task.execute({ action: 'drop', taskId: created.taskId }, undefined)
 })
 
+test('pcwork_ui 合法动作不把分发键 action 判成多余字段', async () => {
+  const ui = tools.get('pcwork_ui')
+  const result = await ui.execute({ action: 'probe', desktop: 'virtual' }, undefined)
+  assert.notEqual(result.reason, 'invalid_args')
+  assert.doesNotMatch(String(result.detail ?? ''), /不接受字段 action/)
+})
+
 test('pcwork_task run 命中步骤预检时返回具体字段错误且不扣步数预算', async () => {
   const tool = tools.get('pcwork_task')
   const created = await tool.execute({ action: 'create', goal: '校验预检' }, undefined)
