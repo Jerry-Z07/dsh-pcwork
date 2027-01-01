@@ -57,7 +57,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 - 右侧标签页在收到服务端首帧/接口快照后、请求从列表消失时自动关闭（shell 右栏与 better-sidebar 一致）；better-sidebar 的协助标签类型不进 `+` 菜单与引导页。标签页只在请求 `id`、`hasViewer` 或归属会话变化时拉画面地址，普通广播刷新不会重拉导致 iframe 闪烁；桌面端优先使用 `viewer.mirror`。后台隐藏窗口不自动打开画面标签，切回可见再补开；提示条按钮只在画面通道连上后可用，断线或被顶下线时禁用。
 - 手动接管标签呈现：面板「打开接管窗口」按钮（`openManualAssist`，手动接管画面）默认不设超时、票据不过期，直到用户完成、跳过、关标签或关闭会话（显式传 `timeoutMs` 才按该值超时）；窗口模式下 `pcwork_viewer open` 的确认请求仍保留 `timeoutMs` 默认 120 秒。右栏能打开协助标签时按钮直接同步打开右栏协助标签，不再同时开镜像 browser 标签或弹窗去抢同一张票；better-sidebar 里每条请求使用独立标签（`id` 为 `pcwork-assist-<requestId>`、标题取请求标题、`single: false`），多条请求并存不会互相挤掉或关错标签。右栏标签打不开时退回镜像浏览器页或命名弹窗（`pcwork-handoff`），并记入 `externalOpenedIds` 防止随后的 `assist.ws` 广播再自动补开一个抢同一票据。
 - 卡片与事件通道生命周期：请求协助卡片以 `precedence = 0` 发布，不顶掉同对话的普通提问卡（1）或计划评审卡（2），同一张卡内容变化只更新自身；`assist.ws` 开启应用层心跳、写失败即断开清理，插件卸载/热重载时主动断开 socket（不触发自动重连）并移除 `visibilitychange` 监听，重载后能正常重连。镜像换票由 `mintCookie` 用镜像端口 `Host` 向宿主申请该权威的登录 cookie（透传全部 `Set-Cookie`），跳转后同源请求与 WebSocket 经镜像原样透传 `Host`/`Origin`/cookie 通过宿主鉴权。
-- 主桌面可见的浏览器只把窗口提到前台并出卡片；扩展模式调用原厂 `handoff` 并出卡片，完成后通过扩展 DOM 快照（`snapshot`）复检障碍：仍有障碍回 `handoff_still_blocked` 与证据，障碍消失回 `completed` 并附复检后的最新 `page`，复检读取失败回 `handoff_transport`。
+- CDP 模式下主桌面可见的浏览器只把窗口提到前台并出卡片；扩展模式调用原厂 `handoff` 并出卡片，完成后通过扩展 DOM 快照（`snapshot`）复检障碍：仍有障碍回 `handoff_still_blocked` 与证据，障碍消失回 `completed` 并附复检后的最新 `page`，复检读取失败回 `handoff_transport`。
 - 请求期间该桌面的非只读动作回 `awaiting_user`，`snapshot`、`wait` 与只读探测照常；`pcwork_exec` 不挡，只附一句提醒。
 
 ## 原生观看端
@@ -269,7 +269,7 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 - `mint` 只给主 Agent 用。用户拒绝回 `consent_denied`，宿主没有可询问的界面回 `consent_unavailable`，`target` 不是本次对话的子孙回 `target_unknown`，动作不在令牌范围回 `action_not_grantable`。
 - `pcwork_grant { action: "revoke", token }` 撤一张令牌；带 `target` 时撤这个子代理名下的全部令牌，并收回它「记住」的表态。`action: "forget"` 只收回「记住」的表态，令牌不动。被撤销的令牌再用回 `token_revoked`。撤销或过期落在静默期等待里时，动作在派发前被拦下，不发出，次数退回。
 - 高完整性窗口（任务管理器、管理员程序）走 `pcwork-desktop.exe` 的提权代理。`snapshot` / `uiTree` 被 `needsElevation` 挡下时后端会自动重放，变更类动作不重放，会回 `blocked` 让你先抓一帧。提权代理是 UAC 起的独立进程，插件不杀它；换版本要重启 DSH 或结束 `pcwork-desktop.exe`。
-- 主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在主桌面里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。
+- 独立浏览器模式（`browserMode=cdp`）下，主桌面浏览器用 `pcwork_browser { action: "open", desktop: "main" }` 在主桌面里起 Chromium，用户能在真窗口里看见。实例按桌面共享，子代理不能用主桌面浏览器。`visible: false` 起无头，屏幕上不占窗口。扩展模式不使用 `desktop` 参数，`pcwork_browser` 操作你浏览器里本会话的标签组。
 
 </details>
 
@@ -280,13 +280,13 @@ pcwork_ui { action: "click", token: "s1:2", desktop: "main", observation: "<obse
 | 顺序 | 通道 | 适用 | 入口 |
 | --- | --- | --- | --- |
 | 1 | 命令行 | 能用命令行或脚本完成的，不碰界面 | `pcwork_exec` |
-| 2 | CDP | 网页任务 | `pcwork_browser` + 宿主侧驱动（playwright-cli 或 agent-browser） |
+| 2 | 浏览器 | 网页任务 | `pcwork_browser`：默认浏览器插件（WorkBuddy 或 MiniMax Code 扩展），也可切独立浏览器 CDP |
 | 3 | UIA | 有窗口、没有脚本接口的程序 | `pcwork_ui` |
 | 4 | 截取画面 + 坐标 | 画布、自绘界面、老程序，以及前三条都失败时的兜底 | `pcwork_snapshot` + `pcwork_input` |
 
-### CDP
+### 独立浏览器（CDP）
 
-`pcwork_browser` 回包带 `cdpUrl`、`attachCommand` 与 `attachNote`，照 `attachCommand` 接上后，把整段流程一次跑完；`attachNote` 写明连接之后怎么继续，以及只用 `pcwork_snapshot` 与 `pcwork_input` 做像素操作时不需要 `attachCommand`。端口以回包为准，用户自己的 Chrome 常常占着 9333。
+浏览器默认走浏览器插件模式（见下一节）；需要独立桌面里的隔离浏览器时把 `browserMode` 设为 `cdp`。此时 `pcwork_browser` 回包带 `cdpUrl`、`attachCommand` 与 `attachNote`，照 `attachCommand` 接上后，把整段流程一次跑完；`attachNote` 写明连接之后怎么继续，以及只用 `pcwork_snapshot` 与 `pcwork_input` 做像素操作时不需要 `attachCommand`。端口以回包为准，用户自己的 Chrome 常常占着 9333。
 
 驱动由 `browserDriver` 决定：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里挑一个，也可以固定其中一个；没有驱动时只给 `cdpUrl` 和 `driverHint`，任意 CDP 客户端都能接。CDP 附着有可检测特征（`Runtime.enable` 一类）；对检测敏感的目标退回真实输入。
 

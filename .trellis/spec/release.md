@@ -49,7 +49,7 @@
    git push origin main
    ```
 
-3. 跑 `npm run release:check -- --release`：静态闸门、单元测试、打包清单，再加版本未发布、发版文本齐全、tag 未占用、公开仓库的 `main` 已跟上当前提交。
+3. 跑 `node scripts/release-check.mjs --release`：静态闸门、单元测试、打包清单，再加版本未发布、发版文本齐全、tag 未占用、公开仓库的 `main` 已跟上当前提交。
 4. 在当前提交上打 tag 并推送。
 
    ```bash

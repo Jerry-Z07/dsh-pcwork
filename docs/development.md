@@ -21,7 +21,7 @@
 
 ```text
 PCWork/
-├─ lib/ 插件主体，按职责分十组
+├─ lib/ 插件主体，按职责分十组；browser-ext/ 放浏览器扩展适配器与 native messaging host
 ├─ native/ 原生程序源码，构建产物写 native/out
 │  ├─ sidecar/ session/ helper/ launch/ desktop/ encode/ viewer/ 七个 exe 的源码
 │  ├─ common/ 各 exe 共用的 JSON、令牌与覆盖窗口源码，跟随各 exe 一起编译
@@ -44,15 +44,15 @@ PCWork/
 
 ```text
 lib/
-├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.assist.js client.settings.js
-├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js skill.js ui-tree.js cua.js tool-visibility.js
+├─ 入口与面板：index.js api.js client.js client.shared.js client.stream.js client.pip.js client.panel.js client.assist.js client.onboarding.js client.settings.js
+├─ 工具与路由：config.js tool-schemas.js tool-runtime.js tools-session.js tools-exec.js tools-ui.js tools-grant.js routes.js system-prompt.js skill.js ui-tree.js ui-actions.js cua.js tool-visibility.js
 ├─ 会话与动作：session.js action-bus.js steps.js task.js exec-job.js route.js risk.js hud.js uicache.js apps.js coordinates.js escalation.js exec-guard.js held-inputs.js snapshot.js
 ├─ 独立桌面：sidecar.js child-session.js helper.js launcher.js launcher-uninstall.js native-stage.js integrity.js lease.js
 ├─ 预览流：preview-page.js stream.js stream-probe.js webrtc.js ws.js decode-backpressure.js mirror.js
 ├─ 请求协助：assist.js remote.js remote-cdp.js remote-viewer.js handoff.js desktop-handoff.js browser-watch.js viewer-bridge.js
-├─ 浏览器：browser.js browser-session.js cdp.js
+├─ 浏览器：browser.js browser-session.js browser-mode.js cdp.js
 ├─ 主桌面：desktop.js desktop-guard.js grants.js secure-desktop.js main-activity.js
-├─ 安装与就绪：readiness.js setup.js setup-install.js
+├─ 安装与就绪：readiness.js setup.js setup-install.js onboarding.js
 └─ 共用：options.js platform.js metrics.js external-open.js log-retention.js line-reader.js host-entry.js image-ops.js
 ```
 
@@ -82,7 +82,7 @@ DSH 用 `lib/client.js` 的 mtime、ctime 与大小算客户端 bundle 的 rev�
 
 `test/browser-ext-*.test.js` 与 `test/browser-mode.test.js` 覆盖浏览器扩展的 native messaging 帧、回环桥、host 安装账本、MiniMax / WorkBuddy 协议与会话隔离；`test/onboarding.test.js` 覆盖首次引导状态机。这些测试不启动真实浏览器、不写注册表；真实 Chrome/Edge 扩展的验收仍需人工完成。
 
-发版前跑 `npm run release:check`：
+发版前跑 `npm run release:check`；带 `--release`、`--tagged` 或 `--e2e=...` 参数时直接运行 `node scripts/release-check.mjs ...`，避免不同 npm 版本对 `--` 分隔符的处理差异：
 
 - 裸跑：静态闸门、单元测试、打包清单、包元数据与 README 工具表逐项检查，失败时指出改哪里。
 - 加 `--release`：再查工作树是否干净、版本是否已发布、`docs/release-notes/v<version>.md` 是否齐全、版本 tag 是否被占用、公开仓库的 `main` 已跟上当前提交。

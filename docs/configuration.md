@@ -13,9 +13,9 @@
 
 ## 设置
 
-在「插件」页打开 PCWork 组合包详情，进入「设置」标签即可修改。表单按观看、画面、独立桌面、凭据、浏览器、主桌面与响应分组，改动先暂存，点「保存」写入 profile，逐项可以恢复默认。
+在「插件」页打开 PCWork 组合包详情，进入「设置」标签即可修改。表单按观看、画面、独立桌面、凭据、浏览器、主桌面与响应分组，中间有一张启动器服务卡片；表单改动先暂存，点「保存」写入 profile，逐项可以恢复默认。
 
-浏览器分组的「接入方式」在浏览器插件与独立浏览器之间二选一，默认是浏览器插件（`extension`）：选浏览器插件时只显示扩展适配器（`browserExtension`），选独立浏览器（`cdp`）时才显示浏览器路径与页面操作驱动（`browserPath` / `browserDriver`）。接入方式与扩展适配器属于启动期配置，在卡片里点「应用并重载」会保存到 profile 并重载 PCWork 插件条目，工具声明与首次引导行为随之更新；`pcwork_browser` 的工具声明形状按启动时的 `browserMode` 固定。
+浏览器分组的「接入方式」在浏览器插件与独立浏览器之间二选一，默认是浏览器插件（`extension`）；设置页的选项只列这两种，`dsh-browser` 与 `none` 由首次引导或配置写入。选浏览器插件时只显示扩展适配器（`browserExtension`），选独立浏览器（`cdp`）时才显示浏览器路径与页面操作驱动（`browserPath` / `browserDriver`）。接入方式与扩展适配器属于启动期配置，在卡片里点「应用并重载」会保存到 profile 并重载 PCWork 插件条目，工具声明与首次引导行为随之更新；`pcwork_browser` 的工具声明形状按启动时的 `browserMode` 固定。
 
 各项的生效时机：
 
@@ -130,7 +130,7 @@
 | --- | --- | --- |
 | `browserPath` | 空 | 浏览器可执行文件；空则按 Chrome（Program Files / Program Files (x86) / LocalAppData）再 Edge 的顺序探测。设置页在独立浏览器模式下可改 |
 | `browserDriver` | `auto` | 网页操作的驱动：`auto` 按 playwright-cli、agent-browser 的顺序在 PATH 里找，也可固定其中一个，`none` 只给 `cdpUrl`；找不到时回包带 `driverHint`。设置页在独立浏览器模式下可改 |
-| `browserMode` | `extension` | 浏览器平面，默认浏览器插件：`extension` 用 Chrome/Edge 的 WorkBuddy 或 MiniMax Code 扩展；`cdp` 用 PCWork 独立桌面里的 CDP 浏览器；`dsh-browser` 交给已安装的 dsh-browser；`none` 关闭浏览器操作。设置页浏览器分组的「接入方式」可切换，应用后重载该插件条目生效；`pcwork_browser` 的工具声明按启动时的值固定 |
+| `browserMode` | `extension` | 浏览器平面，默认浏览器插件：`extension` 用 Chrome/Edge 的 WorkBuddy 或 MiniMax Code 扩展；`cdp` 用 PCWork 独立桌面里的 CDP 浏览器；`dsh-browser` 交给已安装的 dsh-browser；`none` 关闭浏览器操作。设置页浏览器分组的「接入方式」在 `extension` 与 `cdp` 之间切换，`dsh-browser` 与 `none` 由首次引导或配置写入；应用后重载该插件条目生效；`pcwork_browser` 的工具声明按启动时的值固定 |
 | `browserExtension` | `auto` | 扩展模式用哪一家：`auto` 按已连接的适配器选择，也可以固定 `workbuddy` 或 `minimax`。设置页在浏览器插件模式下可改，与接入方式一起应用并重载插件生效 |
 | `browserDebugPort` | `9333` | 调试端口的起始值，从这个口往后连续 10 个里挑第一个空闲的；只绑 `--remote-debugging-address=127.0.0.1` |
 | `browserProfileDir` | `stateDir/chrome-profile` | 独立桌面的浏览器 profile；主桌面用同名的 `-main` 后缀那一份 |
@@ -163,7 +163,7 @@
 | 端点 | 作用 |
 | --- | --- |
 | `GET /pcwork/api` | 端点清单 |
-| `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`helperId`、`previewUrl`、`sidecar`、`stream`、`helper`，外加路由与平台字段 |
+| `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`helperId`、`previewUrl`、`sidecar`、`stream`、`helper`，以及 `previewKey`、`previewMode` 等路由与平台字段 |
 | `GET /pcwork/api/setup` | 重新预检凭据、会话服务、原生程序与子会话名额，返回 `setup` 状态 |
 | `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
 | `POST /pcwork/api/uninstall` | 卸载启动器服务与系统挂载；请求体 `{ removeData }`（默认 `false` 保留密码与个人数据，`true` 同时删除凭据等白名单数据），返回 `setup` 与 `uninstall` 步骤及警告。仅支持 `POST` 与 Windows，UAC 取消回 409 `launcher_uninstall_cancelled`、等待确认超时回 409 `launcher_uninstall_pending`、未完全通过验证回 500 `launcher_uninstall_incomplete` |
@@ -171,13 +171,22 @@
 | `POST /pcwork/api/credential/save` | 保存设置页输入的密码：请求体 `{ password }`，写成 DPAPI 密文，返回 `setup` 状态。仅 `passwordMode=dpapi` 可用，回包不含密码 |
 | `GET /pcwork/api/browser-choice` | 读取当前浏览器接入方式 `{ browserMode, browserExtension, browserExt, dshBrowserAvailable }` |
 | `POST /pcwork/api/browser-choice` | 切换浏览器接入方式 `{ browserMode, browserExtension }`，写入 profile 并重载 PCWork 插件条目生效 |
+| `GET /pcwork/api/onboarding` | 首次引导状态：`done`、当前步骤、浏览器方式与 `dshBrowserAvailable`；`setup` 一并回传 |
+| `POST /pcwork/api/onboarding/complete` | 保存首次引导选择 `{ browserMode, browserExtension }`，写完成标记并持久化浏览器方式 |
 | `GET /pcwork/api/watch` | 画中画可看的目标与出现时机（`mode`），只读状态，不推迟空闲计时 |
-| `GET /pcwork/api/preview` | 预览页的可打开地址 `{ url }`；取不到地址回 503 `preview_unavailable` |
+| `GET /pcwork/api/preview` | 预览页的可打开地址 `{ url, mirror }`；取不到地址回 503 `preview_unavailable` |
 | `POST /pcwork/api/open` | 打开独立桌面，返回与 `state` 同构的状态 |
 | `POST /pcwork/api/close` | 关闭独立桌面，返回 `{"open":false}` |
 | `POST /pcwork/api/stream` | 改出流参数 `{ codec, fps, width, height, bitrate }`，任一项可省；改完重启流进程，不持久化 |
 | `POST /pcwork/api/display` | 重设独立桌面尺寸 `{ width, height, scale }`，返回状态 |
 | `POST /pcwork/api/input` | 发送键鼠动作，请求体与 `pcwork_input` 同形 |
+| `GET /pcwork/api/viewer` | 原生观看端状态与当前桌面模式 `{ ...viewerStatus, mode }` |
+| `POST /pcwork/api/viewer` | 用户发起打开或关闭原生观看端：`{ action }`，`action` 为 `open` 或 `close`，默认 `open` |
+| `GET /pcwork/api/assist` | 请求协助元数据列表；不含活票据，画面地址按请求单独取 |
+| `GET /pcwork/api/assist/<id>/viewer` | 取指定请求的接管画面地址 `{ ok, id, viewer }`；归属某对话时带 `?session=<sessionId>`，跨会话回 403 `assist_forbidden`，请求已结束回 404 `assist_not_found` |
+| `POST /pcwork/api/assist/complete` / `POST /pcwork/api/assist/skip` | 结算请求协助；请求体带 `id`，归属某对话时再带 `sessionId` 或 `?session=` |
+| `POST /pcwork/api/assist/open` | 发起手动接管并返回请求与画面地址；同一桌面同一目标已有请求回 409 `handoff_busy` |
+| `POST /pcwork/api/secure/input` | 向 UAC 安全桌面转发输入；需要预览页 `k` 参数或接管票据 |
 | `POST /pcwork/api/snapshot` | 截取一帧落盘，返回 `{ path, width, height, sessionId, capturedAt, url }` |
 | `GET /pcwork/api/snapshot/latest` | 最近一次截取的画面（PNG，带 `x-pcwork-captured-at`），没截取过就 404 |
 

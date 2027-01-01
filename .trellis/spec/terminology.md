@@ -23,7 +23,7 @@
 
 | 统一用词 | 英文 | 代码或接口 | 定义 | 不要用 |
 | --- | --- | --- | --- | --- |
-| 独立桌面 | dedicated desktop | `desktop: "virtual"` | PCWork 启动的 Windows 子会话及其桌面环境，包含独立剪贴板与独立浏览器。 | 虚拟桌面、子桌面、沙箱桌面、云桌面 |
+| 独立桌面 | dedicated desktop | `desktop: "virtual"` | PCWork 启动的 Windows 子会话及其桌面环境，包含独立剪贴板；浏览器可独立运行或通过扩展复用用户浏览器。 | 虚拟桌面、子桌面、沙箱桌面、云桌面 |
 | 主桌面 | main desktop | `desktop: "main"` | 用户自己登录并正在使用的 Windows 桌面。 | 用户桌面、本机桌面、主屏 |
 | Windows 子会话 | Windows child session | `child session` | 支撑独立桌面的 Windows 会话对象。技术文档首次出现写全称，后文可写「会话」。 | 子桌面、虚拟会话 |
 | 会话 | session | `session` | Windows 子会话的简称，也是 `pcwork_session` 管理的对象。Agent 与用户的对话写「对话」，不要写「会话」。 | 对话（指桌面会话时） |
@@ -57,7 +57,7 @@
 | 键鼠输入 | input | `pcwork_input` | 在独立桌面里移动、点击、拖动、输入文本或按键。 | 操作、模拟操作 |
 | 等待用户 | wait for user | `pcwork_wait` | 把主桌面交回用户，等待用户点「继续」或「收工」。 | 等人、等待接手 |
 | 执行命令 | run command | `pcwork_exec` | 在独立桌面里执行一条命令行。 | 运行脚本、exec（面向用户时） |
-| 打开浏览器 | open browser | `pcwork_browser open` | 在指定桌面启动独立 Chromium。 | 起浏览器、开浏览器 |
+| 打开浏览器 | open browser | `pcwork_browser open` | 在浏览器插件通道打开本会话的标签组，或在指定桌面启动独立 Chromium。 | 起浏览器、开浏览器 |
 | 请求协助 | request assistance | `pcwork_browser handoff`、`pcwork_handoff` | 发起请求协助并阻塞等待用户点「操作完成」或「跳过」。 | 请用户接管、转人工、发接管链接 |
 | 用户完成后继续 | continue after assist | 阻塞调用返回 | 调用返回后 Agent 重新观测并继续；不再有单独的恢复调用。 | resume、恢复、继续执行（含义不清时） |
 | 扫描窗口 | probe | `pcwork_ui probe` | 枚举顶层窗口，返回每个窗口的能力摘要。 | 探测、探针 |
@@ -117,7 +117,7 @@
 | 设置页：原始尺寸 | 原始尺寸 | 原生、不缩放 |
 | 设置页：跟随主显示器 | 跟随主显示器 | 跟随控制台 |
 | 设置页：桌面模式 | 桌面模式 / 窗口模式 / 网页模式 | 观看方式、接管方式、观看模式 |
-| 设置页：基础分组 | 画面 / 观看 / 桌面 / 会话时长 | 常用设置、基础设置 |
+| 设置页：分组 | 观看 / 画面 / 独立桌面 / 启动器服务 / 凭据 / 浏览器 / 主桌面与响应 | 常用设置、基础设置 |
 | 设置页：画中画 | 画中画 / 自动 / 手动 | 画中画模式、浮窗 |
 | 设置页：空闲自动关闭 | 空闲自动关闭（秒） | 空闲超时、自动注销 |
 | 设置页：单次续期上限 | 单次续期上限（秒） | 续期时长、最大续期 |
@@ -181,7 +181,7 @@
 
 以下内容只作为技术标识出现，不翻译、不改成中文：
 
-- 工具名：`pcwork_session`、`pcwork_snapshot`、`pcwork_input`、`pcwork_wait`、`pcwork_exec`、`pcwork_browser`、`pcwork_handoff`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_task`、`pcwork_grant`、`pcwork_route`、`pcwork_preview`
+- 工具名：`pcwork_session`、`pcwork_snapshot`、`pcwork_input`、`pcwork_wait`、`pcwork_exec`、`pcwork_apps`、`pcwork_browser`、`pcwork_handoff`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_task`、`pcwork_grant`、`pcwork_route`、`pcwork_preview`、`pcwork_viewer`
 - 工具参数与枚举：`desktop: "virtual"`、`desktop: "main"`、`action`、`observation`、`observationId`、`grantToken`、`forget`、`hwnd`、`lane`、`allowTakeover`、`allowElevate`、`keydown`、`keyup`、`mousedown`、`mouseup`、`held`
 - 原因码：见第 5 节
 - 配置键：`streamCodec`、`streamFps`、`streamWidth`、`streamHeight`、`desktopWidth`、`desktopHeight` 等
