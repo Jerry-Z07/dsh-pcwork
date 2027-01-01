@@ -1,8 +1,7 @@
 // 侧车预览 token：ready 解析、快照与预览代理带上 token、C# 端校验位置与不泄露。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { Config } from '../lib/index.js'
@@ -10,13 +9,14 @@ import { resolveOptions } from '../lib/options.js'
 import { SidecarClient } from '../lib/sidecar.js'
 import { SessionManager } from '../lib/session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
 const silentLogger = { debug() {}, info() {}, warn() {}, error() {} }
 
-async function makeOptions() {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-preview-token-'))
+async function makeOptions(t, { beforeCleanup } = {}) {
+  const stateDir = await makeTempDir(t, 'pcwork-preview-token-', { beforeCleanup })
   return resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -102,10 +102,10 @@ function methodBody(source, signature) {
   assert.fail(`${signature} 的大括号不配对`)
 }
 
-test('SidecarClient 从 ready 事件解析预览令牌', async () => {
+test('SidecarClient 从 ready 事件解析预览令牌', async (t) => {
   const client = new SidecarClient(stubCtx(fakeSidecarProcess({
     event: 'ready', port: 4567, session: 88, token: 'preview-token-abc',
-  })), await makeOptions())
+  })), await makeOptions(t))
 
   const started = await client.start()
 
@@ -115,10 +115,10 @@ test('SidecarClient 从 ready 事件解析预览令牌', async () => {
   assert.equal(client.previewToken, 'preview-token-abc')
 })
 
-test('ready 缺少 token 时预览令牌为空串', async () => {
+test('ready 缺少 token 时预览令牌为空串', async (t) => {
   const client = new SidecarClient(stubCtx(fakeSidecarProcess({
     event: 'ready', port: 4567, session: 88,
-  })), await makeOptions())
+  })), await makeOptions(t))
 
   await client.start()
 
@@ -126,12 +126,14 @@ test('ready 缺少 token 时预览令牌为空串', async () => {
 })
 
 test('快照请求 /shot.png 带预览令牌', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   offlineLauncher(options)
-  const sessions = new SessionManager(stubCtx(), options, {
+  sessions = new SessionManager(stubCtx(), options, {
     sidecar: fakeSidecar({ port: 5123, sessionId: 7, previewToken: 'shot-token-1' }),
   })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
 
   const calls = []
   const originalFetch = globalThis.fetch
@@ -152,12 +154,14 @@ test('快照请求 /shot.png 带预览令牌', async (t) => {
 })
 
 test('预览代理保留原 query 并覆盖为真实令牌', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   offlineLauncher(options)
-  const sessions = new SessionManager(stubCtx(), options, {
+  sessions = new SessionManager(stubCtx(), options, {
     sidecar: fakeSidecar({ port: 5124, sessionId: 8, previewToken: 'proxy-token-1' }),
   })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
 
   const calls = []
   const originalFetch = globalThis.fetch
@@ -179,12 +183,14 @@ test('预览代理保留原 query 并覆盖为真实令牌', async (t) => {
 })
 
 test('预览令牌为空时快照与预览代理都明确失败且不请求侧车', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   offlineLauncher(options)
-  const sessions = new SessionManager(stubCtx(), options, {
+  sessions = new SessionManager(stubCtx(), options, {
     sidecar: fakeSidecar({ port: 5125, sessionId: 9, previewToken: '' }),
   })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
 
   const calls = []
   const originalFetch = globalThis.fetch
@@ -207,12 +213,14 @@ test('预览令牌为空时快照与预览代理都明确失败且不请求侧�
 })
 
 test('侧车报桌面不可见时快照直接回 desktop_hidden，不再转 helper', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   offlineLauncher(options)
-  const sessions = new SessionManager(stubCtx(), options, {
+  sessions = new SessionManager(stubCtx(), options, {
     sidecar: fakeSidecar({ port: 5125, sessionId: 9, previewToken: 'shot-token' }),
   })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
 
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => new Response('desktop_hidden', { status: 409 })

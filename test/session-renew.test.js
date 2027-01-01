@@ -2,13 +2,12 @@
 // 自动关闭要真等计时器，这里用 1 秒窗口加 2 秒续期验证，不碰真机桌面。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { SessionManager } from '../lib/session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -20,8 +19,8 @@ function stubCtx() {
   }
 }
 
-async function makeOptions(overrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-renew-'))
+async function makeOptions(t, overrides = {}, { beforeCleanup } = {}) {
+  const stateDir = await makeTempDir(t, 'pcwork-renew-', { beforeCleanup })
   return resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -49,10 +48,12 @@ function fakeSidecar(sessionId = 0) {
 }
 
 async function openSessions(t, overrides = {}) {
-  const options = await makeOptions(overrides)
+  let sessions
+  const options = await makeOptions(t, overrides, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const sidecar = fakeSidecar(41)
-  const sessions = new SessionManager(stubCtx(), options, { sidecar })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar })
   return { sessions, sidecar, options }
 }
 
@@ -104,9 +105,11 @@ test('续期只推迟自动注销：1 秒窗口续到 2 秒，1.2 秒时还开�
 })
 
 test('桌面没开时续期报 session_closed', async (t) => {
-  const options = await makeOptions()
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  let sessions
+  const options = await makeOptions(t, {}, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
+  sessions = new SessionManager(stubCtx(), options)
 
   assert.throws(() => sessions.renew(60), (error) => {
     assert.equal(error.code, 'session_closed')

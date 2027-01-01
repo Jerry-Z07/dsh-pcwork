@@ -1,10 +1,10 @@
 // 快照取帧通道：子会话 helper 优先、失败回落侧车，以及两条通道各自的失败码。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { captureSessionShot } from '../lib/snapshot.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
@@ -23,7 +23,7 @@ function fetchOk(width, height) {
 }
 
 test('helper 可用时走会话内取帧，不再请求侧车', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   let requested = 0
   let fetched = 0
   const shot = await captureSessionShot({
@@ -49,7 +49,7 @@ test('helper 可用时走会话内取帧，不再请求侧车', async (t) => {
 })
 
 test('helper 取帧失败时回落侧车，把 PNG 落到快照目录', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   const logs = []
   const shot = await captureSessionShot({
     helper: { request: async () => { throw new Error('BitBlt failed 0') } },
@@ -65,7 +65,7 @@ test('helper 取帧失败时回落侧车，把 PNG 落到快照目录', async (t
 })
 
 test('没有连上 helper 时直接走侧车', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   const shot = await captureSessionShot({
     sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
     dir,
@@ -76,7 +76,7 @@ test('没有连上 helper 时直接走侧车', async (t) => {
 })
 
 test('侧车回 409 时把 desktop_hidden 交给调用方', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   await assert.rejects(
     captureSessionShot({
       sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
@@ -88,7 +88,7 @@ test('侧车回 409 时把 desktop_hidden 交给调用方', async (t) => {
 })
 
 test('侧车回 409 session_disconnected 时不再落白图', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   await assert.rejects(
     captureSessionShot({
       sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
@@ -101,7 +101,7 @@ test('侧车回 409 session_disconnected 时不再落白图', async (t) => {
 })
 
 test('helper 取帧把 hwnd 原样转发，并带回裁剪后的 origin', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   let seen
   const shot = await captureSessionShot({
     helper: {
@@ -122,7 +122,7 @@ test('helper 取帧把 hwnd 原样转发，并带回裁剪后的 origin', async 
 })
 
 test('helper 取帧失败回落侧车时，hwnd 裁剪标记 cropSkipped', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   const shot = await captureSessionShot({
     helper: { request: async () => { throw new Error('BitBlt failed 0') } },
     sidecar: { sessionId: 7, port: 5000, previewToken: 'token' },
@@ -135,7 +135,7 @@ test('helper 取帧失败回落侧车时，hwnd 裁剪标记 cropSkipped', async
 })
 
 test('预览令牌缺失时不发请求，回 preview_token_missing', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-shot-'))
+  const dir = await makeTempDir(t, 'pcwork-shot-')
   let fetched = 0
   await assert.rejects(
     captureSessionShot({

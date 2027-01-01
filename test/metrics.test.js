@@ -2,10 +2,10 @@
 // undefined 属性会让整次调用报 INVALID_TOOL_OUTPUT，所以这里把边界行为钉住。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createTimed, dropUndefined } from '../lib/metrics.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 test('dropUndefined 丢掉对象里的 undefined，保留 null 与其他原始值', () => {
   const input = {
@@ -32,13 +32,16 @@ test('dropUndefined 把数组里的 undefined 换成 null，并递归清理数�
   )
 })
 
-test('tools/result 观察者补记 INVALID_ARGS 埋点，不重复记录工具体抛出的错误', async () => {
+test('tools/result 观察者补记 INVALID_ARGS 埋点，不重复记录工具体抛出的错误', async (t) => {
   process.env.PCWORK_NO_STAGE = '1'
   const { collectTools, makeConfig, packageRoot } = await import('../test-support/harness.js')
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-invalid-metrics-'))
+  let dispose
+  const stateDir = await makeTempDir(t, 'pcwork-invalid-metrics-', {
+    beforeCleanup: async () => { await dispose?.() },
+  })
   const metricsFile = join(stateDir, 'metrics.jsonl')
   let observer
-  const { dispose } = collectTools(makeConfig({
+  const collected = collectTools(makeConfig({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
     metricsFile,
@@ -50,6 +53,7 @@ test('tools/result 观察者补记 INVALID_ARGS 埋点，不重复记录工具�
       return () => {}
     },
   })
+  dispose = collected.dispose
   assert.equal(typeof observer, 'function')
   observer(
     { name: 'pcwork_ui', arguments: { action: 'click', x: 'bad' } },
@@ -68,6 +72,7 @@ test('tools/result 观察者补记 INVALID_ARGS 埋点，不重复记录工具�
     { isError: true, error: { message: 'invalid arguments', info: { code: 'INVALID_ARGS' } } },
   )
   await dispose()
+  dispose = undefined
   const rows = (await readFile(metricsFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
   assert.equal(rows.length, 2, '非 INVALID_ARGS 与非 pcwork_ 工具都不由这个观察者记录')
   assert.deepEqual(rows.map((row) => [row.tool, row.action, row.ok, row.error]), [

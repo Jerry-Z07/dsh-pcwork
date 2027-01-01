@@ -1,18 +1,21 @@
 // 安全桌面桥的宿主侧逻辑：按会话的状态判定、帧缓存、输入结果回读都不依赖真实 UAC。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SecureDesktop, securePage } from '../lib/secure-desktop.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const logger = { debug() {}, info() {}, warn() {}, error() {} }
 
 async function makeBridge(t, request) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-secure-'))
+  let bridge
+  const stateDir = await makeTempDir(t, 'pcwork-secure-', {
+    beforeCleanup: async () => { await bridge?.dispose() },
+  })
   const snapshotDir = join(stateDir, 'snapshots')
   const calls = []
-  const bridge = new SecureDesktop({ logger }, {
+  bridge = new SecureDesktop({ logger }, {
     stateDir,
     snapshotDir,
     launcherRequest: async (payload, timeoutMs) => {
@@ -20,7 +23,6 @@ async function makeBridge(t, request) {
       return await request(payload, stateDir)
     },
   })
-  t.after(async () => { await bridge.dispose() })
   return { bridge, stateDir, snapshotDir, calls }
 }
 

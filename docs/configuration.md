@@ -166,6 +166,7 @@
 | `GET /pcwork/api/state` | 会话状态：`open`、`sessionId`、`helperId`、`previewUrl`、`sidecar`、`stream`、`helper`，外加路由与平台字段 |
 | `GET /pcwork/api/setup` | 重新预检凭据、会话服务、原生程序与子会话名额，返回 `setup` 状态 |
 | `POST /pcwork/api/install` | 安装启动器服务，返回 `setup` 状态 |
+| `POST /pcwork/api/uninstall` | 卸载启动器服务与系统挂载；请求体 `{ removeData }`（默认 `false` 保留密码与个人数据，`true` 同时删除凭据等白名单数据），返回 `setup` 与 `uninstall` 步骤及警告。仅支持 `POST` 与 Windows，UAC 取消回 409 `launcher_uninstall_cancelled`、等待确认超时回 409 `launcher_uninstall_pending`、未完全通过验证回 500 `launcher_uninstall_incomplete` |
 | `POST /pcwork/api/credential` | 弹密码框采集当前 Windows 账户凭据，返回 `setup` 状态 |
 | `POST /pcwork/api/credential/save` | 保存设置页输入的密码：请求体 `{ password }`，写成 DPAPI 密文，返回 `setup` 状态。仅 `passwordMode=dpapi` 可用，回包不含密码 |
 | `GET /pcwork/api/browser-choice` | 读取当前浏览器接入方式 `{ browserMode, browserExtension, browserExt, dshBrowserAvailable }` |

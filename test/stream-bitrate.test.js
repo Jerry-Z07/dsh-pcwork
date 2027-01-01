@@ -1,13 +1,12 @@
 // 自动码率只依赖像素数与帧率，用几个真实分辨率把上下限和换算钉住。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions, streamBitrateFor } from '../lib/options.js'
 import { SessionManager } from '../lib/session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -70,7 +69,10 @@ test('自动码率有上限，4K 高帧率不会把编码器压满', () => {
 })
 
 test('setStream 改码率：会话开着时重启一次流，并按新码率起进程', async (t) => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-bitrate-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-bitrate-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -89,7 +91,7 @@ test('setStream 改码率：会话开着时重启一次流，并按新码率起�
   }
   const streams = []
   const argvs = []
-  const sessions = new SessionManager({
+  sessions = new SessionManager({
     logger: { debug() {}, info() {}, warn() {}, error() {} },
     sessions: { get: () => undefined },
     get: () => undefined,
@@ -106,7 +108,6 @@ test('setStream 改码率：会话开着时重启一次流，并按新码率起�
       return { pid: FAKE_PID }
     },
   })
-  t.after(() => sessions.dispose?.().catch(() => {}))
   sessions.attachPreviewStream({ url: 'http://pcwork.invalid/watch' }, { end() {}, destroy() {} }, Buffer.alloc(0))
   await until(() => streams.length === 1 && streams[0].alive)
   const beforeAt = argvs[0].indexOf('--bitrate')

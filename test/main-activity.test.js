@@ -1,8 +1,6 @@
 // 主桌面上的用户活动：记录只发给刚在这块桌面上工作的 Agent，取一次就清空。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionManager } from '../lib/session.js'
 import { DesktopBackend } from '../lib/desktop.js'
@@ -10,6 +8,7 @@ import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { activityText, withActivityNotice } from '../lib/main-activity.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 /** broker 替身：activity 回一次就空，和真的那份一样。 */
 function fakeBroker(rows = []) {
@@ -68,16 +67,20 @@ test('有活动记录时提醒接在这一轮输入的最后', () => {
   assert.match(created[0].content[0].text, /窗口 42/)
 })
 
-test('broker 没连上时没有记录可读，也不为它现起一个', async () => {
+test('broker 没连上时没有记录可读，也不为它现起一个', async (t) => {
   const client = fakeBroker([{ hwnd: 42 }])
-  const backend = new DesktopBackend(backendOptions(await mkdtemp(join(tmpdir(), 'pcwork-activity-')), client), undefined)
+  let backend
+  const nativeDir = await makeTempDir(t, 'pcwork-activity-', { beforeCleanup: async () => { backend?.close() } })
+  backend = new DesktopBackend(backendOptions(nativeDir, client), undefined)
   assert.deepEqual(await backend.activity(), [])
   assert.equal(client.connected, false)
 })
 
-test('连上之后读 broker 的记录，坏行丢掉', async () => {
+test('连上之后读 broker 的记录，坏行丢掉', async (t) => {
   const client = fakeBroker([{ hwnd: 42 }, { hwnd: 0 }, { hwnd: 'x' }])
-  const backend = new DesktopBackend(backendOptions(await mkdtemp(join(tmpdir(), 'pcwork-activity-')), client), undefined)
+  let backend
+  const nativeDir = await makeTempDir(t, 'pcwork-activity-', { beforeCleanup: async () => { backend?.close() } })
+  backend = new DesktopBackend(backendOptions(nativeDir, client), undefined)
   await backend.run('focus', { hwnd: 777 })
   assert.deepEqual(await backend.activity(), [{ hwnd: 42 }])
   assert.deepEqual(await backend.activity(), [], '取过一次就空了')
@@ -92,7 +95,10 @@ function stubCtx() {
 }
 
 async function makeSessions(t, client) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-activity-session-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-activity-session-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -101,8 +107,7 @@ async function makeSessions(t, client) {
     userName: 'activity-test',
   }))
   Object.assign(options, backendOptions(options.nativeDir, client))
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options)
   return sessions
 }
 

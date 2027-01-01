@@ -2,10 +2,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { BrokerClient, DesktopBackend } from '../lib/desktop.js'
+import { makeTempDirSync } from '../test-support/temp-dir.js'
 
 const HIGH_PIPE = 'pcwork-desktop-high'
 const windowsOnly = { skip: process.platform !== 'win32' && '命名管道只在 Windows 上可用' }
@@ -73,7 +71,7 @@ function fakeClient(state, calls) {
   return client
 }
 
-function harness(options = {}) {
+function harness(t, options = {}) {
   const calls = []
   const spawns = []
   const clients = []
@@ -83,8 +81,10 @@ function harness(options = {}) {
     needsElevation: options.needsElevation === true,
   }
   const child = { on() {}, unref() {}, kill() {} }
-  const backend = new DesktopBackend({
-    nativeDir: mkdtempSync(join(tmpdir(), 'pcwork-disconnect-')),
+  let backend
+  const nativeDir = makeTempDirSync(t, 'pcwork-disconnect-', { beforeCleanup: async () => { backend?.close() } })
+  backend = new DesktopBackend({
+    nativeDir,
     mainDesktopHud: false,
     brokerClient: () => {
       const client = fakeClient(state, calls)
@@ -101,8 +101,8 @@ function harness(options = {}) {
   return { backend, calls, spawns, clients, state }
 }
 
-test('broker 断线后状态不可用，下一次动作重建客户端', async () => {
-  const { backend, spawns, clients } = harness()
+test('broker 断线后状态不可用，下一次动作重建客户端', async (t) => {
+  const { backend, spawns, clients } = harness(t)
   const first = await backend.run('snapshot', { hwnd: 777 })
   assert.match(first.observation, /^main-777-/)
   assert.equal(backend.connected, true)
@@ -123,8 +123,8 @@ test('broker 断线后状态不可用，下一次动作重建客户端', async (
   assert.equal(backend.status.lastError, undefined)
 })
 
-test('旧客户端的迟到断线不影响已换上的新连接', async () => {
-  const { backend, clients } = harness()
+test('旧客户端的迟到断线不影响已换上的新连接', async (t) => {
+  const { backend, clients } = harness(t)
   await backend.run('snapshot', { hwnd: 777 })
   clients[0].exit()
   await backend.run('snapshot', { hwnd: 777 })
@@ -134,8 +134,8 @@ test('旧客户端的迟到断线不影响已换上的新连接', async () => {
   assert.equal(backend.status.lastError, undefined)
 })
 
-test('High broker 断线后清掉提权连接，动作回到 Medium 并重新过提权闸门', async () => {
-  const { backend, clients } = harness({ needsElevation: true })
+test('High broker 断线后清掉提权连接，动作回到 Medium 并重新过提权闸门', async (t) => {
+  const { backend, clients } = harness(t, { needsElevation: true })
   await backend.run('snapshot', { hwnd: 777, allowElevate: true })
   assert.equal(backend.status.elevated, true)
   const high = clients.find((client) => client.pipe === HIGH_PIPE && client.connected)

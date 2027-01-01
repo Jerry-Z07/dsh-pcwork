@@ -1,14 +1,13 @@
 // 输入静默期：用户刚动过键鼠时 Agent 的注入让路，安静够了立刻派发，等的时候用户接管就让开。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionManager } from '../lib/session.js'
 import { DesktopBackend, mainDesktopBackend } from '../lib/desktop.js'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 function stubCtx() {
   return {
@@ -19,7 +18,10 @@ function stubCtx() {
 }
 
 async function makeSessions(t, overrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-input-quiet-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-input-quiet-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -28,8 +30,7 @@ async function makeSessions(t, overrides = {}) {
     userName: 'quiet-test',
     ...overrides,
   }))
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options)
   return { sessions, options }
 }
 
@@ -158,7 +159,7 @@ test('主桌面 launch 只等键盘空闲：用户只动鼠标（idleMs 很小�
   assert.equal(calls.length, 1, '键盘忙被拒的 launch 没有派发')
 })
 
-test('DesktopBackend.keyIdleMs 读 broker 的键盘空闲时间，无键盘输入或钩子未装回 undefined', async () => {
+test('DesktopBackend.keyIdleMs 读 broker 的键盘空闲时间，无键盘输入或钩子未装回 undefined', async (t) => {
   let call = 0
   const client = {
     connected: false,
@@ -172,8 +173,12 @@ test('DesktopBackend.keyIdleMs 读 broker 的键盘空闲时间，无键盘输�
     },
     close() { client.connected = false },
   }
-  const backend = new DesktopBackend({
-    nativeDir: await mkdtemp(join(tmpdir(), 'pcwork-key-quiet-')),
+  let backend
+  const nativeDir = await makeTempDir(t, 'pcwork-key-quiet-', {
+    beforeCleanup: async () => { backend?.close() },
+  })
+  backend = new DesktopBackend({
+    nativeDir,
     mainDesktopHud: false,
     brokerClient: () => client,
     spawnBroker: () => ({ on() {}, unref() {}, kill() {} }),
@@ -184,7 +189,7 @@ test('DesktopBackend.keyIdleMs 读 broker 的键盘空闲时间，无键盘输�
   assert.equal(await backend.keyIdleMs(), undefined)
 })
 
-test('DesktopBackend.idleMs 读 broker 的空闲时间，钩子没装回 undefined', async () => {
+test('DesktopBackend.idleMs 读 broker 的空闲时间，钩子没装回 undefined', async (t) => {
   const replies = []
   let idleCalls = 0
   const client = {
@@ -200,8 +205,12 @@ test('DesktopBackend.idleMs 读 broker 的空闲时间，钩子没装回 undefin
     },
     close() { client.connected = false },
   }
-  const backend = new DesktopBackend({
-    nativeDir: await mkdtemp(join(tmpdir(), 'pcwork-quiet-backend-')),
+  let backend
+  const nativeDir = await makeTempDir(t, 'pcwork-quiet-backend-', {
+    beforeCleanup: async () => { backend?.close() },
+  })
+  backend = new DesktopBackend({
+    nativeDir,
     mainDesktopHud: false,
     brokerClient: () => client,
     spawnBroker: () => ({ on() {}, unref() {}, kill() {} }),

@@ -3,11 +3,11 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { inflateSync } from 'node:zlib'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { renderAll } from '../assets/agent-pointer/render.mjs'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const assetDir = join(root, 'assets', 'agent-pointer')
@@ -76,9 +76,8 @@ function alphaStats(image) {
   return { sum, max }
 }
 
-const dir = await mkdtemp(join(tmpdir(), 'pcwork-pointer-'))
+const dir = await makeTempDir({ after }, 'pcwork-pointer-')
 await renderAll(dir)
-after(() => rm(dir, { recursive: true, force: true }))
 
 const readPng = async (name) => decodeRgba(await readFile(join(dir, name)))
 const committedPngs = async () => (await readdir(assetDir)).filter((name) => name.endsWith('.png'))

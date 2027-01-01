@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pngSize } from '../lib/preview-page.js'
+import { makeTempDirSync } from '../test-support/temp-dir.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const native = join(root, 'native')
@@ -62,6 +63,20 @@ test('安装参数的帧率开关一路传到安装器，卸载时还原', () =>
   assert.match(install, /log\.SoftStep\("configure_frame_rate", \(\) => ConfigureFrameRate\(frameRateBoost, backup\)\)/)
   assert.match(install, /if \(key\.GetValue\(FrameRateValue\) != null\) return;/)
   assert.match(install, /bool frameRateRestored = RestoreFrameRate\(\);/)
+})
+
+test('卸载器把真实检查结果写到外部结果文件，并按首次备份还原子会话设置', () => {
+  const main = readFileSync(join(native, 'launch', 'Launch.cs'), 'utf8')
+  assert.match(main, /Uninstall\(ArgValue\(args, "--result-file"\)\)/)
+  const install = readFileSync(join(native, 'launch', 'Launch.Install.cs'), 'utf8')
+  assert.match(install, /Check\(steps, "service stopped", \(\) => WaitServiceState\("STOPPED", 2000\)\)/)
+  assert.doesNotMatch(install, /"service deleted", \(\) => \{ \}/)
+  assert.match(install, /int remaining = KillServiceProcesses\(\);/)
+  assert.match(install, /BackupChildSessionSettings\(\);/)
+  assert.match(install, /if \(File\.Exists\(SystemSettingsBackupPath\)\) return;/)
+  assert.match(install, /RestoreChildSessions\(out childDetail\)/)
+  assert.match(install, /WriteUninstallResult\(resultPath, ok, steps\)/)
+  assert.ok(install.indexOf('childSettingsRestored = RestoreChildSessions') < install.indexOf('"data dir removed"'))
 })
 
 test('指针主题资源的画布尺寸与热点契约一致', () => {
@@ -126,18 +141,12 @@ test('观看端真进程：中文横幅、按钮与中文路径日志按 UTF-16 
   const sourceMtime = Math.max(statSync(join(viewerDir, 'viewer.cpp')).mtimeMs, statSync(join(viewerDir, 'h264_decoder.cpp')).mtimeMs)
   if (statSync(exe).mtimeMs < sourceMtime) return t.skip('pcwork-viewer.exe 早于源码，先执行 npm run build:native')
 
-  const scratchRoot = join(root, '.tmp')
-  mkdirSync(scratchRoot, { recursive: true })
-  const dir = mkdtempSync(join(scratchRoot, 'pcwork-中文路径-'))
+  const dir = makeTempDirSync(t, 'pcwork-中文路径-', { baseDir: join(root, '.tmp') })
   const logDir = join(dir, '日志子目录')
   mkdirSync(logDir, { recursive: true })
   const logPath = join(logDir, 'viewer-中文.log')
   const banner = '请完成中文协助横幅'
   const action = '完成协助按钮'
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true })
-  })
-
   // 不传 --port：开完日志并写完参数记录就在建窗前退出，测试不会往桌面弹窗口
   const run = spawnSync(exe, ['--banner', banner, '--action', action, '--log', logPath], { encoding: 'utf8', timeout: 5000, windowsHide: true })
 

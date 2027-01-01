@@ -2,10 +2,10 @@
 // 这里不碰桌面，SessionManager 的接线由 session-exec.test.js 覆盖。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execEnvelope, execOutcome, jobsOf, resolveExecTimeout, startExecJob } from '../lib/exec-job.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 function fakeRegistry() {
   const started = []
@@ -27,8 +27,7 @@ test('jobsOf 只在宿主提供 start 时返回注册表', () => {
 })
 
 test('startExecJob 用 pcwork-exec 种类登记，并把两条日志挂成输出源', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-exec-job-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await makeTempDir(t, 'pcwork-exec-job-')
   const registry = fakeRegistry()
   const ctx = { get: (name) => (name === 'jobs' ? registry : undefined) }
   const done = Promise.resolve({ status: 'completed', detail: 'exit code 0' })
@@ -66,8 +65,7 @@ test('startExecJob 登记失败返回 undefined 并告警，命令不会凭空�
 })
 
 test('输出源按字节偏移读日志，不重复也不漏', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-exec-read-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await makeTempDir(t, 'pcwork-exec-read-')
   const file = join(dir, 'out.log')
   await writeFile(file, 'first\nsecond\n', 'utf8')
   const registry = fakeRegistry()
@@ -85,8 +83,7 @@ test('输出源按字节偏移读日志，不重复也不漏', async (t) => {
 })
 
 test('输出源不会把半个 UTF-8 序列交给调用方', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-exec-utf8-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await makeTempDir(t, 'pcwork-exec-utf8-')
   const file = join(dir, 'out.log')
   const bytes = Buffer.from('中文\n', 'utf8')
   await writeFile(file, bytes.subarray(0, 4))

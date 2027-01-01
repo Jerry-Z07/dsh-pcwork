@@ -2,13 +2,12 @@
 // 真正的命令执行依赖子会话与原生 helper，由 test:live 覆盖。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { SessionManager } from '../lib/session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -20,7 +19,10 @@ function stubCtx() {
 }
 
 async function makeSessions(t) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-session-exec-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-session-exec-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -28,8 +30,7 @@ async function makeSessions(t) {
     passwordBlobPath: join(stateDir, 'credential.dpapi'),
     userName: 'exec-test',
   }))
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options)
   return sessions
 }
 

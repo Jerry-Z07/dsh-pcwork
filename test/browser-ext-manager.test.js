@@ -3,13 +3,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBrowserExtManager } from '../lib/browser-ext/index.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
-test('manager 接受 host 的 hello，open 经桥发 MiniMax call 并返回会话标签', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-ext-manager-'))
+test('manager 接受 host 的 hello，open 经桥发 MiniMax call 并返回会话标签', async (t) => {
+  const stateDir = await makeTempDir(t, 'pcwork-ext-manager-')
   const manager = createBrowserExtManager({
     options: { previewRoute: '/pcwork/preview', browserExtension: 'auto', stateDir },
     logger: { info() {}, warn() {} },

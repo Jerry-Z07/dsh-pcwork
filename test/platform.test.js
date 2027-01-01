@@ -1,10 +1,9 @@
 // 平台门：Windows 之外不注册任何工具，但面板与 API 要能说清「目前只支持 Windows」。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { collectTools, makeConfig, packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 import { isSupportedPlatform, platformName, platformUnsupportedMessage } from '../lib/platform.js'
 
 process.env.PCWORK_NO_STAGE = '1'
@@ -43,9 +42,14 @@ test('平台判定与文案', () => {
   assert.match(message, /macOS/)
 })
 
-test('Windows 上照常注册全部工具', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-platform-win-'))
-  const { tools, dispose } = await withPlatform('win32', () => collectTools(configFor(stateDir)))
+test('Windows 上照常注册全部工具', async (t) => {
+  let dispose
+  const stateDir = await makeTempDir(t, 'pcwork-platform-win-', {
+    beforeCleanup: async () => { await dispose?.() },
+  })
+  const collected = await withPlatform('win32', () => collectTools(configFor(stateDir)))
+  dispose = collected.dispose
+  const { tools } = collected
   try {
     assert.equal(tools.size, 15)
     assert.equal(tools.has('pcwork_session'), true)
@@ -53,15 +57,22 @@ test('Windows 上照常注册全部工具', async () => {
     assert.equal(tools.has('pcwork_setup'), false)
   } finally {
     await dispose()
+    dispose = undefined
   }
 })
 
-test('非 Windows 宿主一个工具都不注册', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-platform-darwin-'))
-  const { tools, dispose } = await withPlatform('darwin', () => collectTools(configFor(stateDir)))
+test('非 Windows 宿主一个工具都不注册', async (t) => {
+  let dispose
+  const stateDir = await makeTempDir(t, 'pcwork-platform-darwin-', {
+    beforeCleanup: async () => { await dispose?.() },
+  })
+  const collected = await withPlatform('darwin', () => collectTools(configFor(stateDir)))
+  dispose = collected.dispose
+  const { tools } = collected
   try {
     assert.equal(tools.size, 0)
   } finally {
     await dispose()
+    dispose = undefined
   }
 })

@@ -2,12 +2,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readMiniMaxRelayState, MiniMaxVendorConnection } from '../lib/browser-ext/minimax-vendor.js'
 import { findWorkBuddyMcp, findWorkBuddyProviderEndpoint, WorkBuddyMcpClient, WorkBuddyVendorAdapter } from '../lib/browser-ext/workbuddy-vendor.js'
 import { createLineSplitter } from '../lib/line-reader.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 class FakeMiniMaxSocket extends EventEmitter {
   constructor() { super(); this.writes = []; this.destroyed = false }
@@ -21,8 +21,8 @@ class FakeMiniMaxSocket extends EventEmitter {
   destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('close') } }
 }
 
-test('读 MiniMax relay 的 pipe 状态，并用 token 作为另一个 client 调用', async () => {
-  const runDir = await mkdtemp(join(tmpdir(), 'pcwork-mm-relay-'))
+test('读 MiniMax relay 的 pipe 状态，并用 token 作为另一个 client 调用', async (t) => {
+  const runDir = await makeTempDir(t, 'pcwork-mm-relay-')
   await writeFile(join(runDir, 'pipe-id'), 'a'.repeat(32), 'utf8')
   await writeFile(join(runDir, 'browser-edge.json'), JSON.stringify({ browser: 'edge', token: 'secret-token' }), 'utf8')
   const state = await readMiniMaxRelayState({ runDir, browser: 'edge' })
@@ -56,8 +56,8 @@ test('按行分帧保留跨块的多字节 UTF-8，并把同一块里的多行�
   assert.deepEqual(lines, ['{"text":"你好"}', '{"group":"a"}', '{"tail":1}', '{"text":"再见"}'])
 })
 
-test('MiniMax relay 的响应跨 TCP 块传输时仍能还原中文', async () => {
-  const runDir = await mkdtemp(join(tmpdir(), 'pcwork-mm-split-'))
+test('MiniMax relay 的响应跨 TCP 块传输时仍能还原中文', async (t) => {
+  const runDir = await makeTempDir(t, 'pcwork-mm-split-')
   await writeFile(join(runDir, 'pipe-id'), 'b'.repeat(32), 'utf8')
   await writeFile(join(runDir, 'browser-edge.json'), JSON.stringify({ browser: 'edge', token: 'secret-token' }), 'utf8')
   class SplitSocket extends EventEmitter {
@@ -92,14 +92,14 @@ test('MiniMax relay 的响应跨 TCP 块传输时仍能还原中文', async () =
   connection.fail(new Error('done'))
 })
 
-test('findWorkBuddyMcp 先找原厂 host 同目录，再找 runtime 目录', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'pcwork-wb-home-'))
+test('findWorkBuddyMcp 先找原厂 host 同目录，再找 runtime 目录', async (t) => {
+  const home = await makeTempDir(t, 'pcwork-wb-home-')
   const vendorDir = join(home, 'vendor')
   await mkdir(vendorDir, { recursive: true })
   const sibling = join(vendorDir, 'browser-mcp.exe')
   await writeFile(sibling, '', 'utf8')
   assert.equal(await findWorkBuddyMcp({ hostPath: join(vendorDir, 'browser-extension-native-host.exe'), home }), sibling)
-  const otherHome = await mkdtemp(join(tmpdir(), 'pcwork-wb-home2-'))
+  const otherHome = await makeTempDir(t, 'pcwork-wb-home2-')
   const runtimeDir = join(otherHome, '.workbuddy', 'native-runtimes', 'browser-use', 'browser-use', 'bin')
   await mkdir(runtimeDir, { recursive: true })
   const runtime = join(runtimeDir, 'browser-mcp.exe')

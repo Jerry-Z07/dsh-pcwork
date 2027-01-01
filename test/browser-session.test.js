@@ -3,10 +3,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBrowserRegistry, pickPort } from '../lib/browser-session.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 /** 假 CDP：/json/version 回一个带 webSocketDebuggerUrl 的对象，probeCdp 就认它 */
 function fakeCdp() {
@@ -54,41 +53,37 @@ test('pickPort 整段被占返回 undefined', async () => {
   }
 })
 
-test('登记表：没登记过、端口不听、端口活着三种状态', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-browsers-'))
+test('登记表：没登记过、端口不听、端口活着三种状态', async (t) => {
+  const stateDir = await makeTempDir(t, 'pcwork-browsers-')
   const registry = createBrowserRegistry({ stateDir })
-  try {
-    assert.deepEqual(await registry.status('main'), { alive: false, desktop: 'main' })
+  assert.deepEqual(await registry.status('main'), { alive: false, desktop: 'main' })
 
-    // 端口不听：记着也不算活着；归属信息要能从登记表带回来
-    await registry.record('virtual', {
-      port: 1, pid: 4242, profileDir: 'x',
-      owner: 'agent-1', agentName: 'lead', agentKind: 'root', sessionId: 'session-1',
-    })
-    const dead = await registry.status('virtual')
-    assert.equal(dead.alive, false)
-    assert.equal(dead.pid, 4242)
-    assert.equal(dead.owner, 'agent-1')
-    assert.equal(dead.agentName, 'lead')
-    assert.equal(dead.sessionId, 'session-1')
+  // 端口不听：记着也不算活着；归属信息要能从登记表带回来
+  await registry.record('virtual', {
+    port: 1, pid: 4242, profileDir: 'x',
+    owner: 'agent-1', agentName: 'lead', agentKind: 'root', sessionId: 'session-1',
+  })
+  const dead = await registry.status('virtual')
+  assert.equal(dead.alive, false)
+  assert.equal(dead.pid, 4242)
+  assert.equal(dead.owner, 'agent-1')
+  assert.equal(dead.agentName, 'lead')
+  assert.equal(dead.sessionId, 'session-1')
 
-    // 端口活着且 CDP 应答：算活着，带回版本
-    const server = fakeCdp()
-    const port = await listen(server)
-    await registry.record('main', { port, pid: 5252, profileDir: 'y' })
-    const alive = await registry.status('main')
-    assert.equal(alive.alive, true)
-    assert.equal(alive.port, port)
-    assert.equal(alive.browser, 'Chrome/999.0')
-    assert.equal(typeof alive.since, 'string')
-    await new Promise((resolve) => server.close(resolve))
+  // 端口活着且 CDP 应答：算活着，带回版本
+  const server = fakeCdp()
+  const port = await listen(server)
+  await registry.record('main', { port, pid: 5252, profileDir: 'y' })
+  const alive = await registry.status('main')
+  assert.equal(alive.alive, true)
+  assert.equal(alive.port, port)
+  assert.equal(alive.browser, 'Chrome/999.0')
+  assert.equal(typeof alive.since, 'string')
+  await new Promise((resolve) => server.close(resolve))
 
-    // 一个桌面一条记录，互不影响
-    assert.equal((await registry.get('virtual')).pid, 4242)
-    assert.equal(await registry.forget('virtual'), true)
-    assert.equal(await registry.forget('virtual'), false)
-    assert.equal(await registry.get('virtual'), undefined)
-  } finally {
-    await rm(stateDir, { recursive: true, force: true })
-  }
+  // 一个桌面一条记录，互不影响
+  assert.equal((await registry.get('virtual')).pid, 4242)
+  assert.equal(await registry.forget('virtual'), true)
+  assert.equal(await registry.forget('virtual'), false)
+  assert.equal(await registry.get('virtual'), undefined)
 })

@@ -1,11 +1,12 @@
 // pcwork_browser 的 extension 分支：动作分发、截图落盘与错误信封。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserExtError } from '../lib/browser-ext/actions.js'
 import { runExtensionBrowserAction } from '../lib/browser-ext/tool.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 function fakeManager() {
   return {
@@ -24,9 +25,9 @@ function fakeManager() {
   }
 }
 
-test('extension 动作分发走 manager，截图写入 snapshotDir', async () => {
+test('extension 动作分发走 manager，截图写入 snapshotDir', async (t) => {
   const manager = fakeManager()
-  const snapshotDir = await mkdtemp(join(tmpdir(), 'pcwork-ext-shot-'))
+  const snapshotDir = await makeTempDir(t, 'pcwork-ext-shot-')
   const opened = await runExtensionBrowserAction({ browserExt: manager, owner: 'owner', args: { action: 'open', url: 'https://a.test' }, snapshotDir })
   assert.equal(opened.ok, true)
   assert.deepEqual(manager.calls[0], ['open', 'owner', { url: 'https://a.test' }])

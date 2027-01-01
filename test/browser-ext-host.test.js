@@ -3,8 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BrowserHostBridge,
@@ -19,6 +18,7 @@ import {
   writeRendezvous,
 } from '../lib/browser-ext/bridge.js'
 import { bridgeUrl, parseHostArgs } from '../lib/browser-ext/host-entry.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 test('native messaging 帧处理拆帧、粘帧和超长帧', () => {
   const one = encodeNativeMessage({ type: 'hello' })
@@ -69,8 +69,8 @@ test('令牌比较与回环地址校验不接受外来的值', () => {
   assert.equal(isLoopbackAddress(undefined), false)
 })
 
-test('会合文件可写可读，坏文件视为不存在', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-bridge-'))
+test('会合文件可写可读，坏文件视为不存在', async (t) => {
+  const dir = await makeTempDir(t, 'pcwork-bridge-')
   const file = bridgeFilePath(dir)
   const saved = await writeRendezvous(file, { url: 'ws://127.0.0.1:4567/bridge', token: 'abc', pid: 42 })
   assert.equal(saved.version, 1)

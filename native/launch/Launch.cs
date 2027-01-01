@@ -68,14 +68,14 @@ internal static partial class Launch
         if (Array.IndexOf(args, "--service") >= 0) return RunService();
         if (Array.IndexOf(args, "--install") >= 0) return Install(Array.IndexOf(args, "--frame-rate-boost") >= 0);
         if (Array.IndexOf(args, "--repair") >= 0) return Install(Array.IndexOf(args, "--frame-rate-boost") >= 0);
-        if (Array.IndexOf(args, "--uninstall") >= 0) return Uninstall();
+        if (Array.IndexOf(args, "--uninstall") >= 0) return Uninstall(ArgValue(args, "--result-file"));
         if (Array.IndexOf(args, "--status") >= 0) return Status();
         if (Array.IndexOf(args, "--activate") >= 0) return ActivateMode(args);
         Console.WriteLine("pcwork-launch " + Version);
         Console.WriteLine("  --install    安装（需要管理员）");
         Console.WriteLine("  --repair     幂等重装");
         Console.WriteLine("  --status     只读自检");
-        Console.WriteLine("  --uninstall  卸载并逐项验证");
+        Console.WriteLine("  --uninstall [--result-file <path>]  卸载并逐项验证");
         Console.WriteLine("  --activate <AUMID> [--report <path>]  激活打包应用（需在目标会话里以 Medium 运行）");
         return 2;
     }

@@ -2,10 +2,8 @@
 // 这里全部用脚本化的假客户端与假 spawn，真 UAC 只在真机脚本里点。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { DesktopBackend } from '../lib/desktop.js'
+import { makeTempDirSync } from '../test-support/temp-dir.js'
 
 const HIGH_PIPE = 'pcwork-desktop-high'
 
@@ -48,8 +46,9 @@ function fakeClient(state, script, calls) {
  * @param {{ refuseHigh?: boolean, pingBuild?: (n: number) => string, spawnLog?: object[] }} options
  *   refuseHigh 固定管道上有没有进程；pingBuild 提权代理回的二进制指纹
  */
-function harness(options = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'pcwork-elevate-'))
+function harness(t, options = {}) {
+  let backend
+  const dir = makeTempDirSync(t, 'pcwork-elevate-', { beforeCleanup: async () => { backend?.close() } })
   const calls = []
   const state = {
     // 固定管道默认空着：第一次撞上高 IL 目标就该真提权
@@ -96,7 +95,7 @@ function harness(options = {}) {
     },
   }
   const child = { on() {}, unref() {}, kill() {} }
-  const backend = new DesktopBackend({
+  backend = new DesktopBackend({
     nativeDir: dir,
     mainDesktopHud: options.mainDesktopHud ?? false,
     mainDesktopElevate: options.elevate,
@@ -111,8 +110,8 @@ function harness(options = {}) {
   return { backend, calls, state }
 }
 
-test('撞上高完整性窗口：先让 Medium 撤租约，再由它起提权代理，最后在新 broker 上重放抓帧', async () => {
-  const { backend, calls } = harness()
+test('撞上高完整性窗口：先让 Medium 撤租约，再由它起提权代理，最后在新 broker 上重放抓帧', async (t) => {
+  const { backend, calls } = harness(t)
   const shot = await backend.run('snapshot', { hwnd: 777, allowElevate: true })
 
   assert.equal(shot.hwnd, 777)
@@ -124,8 +123,8 @@ test('撞上高完整性窗口：先让 Medium 撤租约，再由它起提权代
   )
 })
 
-test('拉 UAC 之前先询问：没有 allowElevate 就回 needs_confirmation，一步都不往提权的路上走', async () => {
-  const { backend, calls } = harness()
+test('拉 UAC 之前先询问：没有 allowElevate 就回 needs_confirmation，一步都不往提权的路上走', async (t) => {
+  const { backend, calls } = harness(t)
   await assert.rejects(
     () => backend.run('snapshot', { hwnd: 777 }),
     (error) => error.code === 'needs_confirmation'
@@ -135,8 +134,8 @@ test('拉 UAC 之前先询问：没有 allowElevate 就回 needs_confirmation，
   assert.deepEqual(calls.map((call) => `${call.role}:${call.command}`), ['medium:ping', 'medium:capture'])
 })
 
-test('代理起来之后不再问：第二次抓帧不带 allowElevate 也照走', async () => {
-  const { backend, calls } = harness()
+test('代理起来之后不再问：第二次抓帧不带 allowElevate 也照走', async (t) => {
+  const { backend, calls } = harness(t)
   await backend.run('snapshot', { hwnd: 777, allowElevate: true })
   const before = calls.length
 
@@ -146,8 +145,8 @@ test('代理起来之后不再问：第二次抓帧不带 allowElevate 也照走
   assert.equal(calls.slice(before).some((call) => call.command === 'elevate'), false)
 })
 
-test('变更类动作不重放：提权之后回 blocked，让用户重新看一眼再动手', async () => {
-  const { backend, calls } = harness()
+test('变更类动作不重放：提权之后回 blocked，让用户重新看一眼再动手', async (t) => {
+  const { backend, calls } = harness(t)
   // uiProbe 在 Medium 上立租约，好让后面的动作过「先观测」这道判
   await backend.run('uiProbe', { hwnd: 777 })
 
@@ -159,8 +158,8 @@ test('变更类动作不重放：提权之后回 blocked，让用户重新看一
   assert.equal(backend.status.elevated, true)
 })
 
-test('UAC 被用户点掉：把 broker 那句 blocked 原样透出来', async () => {
-  const { backend, calls } = harness({
+test('UAC 被用户点掉：把 broker 那句 blocked 原样透出来', async (t) => {
+  const { backend, calls } = harness(t, {
     elevateReply: { ok: false, reason: 'blocked', detail: 'UAC 被取消（用户点了「否」，或这个账户不是管理员）' },
   })
   await assert.rejects(
@@ -170,8 +169,8 @@ test('UAC 被用户点掉：把 broker 那句 blocked 原样透出来', async ()
   assert.equal(calls.some((call) => call.command === 'elevate'), true)
 })
 
-test('固定管道上是同一版二进制：直接复用，不再打扰用户去点 UAC', async () => {
-  const { backend, calls } = harness({ refuseHigh: false })
+test('固定管道上是同一版二进制：直接复用，不再打扰用户去点 UAC', async (t) => {
+  const { backend, calls } = harness(t, { refuseHigh: false })
   await backend.run('snapshot', { hwnd: 777, allowElevate: true })
 
   assert.equal(calls.some((call) => call.command === 'elevate'), false)
@@ -181,8 +180,8 @@ test('固定管道上是同一版二进制：直接复用，不再打扰用户�
   )
 })
 
-test('固定管道上跑的是旧二进制：先让它退位，再起新的', async () => {
-  const { backend, calls } = harness({
+test('固定管道上跑的是旧二进制：先让它退位，再起新的', async (t) => {
+  const { backend, calls } = harness(t, {
     refuseHigh: false,
     // 第一次 ping 回旧指纹，让复用判定失败
     pingBuild: (n) => (n === 1 ? 'old-build' : 'new-build'),
@@ -195,8 +194,8 @@ test('固定管道上跑的是旧二进制：先让它退位，再起新的', as
   assert.equal(names.at(-1), 'high:lease')
 })
 
-test('mainDesktopElevate: false：不尝试提权，直接说这条路关着', async () => {
-  const { backend, calls } = harness({ elevate: false })
+test('mainDesktopElevate: false：不尝试提权，直接说这条路关着', async (t) => {
+  const { backend, calls } = harness(t, { elevate: false })
   await assert.rejects(
     () => backend.run('snapshot', { hwnd: 777, allowElevate: true }),
     (error) => error.code === 'blocked' && /mainDesktopElevate/.test(error.message),
@@ -204,9 +203,9 @@ test('mainDesktopElevate: false：不尝试提权，直接说这条路关着', a
   assert.equal(calls.some((call) => call.command === 'elevate'), false)
 })
 
-test('起 Medium 时把二进制指纹与身份标签传给 broker', async () => {
+test('起 Medium 时把二进制指纹与身份标签传给 broker', async (t) => {
   const spawnLog = []
-  const { backend } = harness({ spawnLog })
+  const { backend } = harness(t, { spawnLog })
   await backend.run('uiProbe', {})
 
   assert.equal(spawnLog.length, 1)
@@ -216,8 +215,8 @@ test('起 Medium 时把二进制指纹与身份标签传给 broker', async () =>
   assert.ok(argv.includes('--hud'))
 })
 
-test('updateOptions 热更新主桌面开关：提权关闭立即生效，HUD 下次起 broker 生效', async () => {
-  const { backend, calls } = harness()
+test('updateOptions 热更新主桌面开关：提权关闭立即生效，HUD 下次起 broker 生效', async (t) => {
+  const { backend, calls } = harness(t)
   backend.updateOptions({ mainDesktopElevate: false })
   await assert.rejects(
     () => backend.run('snapshot', { hwnd: 777, allowElevate: true }),
@@ -230,7 +229,7 @@ test('updateOptions 热更新主桌面开关：提权关闭立即生效，HUD �
   assert.equal(shot.hwnd, 777)
 
   const spawnLog = []
-  const hud = harness({ mainDesktopHud: true, spawnLog })
+  const hud = harness(t, { mainDesktopHud: true, spawnLog })
   hud.backend.updateOptions({ mainDesktopHud: false })
   await hud.backend.run('uiProbe', {})
   assert.equal(spawnLog.length, 1)

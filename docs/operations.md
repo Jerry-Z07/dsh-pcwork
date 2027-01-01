@@ -19,20 +19,40 @@
 
 PCWork 用一个 Windows 后台服务把程序送进独立桌面。服务名 `pcwork-launch`，装在 `%ProgramData%\PCWork\bin`，通过命名管道 `\\.\pipe\pcwork-launch` 接收请求。
 
-面板的「安装并开启」和「更新启动器」会处理安装与升级；也可以手工运行（在 `%ProgramData%\PCWork\bin` 下执行，之后不再赘述）：
+设置页的「启动器服务」分组显示服务状态，并提供「安装启动器服务」「卸载启动器服务」按钮。这里的卸载只处理启动器服务、系统挂载与启动器文件，不移除 DSH 插件包；之后想装回来，直接在同一分组点「安装启动器服务」，插件和保存的数据都还在。
+
+面板上的「安装并开启」和「更新启动器」同样负责安装与升级。手工安装与自检可以在 `%ProgramData%\PCWork\bin` 下执行：
 
 ```text
 pcwork-launch.exe --install
 pcwork-launch.exe --repair
-pcwork-launch.exe --uninstall
 pcwork-launch.exe --status
 ```
 
 - `--status` 会给出下一步：没装过用 `--install`；装了但已停止用 `--repair`；在跑但管道不通，先重试再 `--repair`；能力列表缺 `spawn`，用 `--install` 更新。
 - 服务意外退出时，Windows 会按 5 秒、10 秒、30 秒的间隔重启。
 - 安装与修复会把崩溃转储登记到 `%ProgramData%\PCWork\dumps`，只有未处理异常才生成转储。
+- 卸载时会忽略「关闭时保留子会话」和保留登录项的策略，强制注销本插件的子会话并删除开机启动项；如果独立桌面正被其他对话占用，卸载会拒绝执行并提示先关闭它。
+- 卸载默认保留 `stateDir` 里的密码密文、浏览器数据与操作配方，方便重新安装后继续使用；在确认框勾选「同时删除保存的密码和本机数据」才会一并删除这些数据（未知外来文件和自定义 `stateDir` 根目录保留）。
+- 子会话开关相关的共享设置（`fEnableChildSessions`、`fDenyTSConnections` 和 `TermService` 启动类型）只在安装器存有首次安装原值备份（`system-settings-backup.json`）、且当前值仍是 PCWork 写入值时按备份还原，不强停 `TermService`；没有原值备份的旧安装保持现状并在结果里注明。
+- 之后再用 DSH 插件管理页的卸载按钮移除当前 profile 的插件包与依赖即可。手写进 `cordis.patch.yml` 的配置覆盖和其他 profile 的插件包不由 DSH 卸载按钮清理。
 
-安装与更新的确认框支持按 Escape 关闭，按 Tab 在可操作控件之间循环；关闭后焦点回到原来的「安装并开启」或「更新启动器」按钮。
+安装与更新的确认框支持按 Escape 关闭，按 Tab 在可操作控件之间循环；关闭后焦点回到原来的「安装并开启」或「更新启动器」按钮。设置页的卸载确认框同样支持 Escape 关闭，取消按钮默认获得焦点，关闭后焦点回到触发按钮。
+
+#### 手工卸载启动器
+
+不要直接在 `%ProgramData%\PCWork\bin` 里运行 `pcwork-launch.exe --uninstall`：正在运行的 exe 会占住目录，导致目录删不掉。用下面的 PowerShell 先复制到临时目录再提权执行：
+
+```powershell
+$dir = Join-Path $env:TEMP ("pcwork-uninstall-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Path $dir | Out-Null
+Copy-Item "$env:ProgramData\PCWork\bin\pcwork-launch.exe" (Join-Path $dir "pcwork-launch.exe")
+$p = Start-Process (Join-Path $dir "pcwork-launch.exe") -ArgumentList '--uninstall' -Verb RunAs -PassThru -Wait
+$p.ExitCode
+Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+退出码 `0` 表示逐项检查全部通过，`1` 表示仍有残留步骤未通过。加 `--result-file <ProgramData 之外的文件路径>` 可以把 JSON 格式的逐项结果写到指定文件（结果文件不要放在 `%ProgramData%\PCWork` 下，它会在卸载时一起被删除）。
 
 ### 会话帧率上限
 

@@ -2,8 +2,6 @@
 // 归属门在交接期间挡住 Agent 的动作。这里不启子会话、不碰真流：订阅端与 helper 都是桩。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopFrameSource, DesktopInputSink, vkOf } from '../lib/desktop-handoff.js'
 import { RemoteSession } from '../lib/remote.js'
@@ -15,6 +13,7 @@ import { createServer } from 'node:http'
 import { createApiHandler } from '../lib/api.js'
 import { WsConnection } from '../lib/ws.js'
 import { registerUiTools } from '../lib/tools-ui.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -346,8 +345,14 @@ function stubCtx(extra = {}) {
   }
 }
 
-async function makeSessions(t, overrides = {}, deps = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-desktop-handoff-'))
+async function makeSessions(t, overrides = {}, deps = {}, extraCleanup) {
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-desktop-handoff-', {
+    beforeCleanup: async () => {
+      await sessions?.dispose?.().catch(() => {})
+      await extraCleanup?.()
+    },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -357,8 +362,7 @@ async function makeSessions(t, overrides = {}, deps = {}) {
     ...overrides,
   }))
   const ctx = stubCtx({ webServer: { getOrigin: () => 'http://127.0.0.1:1145' } })
-  const sessions = new SessionManager(ctx, options, deps)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(ctx, options, deps)
   return sessions
 }
 
@@ -862,13 +866,18 @@ test('closeSession 与 dispose：带 viewer 的请求按 handoff_cancelled 结�
 })
 
 test('/assist.ws 与 HTTP 集成：同源连接收不到活 ticket，viewer 地址与 complete 按会话隔离', async (t) => {
+  let server
+  let ws
   const sessions = await makeSessions(t, { previewMode: 'web' }, {
     stream: fakeStream(),
     remoteSessionFactory: makeRemoteFactory(),
+  }, async () => {
+    try { ws?.close() } catch {}
+    await new Promise((resolve) => server?.close(resolve))
   })
   const options = { apiRoute: '/pcwork/api', previewRoute: '/pcwork/preview' }
   const apiHandler = createApiHandler({ sessions, options, logger: undefined })
-  const server = createServer((request, response) => { void apiHandler(request, response) })
+  server = createServer((request, response) => { void apiHandler(request, response) })
   server.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
     if (pathname === '/pcwork/preview/assist.ws') {
@@ -879,12 +888,8 @@ test('/assist.ws 与 HTTP 集成：同源连接收不到活 ticket，viewer 地�
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
-  t.after(async () => {
-    await sessions.dispose()
-    await new Promise((resolve) => server.close(resolve))
-  })
 
-  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/pcwork/preview/assist.ws`)
+  ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/pcwork/preview/assist.ws`)
   const frames = []
   ws.addEventListener('message', (event) => { frames.push(JSON.parse(String(event.data))) })
   const nextFrame = async (predicate, timeoutMs = 3000) => {
@@ -896,7 +901,6 @@ test('/assist.ws 与 HTTP 集成：同源连接收不到活 ticket，viewer 地�
     }
     throw new Error(`等 WS 帧超时，已收 ${frames.length} 帧`)
   }
-  t.after(() => { try { ws.close() } catch {} })
   await new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true })
     ws.addEventListener('error', reject, { once: true })

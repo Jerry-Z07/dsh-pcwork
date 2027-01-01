@@ -1,9 +1,8 @@
 // 工具契约与配置边界：apply() 注册出来的每个工具，其 output.schema 必须能接受真实形状的返回值；
 // serviceDelivery 只能取 auto/launch。这里不启动子会话，真实数据由 live-session 测试覆盖。
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { defineTool, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { Config, uiToolSpec } from '../lib/index.js'
@@ -14,21 +13,23 @@ import { resolveOptions } from '../lib/options.js'
 import { STEP_ACTIONS, STEP_ACTION_FIELDS, UI_ACTION_FIELDS } from '../lib/ui-actions.js'
 import { attachSnapshotImage } from '../lib/tools-session.js'
 import { collectTools, makeConfig, packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
-const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-schema-'))
-const { tools, dispose } = collectTools(makeConfig({
+let dispose
+const stateDir = await makeTempDir({ after }, 'pcwork-schema-', {
+  beforeCleanup: async () => { await dispose?.() },
+})
+const collected = collectTools(makeConfig({
   nativeDir: join(packageRoot, 'native', 'out'),
   stateDir,
   passwordBlobPath: join(stateDir, 'credential.dpapi'),
   userName: 'schema-test',
   browserMode: 'cdp',
 }))
-
-test.after(async () => {
-  await dispose()
-})
+dispose = collected.dispose
+const { tools } = collected
 
 const samples = {
   pcwork_session: {
@@ -319,7 +320,7 @@ test('pcwork_task run 命中步骤预检时返回具体字段错误且不扣步�
   await tool.execute({ action: 'drop', taskId: created.taskId }, undefined)
 })
 
-test('uiToolSpec full 与注册结果一致，readonly 静态收窄动作、参数并集与运行时白名单', async () => {
+test('uiToolSpec full 与注册结果一致，readonly 静态收窄动作、参数并集与运行时白名单', async (t) => {
   const full = uiToolSpec('full')
   const compile = (name, spec) => defineTool({ name, description: spec.description, parameters: spec.parameters, output: { schema: { type: 'object', additionalProperties: true } }, execute: async () => ({}) })
   const compiledUi = compile('pcwork_ui', full.ui)
@@ -355,7 +356,10 @@ test('uiToolSpec full 与注册结果一致，readonly 静态收窄动作、参�
   assert.match(stepProps.action.description, /pcwork_ui/)
   assert.match(stepProps.expect.description, /field/)
 
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-readonly-ui-'))
+  let dispose
+  const dir = await makeTempDir(t, 'pcwork-readonly-ui-', {
+    beforeCleanup: async () => { await dispose?.() },
+  })
   const collected = collectTools(makeConfig({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir: dir,
@@ -363,6 +367,7 @@ test('uiToolSpec full 与注册结果一致，readonly 静态收窄动作、参�
     userName: 'readonly-test',
     uiToolMode: 'readonly',
   }))
+  dispose = collected.dispose
   try {
     const ui = collected.tools.get('pcwork_ui')
     assert.deepEqual(ui.parameters.properties.action.enum, ['probe', 'tree', 'get', 'wait'])
@@ -381,7 +386,8 @@ test('uiToolSpec full 与注册结果一致，readonly 静态收窄动作、参�
     assert.equal(taskDenied.used, 0)
     await task.execute({ action: 'drop', taskId: created.taskId }, undefined)
   } finally {
-    await collected.dispose()
+    await dispose()
+    dispose = undefined
   }
 })
 
@@ -960,8 +966,8 @@ test('pcwork_input 成功回包渲染为一行紧凑文本，失败保留原因�
   assert.doesNotMatch(fail.text, /delivery=not_delivered/)
 })
 
-test('attachSnapshotImage 仅在路由支持图片时保存附件并附带 image，否则静默回退路径', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-snap-img-'))
+test('attachSnapshotImage 仅在路由支持图片时保存附件并附带 image，否则静默回退路径', async (t) => {
+  const dir = await makeTempDir(t, 'pcwork-snap-img-')
   const file = join(dir, 'shot.png')
   await writeFile(file, Buffer.from('fake-png-bytes'))
   const saved = []

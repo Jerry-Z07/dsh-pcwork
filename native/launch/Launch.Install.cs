@@ -22,6 +22,12 @@ internal static partial class Launch
     {
         get { return Path.Combine(DataDir, "frame-rate-created.txt"); }
     }
+    private const string TerminalServerKey = @"SYSTEM\CurrentControlSet\Control\Terminal Server";
+    private const string TermServiceKey = @"SYSTEM\CurrentControlSet\Services\TermService";
+    private static string SystemSettingsBackupPath
+    {
+        get { return Path.Combine(DataDir, "system-settings-backup.json"); }
+    }
 
     // ---------- 安装 ----------
     private static int Install(bool frameRateBoost)
@@ -463,8 +469,9 @@ internal static partial class Launch
     // 非管理员只能写注册表失败或调用返回 ACCESS_DENIED，所以这一步必须放在提权安装里。
     private static void ConfigureChildSessions()
     {
+        BackupChildSessionSettings();
         using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-            @"SYSTEM\CurrentControlSet\Control\Terminal Server", true))
+            TerminalServerKey, true))
         {
             if (key == null) throw new Exception("找不到 Terminal Server 注册表键");
             key.SetValue("fEnableChildSessions", 1, Microsoft.Win32.RegistryValueKind.DWord);
@@ -506,6 +513,79 @@ internal static partial class Launch
             }
             backup.FrameRateCreated = true;
         }
+    }
+
+    // 只在首次安装时记录原值：重装或升级时备份已存在，不能把 PCWork 自己写的值当成原值。
+    private static void BackupChildSessionSettings()
+    {
+        if (File.Exists(SystemSettingsBackupPath)) return;
+        string enable, deny, start;
+        using (Microsoft.Win32.RegistryKey ts = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(TerminalServerKey, false))
+        {
+            if (ts == null) throw new Exception("找不到 Terminal Server 注册表键");
+            enable = ReadDwordText(ts, "fEnableChildSessions");
+            deny = ReadDwordText(ts, "fDenyTSConnections");
+        }
+        using (Microsoft.Win32.RegistryKey svc = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(TermServiceKey, false))
+        {
+            if (svc == null) throw new Exception("找不到 TermService 服务注册表键");
+            start = ReadDwordText(svc, "Start");
+        }
+        string json = "{\"fEnableChildSessions\":" + JsonStr(enable) +
+            ",\"fDenyTSConnections\":" + JsonStr(deny) +
+            ",\"termServiceStart\":" + JsonStr(start) + "}";
+        Directory.CreateDirectory(DataDir);
+        File.WriteAllText(SystemSettingsBackupPath, json, new UTF8Encoding(false));
+    }
+
+    private static string ReadDwordText(Microsoft.Win32.RegistryKey key, string name)
+    {
+        object value = key.GetValue(name, null);
+        return value == null ? "missing" : Convert.ToInt32(value).ToString();
+    }
+
+    private static void RestoreValueIfUnchanged(Microsoft.Win32.RegistryKey key, string name,
+        string pcworkValue, string savedText, ref bool keptChanged)
+    {
+        if (string.IsNullOrEmpty(savedText)) throw new Exception("备份缺少字段 " + name);
+        if (ReadDwordText(key, name) != pcworkValue)
+        {
+            keptChanged = true;
+            return;
+        }
+        if (string.Equals(savedText, "missing", StringComparison.Ordinal))
+            key.DeleteValue(name, false);
+        else
+            key.SetValue(name, int.Parse(savedText), Microsoft.Win32.RegistryValueKind.DWord);
+    }
+
+    // 只还原有首次备份、且当前值仍是安装器写入值的项；不动 TermService 运行状态，不强停远程桌面。
+    private static bool RestoreChildSessions(out string detail)
+    {
+        if (!File.Exists(SystemSettingsBackupPath))
+        {
+            detail = "kept (no install backup)";
+            return true;
+        }
+        string json = File.ReadAllText(SystemSettingsBackupPath, Encoding.UTF8);
+        string enable = JsonField(json, "fEnableChildSessions");
+        string deny = JsonField(json, "fDenyTSConnections");
+        string start = JsonField(json, "termServiceStart");
+        bool keptChanged = false;
+        using (Microsoft.Win32.RegistryKey ts = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(TerminalServerKey, true))
+        {
+            if (ts == null) throw new Exception("找不到 Terminal Server 注册表键");
+            RestoreValueIfUnchanged(ts, "fEnableChildSessions", "1", enable, ref keptChanged);
+            RestoreValueIfUnchanged(ts, "fDenyTSConnections", "0", deny, ref keptChanged);
+        }
+        using (Microsoft.Win32.RegistryKey svc = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(TermServiceKey, true))
+        {
+            if (svc == null) throw new Exception("找不到 TermService 服务注册表键");
+            RestoreValueIfUnchanged(svc, "Start", "2", start, ref keptChanged);
+        }
+        File.Delete(SystemSettingsBackupPath);
+        detail = keptChanged ? "partially restored (modified after install)" : "restored from install backup";
+        return true;
     }
 
     // 卸载时只还原安装器自己新建的值；值被改成别的说明它被改过，保留。
@@ -593,77 +673,142 @@ internal static partial class Launch
     }
 
     // ---------- 卸载 ----------
-    private static int Uninstall()
+    private static int Uninstall(string resultPath)
     {
-        List<string> report = new List<string>();
+        List<string[]> steps = new List<string[]>();
         bool ok = true;
 
-        ok &= Check(report, "elevated", () => RequireElevated());
+        ok &= Check(steps, "elevated", delegate() { RequireElevated(); return true; });
 
-        TryQuiet(() => RunSc("stop " + ServiceName));
-        WaitServiceState("STOPPED", 6000);
-        ok &= Check(report, "service stopped", () => WaitServiceState("STOPPED", 2000), true);
+        if (ServiceExists())
+        {
+            TryQuiet(() => RunSc("stop " + ServiceName));
+            WaitServiceState("STOPPED", 6000);
+            ok &= Check(steps, "service stopped", () => WaitServiceState("STOPPED", 2000));
+        }
+        else
+        {
+            AddStep(steps, "service stopped", true, "not installed");
+        }
 
         TryQuiet(() => RunSc("delete " + ServiceName));
         Thread.Sleep(500);
         bool gone;
-        Check(report, "service deleted", () => { }, true);
         string q;
         gone = Sc("query " + ServiceName, out q) == 1060;
-        report.Add((gone ? "OK   " : "WARN ") + "service object gone (sc query → " + (gone ? "1060" : q.Trim()) + ")");
+        AddStep(steps, "service object gone", gone, gone ? "1060" : q.Trim());
         if (!gone) ok = false;
 
         // 残留进程
-        bool kicked = KillServiceProcesses();
-        report.Add("OK    service process gone" + (kicked ? " (killed)" : ""));
+        int remaining = KillServiceProcesses();
+        AddStep(steps, "service process gone", remaining == 0, remaining == 0 ? "0" : remaining + " still running");
+        if (remaining != 0) ok = false;
 
         // 管道应已关闭
-        bool closed = false;
-        try { CallPipe("{\"op\":\"ping\"}", 800); }
-        catch { closed = true; }
-        report.Add((closed ? "OK   " : "WARN ") + "pipe closed");
-        if (!closed) ok = false;
+        ok &= Check(steps, "pipe closed", delegate()
+        {
+            try { CallPipe("{\"op\":\"ping\"}", 800); return false; }
+            catch { return true; }
+        });
 
         // 数据目录
-        bool dumpsCleared = RemoveLocalDumps();
-        report.Add((dumpsCleared ? "OK   " : "WARN ") + "local dumps registry removed");
-        if (!dumpsCleared) ok = false;
+        ok &= Check(steps, "local dumps registry removed", () => RemoveLocalDumps());
 
         bool frameRateRestored = RestoreFrameRate();
-        report.Add((frameRateRestored ? "OK   " : "WARN ") + "frame rate registry restored");
+        AddStep(steps, "frame rate registry restored", frameRateRestored, "");
         if (!frameRateRestored) ok = false;
 
-        TryQuiet(() => { if (Directory.Exists(DataDir)) Directory.Delete(DataDir, true); });
+        string childDetail;
+        bool childSettingsRestored;
+        try { childSettingsRestored = RestoreChildSessions(out childDetail); }
+        catch (Exception ex) { childSettingsRestored = false; childDetail = ex.Message; }
+        AddStep(steps, "child session settings", childSettingsRestored, childDetail);
+        if (!childSettingsRestored) ok = false;
+
+        for (int attempt = 0; attempt < 3 && Directory.Exists(DataDir); attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(500);
+            TryQuiet(() => { if (Directory.Exists(DataDir)) Directory.Delete(DataDir, true); });
+        }
         bool dirGone = !Directory.Exists(DataDir);
-        report.Add((dirGone ? "OK   " : "WARN ") + "data dir removed (" + DataDir + ")");
+        AddStep(steps, "data dir removed", dirGone, DataDir);
         if (!dirGone) ok = false;
 
         Console.WriteLine("uninstall checklist:");
-        foreach (string line in report) Console.WriteLine("  " + line);
+        foreach (string[] step in steps)
+            Console.WriteLine("  " + (step[1] == "true" ? "OK    " : "WARN  ") + step[0] +
+                (string.IsNullOrEmpty(step[2]) ? "" : " (" + step[2] + ")"));
         Console.WriteLine(ok ? "exit 0  clean" : "exit 1  incomplete");
+        if (!string.IsNullOrEmpty(resultPath))
+        {
+            try { WriteUninstallResult(resultPath, ok, steps); }
+            catch (Exception ex)
+            {
+                Console.WriteLine("write result file failed: " + ex.Message);
+                return 1;
+            }
+        }
         return ok ? 0 : 1;
     }
 
-    private static bool Check(List<string> report, string name, Action action, bool soft = false)
+    private static void AddStep(List<string[]> steps, string name, bool passed, string detail)
     {
-        try { action(); report.Add("OK    " + name); return true; }
-        catch (Exception ex) { report.Add("WARN  " + name + ": " + ex.Message); return soft; }
+        steps.Add(new string[] { name, passed ? "true" : "false", detail ?? "" });
     }
 
-    private static bool KillServiceProcesses()
+    // 接 Func<bool> 而不是 Action：返回值代表实际检查结果，不能丢掉 false 报 OK。
+    private static bool Check(List<string[]> steps, string name, Func<bool> check)
     {
-        bool killed = false;
+        try
+        {
+            bool passed = check();
+            AddStep(steps, name, passed, passed ? "" : "check failed");
+            return passed;
+        }
+        catch (Exception ex)
+        {
+            AddStep(steps, name, false, ex.Message);
+            return false;
+        }
+    }
+
+    private static void WriteUninstallResult(string resultPath, bool ok, List<string[]> steps)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\"ok\":").Append(ok ? "true" : "false");
+        sb.Append(",\"version\":").Append(JsonStr(Version));
+        sb.Append(",\"steps\":[");
+        for (int i = 0; i < steps.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append("{\"name\":").Append(JsonStr(steps[i][0]))
+                .Append(",\"ok\":").Append(steps[i][1])
+                .Append(",\"detail\":").Append(JsonStr(steps[i][2])).Append('}');
+        }
+        sb.Append("],\"finishedAt\":").Append(JsonStr(DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"))).Append('}');
+        string fullPath = Path.GetFullPath(resultPath);
+        string parent = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        File.WriteAllText(fullPath, sb.ToString(), new UTF8Encoding(false));
+    }
+
+    private static int KillServiceProcesses()
+    {
+        int selfId = Process.GetCurrentProcess().Id;
         foreach (Process p in Process.GetProcessesByName("pcwork-launch"))
         {
-            try
-            {
-                if (p.Id == Process.GetCurrentProcess().Id) continue;
-                p.Kill();
-                p.WaitForExit(3000);
-                killed = true;
-            }
+            try { if (p.Id != selfId) { p.Kill(); p.WaitForExit(3000); } }
             catch { }
+            finally { p.Dispose(); }
         }
-        return killed;
+        Thread.Sleep(300);
+        int remaining = 0;
+        foreach (Process p in Process.GetProcessesByName("pcwork-launch"))
+        {
+            try { if (p.Id != selfId) remaining++; }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        return remaining;
     }
 }

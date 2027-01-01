@@ -2,15 +2,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { SidecarClient } from '../lib/sidecar.js'
 import { SessionManager } from '../lib/session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -24,8 +24,8 @@ function stubCtx() {
   }
 }
 
-async function makeOptions(overrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-sidecar-close-'))
+async function makeOptions(t, overrides = {}, { beforeCleanup } = {}) {
+  const stateDir = await makeTempDir(t, 'pcwork-sidecar-close-', { beforeCleanup })
   return resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -166,9 +166,11 @@ test('RequestLogoff 只注销已确认的会话号，不按现查值推断', asy
 })
 
 test('service 模式 close 等到侧车进程退出', async (t) => {
-  const options = await makeOptions({ sidecarCloseTimeoutMs: 3000 })
-  const fake = startFakeService({ killAfterMs: 80 })
-  t.after(fake.cleanup)
+  let fake
+  const options = await makeOptions(t, { sidecarCloseTimeoutMs: 3000 }, {
+    beforeCleanup: async () => { fake?.cleanup() },
+  })
+  fake = startFakeService({ killAfterMs: 80 })
   const client = new SidecarClient(stubCtx(), options, { launchViaLauncher: fake.launch })
 
   const started = await client.start({ viaService: { delivery: 'launch' } })
@@ -186,9 +188,11 @@ test('service 模式 close 等到侧车进程退出', async (t) => {
 })
 
 test('service 模式 close 超时后调用 kill', async (t) => {
-  const options = await makeOptions({ sidecarCloseTimeoutMs: 120 })
-  const fake = startFakeService()
-  t.after(fake.cleanup)
+  let fake
+  const options = await makeOptions(t, { sidecarCloseTimeoutMs: 120 }, {
+    beforeCleanup: async () => { fake?.cleanup() },
+  })
+  fake = startFakeService()
   const client = new SidecarClient(stubCtx(), options, { launchViaLauncher: fake.launch })
   await client.start({ viaService: { delivery: 'launch' } })
 
@@ -209,10 +213,12 @@ test('service 模式 close 超时后调用 kill', async (t) => {
 })
 
 test('侧车退出后 SidecarClient.closed 与 SessionManager.open 都是 false', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {}, {
+    beforeCleanup: async () => { await sessions?.dispose().catch(() => {}) },
+  })
   const fake = fakeSidecar()
-  const sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
-  t.after(async () => { await sessions.dispose().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
 
   assert.equal(sessions.open, true)
   fake.closed = true
@@ -222,10 +228,12 @@ test('侧车退出后 SidecarClient.closed 与 SessionManager.open 都是 false'
 })
 
 test('侧车意外退出触发 closeSession，重复通知只清理一次', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {}, {
+    beforeCleanup: async () => { await sessions?.dispose().catch(() => {}) },
+  })
   const fake = fakeSidecar()
-  const sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
-  t.after(async () => { await sessions.dispose().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
 
   fake.exit({ expected: false })
   await until(() => fake.closeCalls === 1)
@@ -238,10 +246,12 @@ test('侧车意外退出触发 closeSession，重复通知只清理一次', asyn
 })
 
 test('主动 close 的退出通知不触发额外清理', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {}, {
+    beforeCleanup: async () => { await sessions?.dispose().catch(() => {}) },
+  })
   const fake = fakeSidecar()
-  const sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
-  t.after(async () => { await sessions.dispose().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
 
   fake.exit({ expected: true })
   await new Promise((resolve) => setTimeout(resolve, 30))
@@ -249,10 +259,12 @@ test('主动 close 的退出通知不触发额外清理', async (t) => {
 })
 
 test('并发 closeSession 共用一次收尾', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {}, {
+    beforeCleanup: async () => { await sessions?.dispose().catch(() => {}) },
+  })
   const fake = fakeSidecar()
-  const sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
-  t.after(async () => { await sessions.dispose().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar: fake })
 
   const [first, second] = await Promise.all([sessions.closeSession(), sessions.closeSession()])
   assert.deepEqual(first, { open: false })

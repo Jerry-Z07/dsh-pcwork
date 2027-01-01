@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GrantBook, GRANT_LIMITS, GRANT_PREFIX, labelOf } from '../lib/grants.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const subagent = (id) => ({ id, origin: 'subagent' })
 const need = (action, hwnd) => ({ action, hwnd })
@@ -261,25 +262,30 @@ test('labelOf 只翻译登记过的动作', () => {
 const lead = { agent: { id: 'lead', session: { header: { id: 'lead', origin: 'user' } } } }
 const childRow = (id, label = 'probe') => ({ id, kind: 'child', parentId: 'lead', depth: 1, mode: 'continuable', label, activity: 'inactive' })
 
-async function grantTool(extra) {
-  const { mkdtemp } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
+async function grantTool(t, extra) {
   const { join } = await import('node:path')
   const { collectTools, makeConfig, packageRoot } = await import('../test-support/harness.js')
   process.env.PCWORK_NO_STAGE = '1'
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-grant-'))
-  const collected = collectTools(makeConfig({
+  let collected
+  let disposed = false
+  const dispose = async () => {
+    if (disposed) return
+    disposed = true
+    await collected?.dispose()
+  }
+  const stateDir = await makeTempDir(t, 'pcwork-grant-', { beforeCleanup: dispose })
+  collected = collectTools(makeConfig({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
     passwordBlobPath: join(stateDir, 'credential.dpapi'),
     userName: 'grant-test',
   }), extra)
-  return { tool: collected.tools.get('pcwork_grant'), ...collected }
+  return { tool: collected.tools.get('pcwork_grant'), ...collected, dispose }
 }
 
-test('mint 在用户点允许之后签出令牌，list 看得到', async () => {
+test('mint 在用户点允许之后签出令牌，list 看得到', async (t) => {
   const asked = []
-  const { tool, dispose } = await grantTool({
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [childRow('s-1')] },
     userQuestions: {
       ask: async (request) => {
@@ -311,9 +317,9 @@ test('mint 在用户点允许之后签出令牌，list 看得到', async () => {
   }
 })
 
-test('revoke 给 target 撤掉这个子代理名下的全部令牌，并收回它的「记住」', async () => {
+test('revoke 给 target 撤掉这个子代理名下的全部令牌，并收回它的「记住」', async (t) => {
   const asked = []
-  const { tool, dispose } = await grantTool({
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [childRow('s-1'), childRow('s-2')] },
     userQuestions: {
       ask: async (request) => {
@@ -353,9 +359,9 @@ test('revoke 给 target 撤掉这个子代理名下的全部令牌，并收回�
   }
 })
 
-test('forget 单独收回「记住」的允许：令牌还在，同一范围重新询问用户', async () => {
+test('forget 单独收回「记住」的允许：令牌还在，同一范围重新询问用户', async (t) => {
   const asked = []
-  const { tool, dispose } = await grantTool({
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [childRow('s-1')] },
     userQuestions: {
       ask: async (request) => {
@@ -383,7 +389,7 @@ test('forget 单独收回「记住」的允许：令牌还在，同一范围重�
   }
 })
 
-test('选了「本会话内始终允许」：同一范围再要就不询问用户，撤销后重新询问', async () => {
+test('选了「本会话内始终允许」：同一范围再要就不询问用户，撤销后重新询问', async (t) => {
   const asked = []
   const always = {
     subagents: { listDescendants: async () => [childRow('s-1')] },
@@ -394,7 +400,7 @@ test('选了「本会话内始终允许」：同一范围再要就不询问用�
       },
     },
   }
-  const { tool, dispose } = await grantTool(always)
+  const { tool, dispose } = await grantTool(t, always)
   try {
     const first = await tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'], maxActions: 4 }, lead)
     assert.equal(first.ok, true)
@@ -432,9 +438,9 @@ test('选了「本会话内始终允许」：同一范围再要就不询问用�
   }
 })
 
-test('选了「本会话内始终拒绝」：同一范围不再询问，直接回拒绝', async () => {
+test('选了「本会话内始终拒绝」：同一范围不再询问，直接回拒绝', async (t) => {
   const asked = []
-  const { tool, dispose } = await grantTool({
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [childRow('s-1')] },
     userQuestions: {
       ask: async (request) => {
@@ -460,8 +466,8 @@ test('选了「本会话内始终拒绝」：同一范围不再询问，直接�
   }
 })
 
-test('用户点拒绝就不签，账上不留东西', async () => {
-  const { tool, dispose } = await grantTool({
+test('用户点拒绝就不签，账上不留东西', async (t) => {
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [childRow('s-1')] },
     userQuestions: { ask: async () => ({ answers: [{ id: 'grant', selected: ['拒绝'] }] }) },
   })
@@ -474,8 +480,8 @@ test('用户点拒绝就不签，账上不留东西', async () => {
   }
 })
 
-test('mint 也接受子代理名字，不只 session id', async () => {
-  const { tool, dispose } = await grantTool({
+test('mint 也接受子代理名字，不只 session id', async (t) => {
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [{ ...childRow('s-1'), name: 'agent-1' }] },
     userQuestions: { ask: async () => ({ answers: [{ id: 'grant', selected: ['允许一次'] }] }) },
   })
@@ -488,8 +494,8 @@ test('mint 也接受子代理名字，不只 session id', async () => {
   }
 })
 
-test('会话表只有 id 时按名字解析子代理', async () => {
-  const { tool, dispose } = await grantTool({
+test('会话表只有 id 时按名字解析子代理', async (t) => {
+  const { tool, dispose } = await grantTool(t, {
     subagents: {
       listDescendants: async () => [childRow('s-1')],
       resolveName: async (caller, name) => {
@@ -509,9 +515,9 @@ test('会话表只有 id 时按名字解析子代理', async () => {
   }
 })
 
-test('不是本会话的子孙、或者没给动作，都不签', async () => {
+test('不是本会话的子孙、或者没给动作，都不签', async (t) => {
   const allow = { ask: async () => ({ answers: [{ id: 'grant', selected: ['允许一次'] }] }) }
-  const { tool, dispose } = await grantTool({
+  const { tool, dispose } = await grantTool(t, {
     subagents: { listDescendants: async () => [childRow('s-1')] },
     userQuestions: allow,
   })
@@ -528,9 +534,9 @@ test('不是本会话的子孙、或者没给动作，都不签', async () => {
   }
 })
 
-test('拿不到子会话表或没有询问用户的界面时，明说办不到', async () => {
+test('拿不到子会话表或没有询问用户的界面时，明说办不到', async (t) => {
   // 能询问用户但读不到子代理列表：不签给「大概是谁」
-  const noTable = await grantTool({
+  const noTable = await grantTool(t, {
     userQuestions: { ask: async () => ({ answers: [{ id: 'grant', selected: ['允许一次'] }] }) },
   })
   try {
@@ -541,7 +547,7 @@ test('拿不到子会话表或没有询问用户的界面时，明说办不到',
   }
 
   // 有子代理列表但宿主没配询问用户的界面：同样不签
-  const noUi = await grantTool({ subagents: { listDescendants: async () => [childRow('s-1')] } })
+  const noUi = await grantTool(t, { subagents: { listDescendants: async () => [childRow('s-1')] } })
   try {
     const result = await noUi.tool.execute({ action: 'mint', target: 's-1', actions: ['snapshot'] }, lead)
     assert.equal(result.reason, 'consent_unavailable')

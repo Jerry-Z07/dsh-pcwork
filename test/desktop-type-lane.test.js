@@ -2,10 +2,8 @@
 // 非 ASCII 变成乱码，WinUI 控件直接丢弃；默认因此改走 foreground（SendInput）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { DesktopBackend } from '../lib/desktop.js'
+import { makeTempDirSync } from '../test-support/temp-dir.js'
 
 function fakeClient(calls) {
   const client = {
@@ -43,11 +41,13 @@ function fakeClient(calls) {
   return client
 }
 
-function harness() {
+function harness(t) {
   const calls = []
   const child = { on() {}, unref() {}, kill() {} }
-  const backend = new DesktopBackend({
-    nativeDir: mkdtempSync(join(tmpdir(), 'pcwork-type-lane-')),
+  let backend
+  const nativeDir = makeTempDirSync(t, 'pcwork-type-lane-', { beforeCleanup: async () => { backend?.close() } })
+  backend = new DesktopBackend({
+    nativeDir,
     mainDesktopHud: false,
     brokerClient: () => fakeClient(calls),
     spawnBroker: () => child,
@@ -55,8 +55,8 @@ function harness() {
   return { backend, calls }
 }
 
-test('文字输入默认走 foreground 档', async () => {
-  const { backend, calls } = harness()
+test('文字输入默认走 foreground 档', async (t) => {
+  const { backend, calls } = harness(t)
   await backend.run('snapshot', { hwnd: 777 })
   await backend.run('type', { text: '中文测试', allowTakeover: true })
   const act = calls.find((entry) => entry.command === 'act')
@@ -64,8 +64,8 @@ test('文字输入默认走 foreground 档', async () => {
   assert.equal(act.extra.text, '中文测试')
 })
 
-test('显式给 message 档时不被默认值覆盖', async () => {
-  const { backend, calls } = harness()
+test('显式给 message 档时不被默认值覆盖', async (t) => {
+  const { backend, calls } = harness(t)
   await backend.run('snapshot', { hwnd: 777 })
   await backend.run('type', { text: 'abc', lane: 'message', allowTakeover: true })
   const act = calls.find((entry) => entry.command === 'act')

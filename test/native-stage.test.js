@@ -2,15 +2,15 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ensureStaged, stageNative } from '../lib/native-stage.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const STAGED = ['pcwork-sidecar.exe', 'pcwork-session-ctl.exe', 'pcwork-helper.exe', 'pcwork-stream.exe', 'pcwork-viewer.exe', 'pcwork-desktop.exe']
 
-async function makeFixture() {
-  const root = await mkdtemp(join(tmpdir(), 'pcwork-stage-'))
+async function makeFixture(t) {
+  const root = await makeTempDir(t, 'pcwork-stage-')
   const nativeDir = join(root, 'native')
   const localAppData = join(root, 'local')
   await mkdir(nativeDir, { recursive: true })
@@ -34,12 +34,11 @@ function optionsFor(nativeDir) {
 
 test('stageNative 换指纹后保留一天内的副本，只清理过期目录', async (t) => {
   const previous = process.env.LOCALAPPDATA
-  const fixture = await makeFixture()
+  const fixture = await makeFixture(t)
   process.env.LOCALAPPDATA = fixture.localAppData
   t.after(async () => {
     if (previous === undefined) delete process.env.LOCALAPPDATA
     else process.env.LOCALAPPDATA = previous
-    await rm(fixture.root, { recursive: true, force: true })
   })
 
   const root = join(fixture.localAppData, 'dsh-pcwork')
@@ -76,12 +75,11 @@ test('stageNative 换指纹后保留一天内的副本，只清理过期目录',
 
 test('ensureStaged 在暂存目录被清掉后补搬一次', async (t) => {
   const previous = process.env.LOCALAPPDATA
-  const fixture = await makeFixture()
+  const fixture = await makeFixture(t)
   process.env.LOCALAPPDATA = fixture.localAppData
   t.after(async () => {
     if (previous === undefined) delete process.env.LOCALAPPDATA
     else process.env.LOCALAPPDATA = previous
-    await rm(fixture.root, { recursive: true, force: true })
   })
 
   const staged = stageNative(optionsFor(fixture.nativeDir), () => {})
@@ -106,15 +104,14 @@ test('PCWORK_NO_STAGE=1 时 stageNative 原样返回 options', async (t) => {
     if (previous === undefined) delete process.env.PCWORK_NO_STAGE
     else process.env.PCWORK_NO_STAGE = previous
   })
-  const fixture = await makeFixture()
-  t.after(async () => rm(fixture.root, { recursive: true, force: true }))
+  const fixture = await makeFixture(t)
   const options = optionsFor(fixture.nativeDir)
   assert.equal(stageNative(options, () => {}), options)
 })
 
 test('非 Windows 平台不搬原生程序', async (t) => {
   const previous = process.env.LOCALAPPDATA
-  const fixture = await makeFixture()
+  const fixture = await makeFixture(t)
   process.env.LOCALAPPDATA = fixture.localAppData
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
   Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
@@ -122,7 +119,6 @@ test('非 Windows 平台不搬原生程序', async (t) => {
     Object.defineProperty(process, 'platform', descriptor)
     if (previous === undefined) delete process.env.LOCALAPPDATA
     else process.env.LOCALAPPDATA = previous
-    await rm(fixture.root, { recursive: true, force: true })
   })
 
   let warned = 0

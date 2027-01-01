@@ -301,3 +301,20 @@ test('同一句界面文案只写一次', async () => {
     .map(([text, lines]) => `${lines.join('/')}: ${text}`)
   assert.deepEqual(repeated, [], '同一句写了两遍，抽成常量，让代码和文案说同一件事')
 })
+
+test('测试文件统一用 makeTempDir 注册清理，不裸调 mkdtemp 留残留目录', async () => {
+  const entries = (await readdir(join(root, 'test'), { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.test.js'))
+    .map((entry) => `test/${entry.name}`)
+  const needle = 'mkdtemp' + '('
+  const syncNeedle = 'mkdtempSync' + '('
+  const offenders = []
+  for (const file of entries) {
+    const lines = (await read(file)).split('\n')
+    lines.forEach((line, index) => {
+      const code = line.replace(/\/\/.*$/, '')
+      if (code.includes(needle) || code.includes(syncNeedle)) offenders.push(`${file}:${index + 1}`)
+    })
+  }
+  assert.deepEqual(offenders, [], '改用 test-support/temp-dir.js 的 makeTempDir / makeTempDirSync 自动清理')
+})

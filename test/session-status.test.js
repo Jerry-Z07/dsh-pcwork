@@ -2,7 +2,6 @@
 // 真机桌面由 test:live 覆盖，这里只验状态怎么拼。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
@@ -11,6 +10,7 @@ import { SessionManager, viewerStatusFields } from '../lib/session.js'
 import { DesktopLease } from '../lib/lease.js'
 import { ChildSessionCtl } from '../lib/child-session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -25,7 +25,10 @@ function stubCtx(known = []) {
 }
 
 async function makeSessions(t, known, deps = {}, configOverrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-session-status-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-session-status-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -34,8 +37,7 @@ async function makeSessions(t, known, deps = {}, configOverrides = {}) {
     userName: 'status-test',
     ...configOverrides,
   }))
-  const sessions = new SessionManager(stubCtx(known), options, deps)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(known), options, deps)
   return { sessions, options }
 }
 
@@ -175,7 +177,10 @@ test('桌面没开时也回生效码率：按配置的桌面尺寸推算，填�
 })
 
 test('窗口模式下 Agent 开观看端会留下面板能读到的请求', async (t) => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-request-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-viewer-request-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -188,8 +193,7 @@ test('窗口模式下 Agent 开观看端会留下面板能读到的请求', asyn
     onExit: () => () => {},
     async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
   }
-  const sessions = new SessionManager(stubCtx(), options, { sidecar })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar })
 
   const denied = await sessions.openViewer()
   assert.equal(denied.ok, false)
@@ -201,7 +205,10 @@ test('窗口模式下 Agent 开观看端会留下面板能读到的请求', asyn
 })
 
 test('接管请求做成请求协助卡片时不再留下面板提示', async (t) => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-prompt-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-viewer-prompt-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -214,8 +221,7 @@ test('接管请求做成请求协助卡片时不再留下面板提示', async (t
     onExit: () => () => {},
     async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
   }
-  const sessions = new SessionManager(stubCtx(), options, { sidecar })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar })
 
   const agent = { id: 'root', session: { header: { id: 'root', origin: 'root' } } }
   const pending = sessions.openViewer({ agent, reason: '需要你在页面上登录' })
@@ -234,7 +240,10 @@ test('接管请求做成请求协助卡片时不再留下面板提示', async (t
 })
 
 test('没有对话可投递卡片时请求退回面板提示', async (t) => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-viewer-fallback-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-viewer-fallback-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -247,8 +256,7 @@ test('没有对话可投递卡片时请求退回面板提示', async (t) => {
     onExit: () => () => {},
     async status() { return { desktopWidth: 1920, desktopHeight: 1080 } },
   }
-  const sessions = new SessionManager(stubCtx(), options, { sidecar })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar })
 
   const result = await sessions.openViewer({ agent: { id: 'root', session: { header: { id: 'root', origin: 'subagent' } } } })
   assert.match(result.detail, /面板/)

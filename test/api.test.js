@@ -59,6 +59,10 @@ async function serve(calls, statusCalls = [], platform, watchCalls = [], preview
     },
     setup: async () => ({ state: 'ready', available: true, next: ['open'], message: '可以开' }),
     install: async () => ({ changed: false, setup: { state: 'ready' } }),
+    uninstallLauncher: overrides.uninstallLauncher ?? (async (options) => {
+      calls.push({ uninstall: options })
+      return { checks: { launcher: { ok: false } }, uninstall: { ok: true, removeData: options.removeData } }
+    }),
     credential: async () => ({ ok: true, setup: { state: 'ready' } }),
     get credentialMode() {
       return overrides.credentialMode ?? 'dpapi'
@@ -756,5 +760,72 @@ test('未配置 browserMode 时 /browser-choice 回默认浏览器插件模式',
     assert.equal(value.browserExtension, 'auto')
   } finally {
     await close()
+  }
+})
+
+test('POST /uninstall 只透传布尔 removeData，其他字段忽略', async () => {
+  const calls = []
+  const { base, close } = await serve(calls)
+  try {
+    const plain = await fetch(`${base}/pcwork/api/uninstall`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ stateDir: 'C:\\forbidden', force: true }),
+    })
+    assert.equal(plain.status, 200)
+    assert.deepEqual(calls.at(-1), { uninstall: { removeData: false } })
+
+    const flagged = await fetch(`${base}/pcwork/api/uninstall`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ removeData: true }),
+    })
+    assert.equal(flagged.status, 200)
+    assert.deepEqual(calls.at(-1), { uninstall: { removeData: true } })
+  } finally {
+    await close()
+  }
+})
+
+test('POST /uninstall 限制方法与平台，卸载错误映射到对应 HTTP 状态', async () => {
+  const calls = []
+  const linux = await serve(calls, [], 'linux')
+  try {
+    const response = await fetch(`${linux.base}/pcwork/api/uninstall`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    assert.equal(response.status, 501)
+    assert.equal((await response.json()).error.code, 'platform_unsupported')
+    assert.equal(calls.length, 0)
+  } finally {
+    await linux.close()
+  }
+
+  const cases = [
+    ['launcher_uninstall_cancelled', 409],
+    ['launcher_uninstall_pending', 409],
+    ['desktop_busy', 409],
+    ['launcher_uninstall_incomplete', 500],
+    ['launcher_source_missing', 500],
+  ]
+  for (const [code, expectedStatus] of cases) {
+    const failing = await serve([], [], undefined, [], undefined, [], {
+      uninstallLauncher: async () => { throw Object.assign(new Error(code), { code }) },
+    })
+    try {
+      const wrongMethod = await fetch(`${failing.base}/pcwork/api/uninstall`, { method: 'GET' })
+      assert.equal(wrongMethod.status, 405)
+      const response = await fetch(`${failing.base}/pcwork/api/uninstall`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      assert.equal(response.status, expectedStatus, code)
+      assert.equal((await response.json()).error.code, code)
+    } finally {
+      await failing.close()
+    }
   }
 })

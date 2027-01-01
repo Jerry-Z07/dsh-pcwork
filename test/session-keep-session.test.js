@@ -2,8 +2,7 @@
 // 真机上的断开子会话由 test:live 覆盖，这里用假侧车与临时的租约文件验证收尾路径。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
@@ -11,6 +10,7 @@ import { SessionManager } from '../lib/session.js'
 import { ChildSessionCtl } from '../lib/child-session.js'
 import { hostIdOf } from '../lib/lease.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -22,8 +22,8 @@ function stubCtx() {
   }
 }
 
-async function makeOptions(overrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-keep-session-'))
+async function makeOptions(t, overrides = {}, { beforeCleanup } = {}) {
+  const stateDir = await makeTempDir(t, 'pcwork-keep-session-', { beforeCleanup })
   return resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -108,7 +108,10 @@ async function seedLease(options, token, sessionId) {
 
 /** 让 openSession 停在名额查询上，便于在它持有租约时执行 closeSession */
 async function closeWhileOpening(t, keepSessionWhenClosed) {
-  const options = await makeOptions({ keepSessionWhenClosed })
+  let sessions
+  const options = await makeOptions(t, { keepSessionWhenClosed }, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const token = 'keep-session-test-token'
   const childSessionId = 31
   await seedLease(options, token, childSessionId)
@@ -123,8 +126,7 @@ async function closeWhileOpening(t, keepSessionWhenClosed) {
     logoff: async () => ({ ok: true, loggedOff: true, skipped: false }),
   })
 
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options)
   const opening = sessions.openSession({ owner: 'agent' }).then(
     () => ({ ok: true }),
     (error) => ({ ok: false, error }),
@@ -142,15 +144,17 @@ async function closeWhileOpening(t, keepSessionWhenClosed) {
 }
 
 test('keepSessionWhenClosed=true 时 closeSession 关闭侧车且不调用会话控制注销', async (t) => {
-  const options = await makeOptions({ keepSessionWhenClosed: true })
+  let sessions
+  const options = await makeOptions(t, { keepSessionWhenClosed: true }, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const sidecar = fakeSidecar(31)
   const calls = patchChildSessionCtl(t, {
     status: async () => { throw new Error('close 不应查询名额') },
     logoff: async () => { throw new Error('close 不应注销子会话') },
     token: async () => { throw new Error('close 不应查询令牌级别') },
   })
-  const sessions = new SessionManager(stubCtx(), options, { sidecar })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar })
 
   const closed = await sessions.closeSession()
 
@@ -190,7 +194,10 @@ test('keepSessionWhenClosed=false 时 closeSession 注销租约里记下的会�
 })
 
 test('名额仍被占时新 SessionManager 报 child_session_occupied，不连侧车也不注销', async (t) => {
-  const options = await makeOptions({ keepSessionWhenClosed: true })
+  let sessions
+  const options = await makeOptions(t, { keepSessionWhenClosed: true }, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const calls = patchChildSessionCtl(t, {
     status: async () => ({
       ok: true,
@@ -202,8 +209,7 @@ test('名额仍被占时新 SessionManager 报 child_session_occupied，不连�
     logoff: async () => { throw new Error('默认不应注销别的对话的会话') },
     token: async () => { throw new Error('容量被占后不应继续建会话') },
   })
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options)
 
   await assert.rejects(
     sessions.openSession({ owner: 'agent' }),

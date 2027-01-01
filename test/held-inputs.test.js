@@ -1,14 +1,13 @@
 // 按住不放的键与鼠标键：跨调用记着，离开独立桌面、用户接管或会话关闭时按相反顺序松开。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { noteHeld, releaseSteps } from '../lib/held-inputs.js'
 import { SessionManager } from '../lib/session.js'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 test('按住表：重复按下不叠加，抬起后从表里去掉', () => {
   let held = noteHeld([], 'keydown', { vk: 17 })
@@ -53,7 +52,10 @@ function stubCtx() {
 }
 
 async function makeSessions(t, overrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-held-inputs-'))
+  let sessions
+  const stateDir = await makeTempDir(t, 'pcwork-held-inputs-', {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const options = resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -62,8 +64,7 @@ async function makeSessions(t, overrides = {}) {
     userName: 'held-test',
     ...overrides,
   }))
-  const sessions = new SessionManager(stubCtx(), options)
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options)
   return { sessions, options }
 }
 

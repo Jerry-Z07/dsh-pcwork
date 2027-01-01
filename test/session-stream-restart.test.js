@@ -2,13 +2,12 @@
 // 主动停流（换编码器、关会话）不进入重建。真机尺寸变化由 test:live 覆盖，这里用假流锁定路径与上限。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
 import { SessionManager } from '../lib/session.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
@@ -39,8 +38,8 @@ function fakeSidecar(sessionId = SESSION_ID) {
   }
 }
 
-async function makeOptions() {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-stream-restart-'))
+async function makeOptions(t, { beforeCleanup } = {}) {
+  const stateDir = await makeTempDir(t, 'pcwork-stream-restart-', { beforeCleanup })
   return resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -103,14 +102,16 @@ async function until(predicate, timeoutMs = 5000) {
 }
 
 async function makeSessions(t, overrides = {}) {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const sidecar = fakeSidecar()
-  const sessions = new SessionManager(stubCtx(), options, {
+  sessions = new SessionManager(stubCtx(), options, {
     sidecar,
     streamRestartBackoffMs: 10,
     ...overrides,
   })
-  t.after(() => { sessions.dispose?.().catch(() => {}) })
   return { sessions, sidecar }
 }
 

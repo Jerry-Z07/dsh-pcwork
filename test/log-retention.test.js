@@ -1,18 +1,16 @@
 // 日志保留：helper 按时间和数量清，sidecar/plugin 超过上限滚一代。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pruneLogs, readLogTail } from '../lib/log-retention.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const NOW = Date.UTC(2026, 10, 25, 12)
 
 async function makeDir(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-log-retention-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
+  return makeTempDir(t, 'pcwork-log-retention-')
 }
 
 async function makeFile(dir, name, { ageMs = 0, bytes = 0 } = {}) {

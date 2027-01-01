@@ -1,8 +1,7 @@
 // 租约：强制收回写 lastClose，且关闭后 setup 缓存立即失效。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir, hostname } from 'node:os'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { Config } from '../lib/index.js'
 import { resolveOptions } from '../lib/options.js'
@@ -10,13 +9,12 @@ import { SessionManager } from '../lib/session.js'
 import { ChildSessionCtl } from '../lib/child-session.js'
 import { DesktopLease } from '../lib/lease.js'
 import { packageRoot } from '../test-support/harness.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 process.env.PCWORK_NO_STAGE = '1'
 
 async function workspace(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-lease-reclaim-lastclose-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
+  return makeTempDir(t, 'pcwork-lease-reclaim-lastclose-')
 }
 
 function hostIdOf(tag) {
@@ -29,14 +27,17 @@ function lease(dir, hostId) {
 }
 
 test('reclaim 清空持有者时写 lastClose，记下被收回的会话与 by: reclaim', async (t) => {
-  const dir = await workspace(t)
-  const hostA = hostIdOf('a')
-  const a = lease(dir, hostA)
-  const b = lease(dir, hostIdOf('b'))
-  t.after(async () => {
-    await a.close()
-    await b.close()
+  let a
+  let b
+  const dir = await makeTempDir(t, 'pcwork-lease-reclaim-lastclose-', {
+    beforeCleanup: async () => {
+      await a?.close()
+      await b?.close()
+    },
   })
+  const hostA = hostIdOf('a')
+  a = lease(dir, hostA)
+  b = lease(dir, hostIdOf('b'))
 
   const held = await a.take({ owner: 'agent-a' })
   await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })
@@ -54,13 +55,16 @@ test('reclaim 清空持有者时写 lastClose，记下被收回的会话与 by: 
 })
 
 test('reclaim 令牌不匹配时直接返回，不动租约也不写 lastClose', async (t) => {
-  const dir = await workspace(t)
-  const a = lease(dir, hostIdOf('a'))
-  const b = lease(dir, hostIdOf('b'))
-  t.after(async () => {
-    await a.close()
-    await b.close()
+  let a
+  let b
+  const dir = await makeTempDir(t, 'pcwork-lease-reclaim-lastclose-', {
+    beforeCleanup: async () => {
+      await a?.close()
+      await b?.close()
+    },
   })
+  a = lease(dir, hostIdOf('a'))
+  b = lease(dir, hostIdOf('b'))
 
   const held = await a.take({ owner: 'agent-a' })
   await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })
@@ -81,8 +85,8 @@ function stubCtx() {
   }
 }
 
-async function makeOptions(overrides = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-lease-reclaim-lastclose-session-'))
+async function makeOptions(t, overrides = {}, { beforeCleanup } = {}) {
+  const stateDir = await makeTempDir(t, 'pcwork-lease-reclaim-lastclose-session-', { beforeCleanup })
   return resolveOptions(new Config({
     nativeDir: join(packageRoot, 'native', 'out'),
     stateDir,
@@ -131,7 +135,10 @@ function patchChildSessionCtl(t, handler) {
 }
 
 test('close 后立即 setup 重新计算，不读关闭前的 60 秒缓存', async (t) => {
-  const options = await makeOptions()
+  let sessions
+  const options = await makeOptions(t, {}, {
+    beforeCleanup: async () => { await sessions?.dispose?.().catch(() => {}) },
+  })
   const sidecar = fakeSidecar(31)
   const calls = patchChildSessionCtl(t, async () => ({
     ok: true,
@@ -140,8 +147,7 @@ test('close 后立即 setup 重新计算，不读关闭前的 60 秒缓存', asy
     enumerated: true,
     childSessionId: calls.status === 1 ? 31 : 0,
   }))
-  const sessions = new SessionManager(stubCtx(), options, { sidecar })
-  t.after(async () => { await sessions.dispose?.().catch(() => {}) })
+  sessions = new SessionManager(stubCtx(), options, { sidecar })
 
   const before = await sessions.setup()
   assert.equal(before.childSessionId, 31)

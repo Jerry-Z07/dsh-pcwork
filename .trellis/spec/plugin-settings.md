@@ -13,11 +13,12 @@
 6. **请求尺寸与实际尺寸分开。** `#desktopRequest` 是配置要的尺寸（0 = 跟随控制台），`#desktop` 是会话服务回报的实际尺寸。`browserLaunchArgs` 读前者。
 7. **成对字段一次点击写两条 op。** 出流尺寸与桌面尺寸各把宽高拼成 `宽x高` 当选择键（如 `1280x720`），选中时连调两次 `edit`；`overridden` 取两字段或；恢复默认连调两次 `resetField`。预设之外可以直接填宽高，只填一边时按另一边的默认补齐（出流 1280×720，桌面 1280×800）。填回字段默认值等同 unset，选择器才显示成「原生 / 跟随控制台」。
 8. **一次性调整不落盘。** `POST /stream`、`POST /display` 改的是运行中的会话，不动 profile；设置页是唯一的持久化入口，面板不再提供这些控件。
-9. **六个分组卡片一次性铺开，不嵌套二级页签。** 依次是观看、画面、独立桌面、凭据、浏览器、主桌面与响应；窗口模式下画中画与预览传输隐藏；凭据通道按 `dpapi` / `env` / `none` 只渲染密码框、环境变量框或后果说明；空闲自动关闭为 `0` 时单次续期上限禁用并换提示。每个字段的控件 id 为 `pcwork-settings-<字段>`（宽高组合的输入为 `pcwork-settings-streamSize-width/height` 与 `pcwork-settings-desktopSize-width/height`）。
+9. **六个配置分组加一个启动器服务卡片一次性铺开，不嵌套二级页签。** 依次是观看、画面、独立桌面、启动器服务、凭据、浏览器、主桌面与响应；窗口模式下画中画与预览传输隐藏；凭据通道按 `dpapi` / `env` / `none` 只渲染密码框、环境变量框或后果说明；空闲自动关闭为 `0` 时单次续期上限禁用并换提示。每个字段的控件 id 为 `pcwork-settings-<字段>`（宽高组合的输入为 `pcwork-settings-streamSize-width/height` 与 `pcwork-settings-desktopSize-width/height`）。
 10. **客户端用宿主自带的表单组件。** `require("@deepseek-ai/dsh-client-ui-primitives")` 的 `SettingsFormModel` / `SettingsValueField` / `SegmentedControl` / `Switch` / `Tag`；页面自绘 `<form>` 与底部固定操作条，必须自己承担官方 `SettingsForm` 的两项职责：卸载时调 `discard()` 丢弃草稿，`!shell.available` 时只渲染 `role="status"` 的不可用提示。写操作进行中禁用所有输入；只读时顶部显示 `role="status"` 提示。码率规格 `bitrateSpec` 在界面按 Mbps 显示、提交换算成 bps，`0` 按 unset 提交。
 11. **保存按最新 revision 提交。** `SettingsFormModel` 用暂存时的 revision，volatile 值生效后宿主可能再涨一次，导致下一次保存误报冲突；`createSettingsController` 用 `revisionSafeScope` 包一层，提交前换最新 revision，失败且 revision 变了再重试一次。不要绕过这层直接调 `scope.mutate`。
 12. **文案只在字典或 `ui()` 里。** 设置页中文文案放进 `SETTINGS_DICTIONARY`，zh/en 键必须一一对应；客户端源文件全文避开 `style-gate` 的旧术语。
 13. **浏览器接入方式与独立浏览器方案二选一，默认浏览器插件。** 浏览器分组第一项「接入方式」在 `extension`（浏览器插件）与 `cdp`（独立浏览器）之间切换，默认 `extension`（Config 默认、`normalizeBrowserMode` 回退、onboarding 默认同此）。选浏览器插件时只显示扩展适配器（`browserExtension`），隐藏 `browserPath` 与 `browserDriver`；选独立浏览器时才显示路径与驱动；`dsh-browser` 与 `none` 只显示说明。当前值由宿主经 `pcworkBoot.browserMode` / `browserExtension` 注入；切换后在卡片内点「应用并重载」调用 `POST /browser-choice`，服务端校验后经 `persistBrowserChoice`（configEditor）写 profile 并重载 PCWork 插件条目，工具声明与首次引导行为随之更新；不绕过这条直接改 volatile 引用。GET `/browser-choice` 返回当前模式、扩展适配器、扩展状态与 dsh-browser 可用性。
+14. **启动器服务卡片独立于 volatile 表单，由 `LauncherServiceCard` 子组件持有自己的 hooks。** 状态读 `GET /setup` 的 `checks.launcher.installed` 与 `usable`（不用 `ok`，`outdated` 在跑的服务仍显示运行中）；按 `installed` 显示「卸载启动器服务」（`pcwork-launcher-uninstall`）或「安装启动器服务」（`pcwork-launcher-install`）。安装调 `POST /install`（`frameRateBoost: false`）。卸载先弹原生 `<dialog>`（`showModal()` 打开、打开后焦点落在取消按钮上、Escape 关闭并归还焦点），确认框写清关闭当前独立桌面与其他 profile 影响，勾选框（`pcwork-launcher-remove-data`）默认不勾 `同时删除保存的密码和本机数据`，确认后调 `POST /uninstall`（只发 `{ removeData }`）。进行中按钮分别写「安装中…」「卸载中…」并禁用，旁边 `role="status"` 文案同步播报等待状态，不在按钮上放 `aria-busy`。UAC 取消/超时/未通过验证与 `desktop_busy` 映射为字典里的固定用户说法；数据清理发生在这一步，绝不推迟到插件 dispose。卸载按钮只处理原生层与所选数据，不移除 DSH 插件包。
 
 ## 症状 → 判读
 
@@ -35,6 +36,7 @@
 | 未配置 browserMode 却仍走 CDP | Config 默认、`resolveOptions` 回退、`normalizeBrowserMode` 与 onboarding 默认必须都是 `extension` |
 | 保存桌面模式后仍开浏览器接管画面 | 监听里漏了 `setPreviewMode`，或面板没按 `state.previewMode` 选入口 |
 | 保存凭据后仍用旧密码 | 监听里漏了 `setCredential`，或 `#readiness` 没清 |
+| 点卸载后卡片没变回安装入口 | 提权被取消、超时或未通过验证：看卡片 `role="alert"` 提示，凭据与数据未删 |
 | 改了主桌面提权/提示牌没生效 | 监听里没调 `DesktopBackend.updateOptions`；提权立即生效，提示牌下次起 broker 生效 |
 | 改了输入静默/界面等待没生效 | 监听里漏了 `applyLiveOptions`，或 `resolveOptions` 没把该键走 `readConfigField` |
 

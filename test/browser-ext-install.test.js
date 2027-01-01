@@ -1,8 +1,7 @@
 // host 安装账本与注册表避让：原厂 host 在时不覆盖，清理只删自己的键。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   HOST_NAMES,
@@ -11,6 +10,7 @@ import {
   parseRegQueryDefault,
   uninstallExtensionHosts,
 } from '../lib/browser-ext/host-install.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 function memoryRegistry(initial = {}) {
   const map = new Map(Object.entries(initial))
@@ -28,8 +28,8 @@ test('parseRegQueryDefault 读 reg query 的默认值', () => {
   assert.equal(parseRegQueryDefault('no value'), undefined)
 })
 
-test('没有原厂 host 时写 manifest、wrapper 与注册表，并生成账本', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-host-install-'))
+test('没有原厂 host 时写 manifest、wrapper 与注册表，并生成账本', async (t) => {
+  const stateDir = await makeTempDir(t, 'pcwork-host-install-')
   const registry = memoryRegistry()
   const results = await installExtensionHosts({ stateDir, registry, adapters: ['minimax'], browsers: ['edge'], nodePath: 'C:\\node\\node.exe' })
   assert.equal(results.length, 1)
@@ -52,8 +52,8 @@ test('没有原厂 host 时写 manifest、wrapper 与注册表，并生成账本
   assert.equal(ledger.entries[0].key, key)
 })
 
-test('原厂 host 已注册时跳过，不覆盖它的路径', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-host-vendor-'))
+test('原厂 host 已注册时跳过，不覆盖它的路径', async (t) => {
+  const stateDir = await makeTempDir(t, 'pcwork-host-vendor-')
   const key = `${REGISTRY_ROOTS.chrome}\\${HOST_NAMES.minimax[0]}`
   const registry = memoryRegistry({ [key]: 'C:\\vendor\\relay.cmd' })
   const results = await installExtensionHosts({ stateDir, registry, adapters: ['minimax'], browsers: ['chrome'] })
@@ -63,8 +63,8 @@ test('原厂 host 已注册时跳过，不覆盖它的路径', async () => {
   await assert.rejects(() => stat(join(stateDir, 'browser-ext', 'minimax', 'chrome', 'run.cmd')))
 })
 
-test('卸载只删自己写的注册项，原厂路径和已改变的键保留', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcwork-host-uninstall-'))
+test('卸载只删自己写的注册项，原厂路径和已改变的键保留', async (t) => {
+  const stateDir = await makeTempDir(t, 'pcwork-host-uninstall-')
   const registry = memoryRegistry()
   await installExtensionHosts({ stateDir, registry, adapters: ['workbuddy'], browsers: ['edge'] })
   const keys = [...registry.map.keys()]

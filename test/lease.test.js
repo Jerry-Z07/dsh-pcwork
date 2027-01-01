@@ -3,19 +3,18 @@
 // 这件事本身：用内存桩测不出锁和 tmp+rename 的问题。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, utimes, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, utimes, writeFile, mkdir } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { tmpdir, hostname } from 'node:os'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { DesktopLease, HOST_OWNER, acquireReclaimGate, alivePipeOf, hostAlive, hostAliveExact, isLockBusy, judgeDesktopOwner, judgeStaleClaim, shouldYield } from '../lib/lease.js'
+import { makeTempDir } from '../test-support/temp-dir.js'
 
 const DEAD = `${hostname()}:999999:1`
 const ELSEWHERE = `another-host:4242:1`
 
 async function workspace(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'pcwork-lease-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
+  return makeTempDir(t, 'pcwork-lease-')
 }
 
 function lease(dir, hostId, overrides = {}) {
@@ -234,14 +233,15 @@ test('临界区里崩掉留下的陈锁会被清掉，后来的照样能取', as
 })
 
 test('同一个租约目录的陈锁回收闸只放一个进程进去', async (t) => {
-  const dir = await workspace(t)
+  let held
+  const dir = await makeTempDir(t, 'pcwork-lease-', {
+    beforeCleanup: async () => {
+      if (held?.listening) await new Promise((resolve) => held.close(resolve))
+    },
+  })
   const gates = await Promise.all([acquireReclaimGate(dir), acquireReclaimGate(dir), acquireReclaimGate(dir)])
-  const held = gates.find((gate) => gate !== null)
+  held = gates.find((gate) => gate !== null)
   assert.equal(gates.filter((gate) => gate !== null).length, 1)
-  t.after(() => new Promise((resolve) => {
-    if (held?.listening) held.close(() => { resolve() })
-    else resolve()
-  }))
 
   await new Promise((resolve) => { held.close(resolve) })
   const next = await acquireReclaimGate(dir)
@@ -250,10 +250,12 @@ test('同一个租约目录的陈锁回收闸只放一个进程进去', async (t
 })
 
 test('多个请求同时回收陈旧锁时，只有一个能拿到租约', async (t) => {
-  const dir = await workspace(t)
+  let contenders = []
+  const dir = await makeTempDir(t, 'pcwork-lease-', {
+    beforeCleanup: async () => { await Promise.all(contenders.map((item) => item.close())) },
+  })
   await writeFile(join(dir, 'desktop.lock'), JSON.stringify({ pid: 999999, at: Date.now() - 60000 }), 'utf8')
-  const contenders = Array.from({ length: 6 }, (_, index) => lease(dir, hostIdOf(`race-${index}`)))
-  t.after(async () => { await Promise.all(contenders.map((item) => item.close())) })
+  contenders = Array.from({ length: 6 }, (_, index) => lease(dir, hostIdOf(`race-${index}`)))
 
   const results = await Promise.allSettled(contenders.map((item, index) => item.take({ owner: `agent-${index}` })))
   const winners = results
@@ -370,19 +372,19 @@ test('探活看管道：持有者关掉管道就算不在了，pid 被别的进�
 
 test('探活管道建不起来时不写管道名，活着的持有者不会被判死', async (t) => {
   if (process.platform !== 'win32') return t.skip('命名管道只在 Windows 上')
-  const dir = await workspace(t)
+  let blocker
+  const dir = await makeTempDir(t, 'pcwork-lease-', {
+    beforeCleanup: async () => {
+      if (blocker?.listening) await new Promise((resolve) => blocker.close(resolve))
+    },
+  })
   const ownerHostId = hostIdOf('pipe-conflict')
   const pipe = alivePipeOf(ownerHostId)
-  const blocker = createServer((socket) => { socket.destroy() })
+  blocker = createServer((socket) => { socket.destroy() })
   await new Promise((resolve, reject) => {
     blocker.once('error', reject)
     blocker.listen(pipe, resolve)
   })
-  t.after(() => new Promise((resolve) => {
-    if (blocker.listening) blocker.close(() => resolve())
-    else resolve()
-  }))
-
   const a = lease(dir, ownerHostId)
   const held = await a.take({ owner: 'agent-a' })
   await a.promote({ token: held.token, sessionId: 7, helperId: 'pcwork-helper-7' })

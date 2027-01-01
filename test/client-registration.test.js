@@ -556,7 +556,7 @@ test('设置页：28 个配置键各有规格，码率按 Mbps 换算，zh/en �
   assert.equal(settings.numberSpec('streamFps', 30, 1).parse('0'), undefined, '帧率不能暂存 0')
 })
 
-test('设置页：六个分组铺开 28 个字段，条件显隐与控件交互', async () => {
+test('设置页：七个分组铺开 28 个字段，条件显隐与控件交互', async () => {
   const page = await loadSettingsPage()
   const fields = makeFields()
   const { calls, props } = pageProps(fields)
@@ -564,7 +564,7 @@ test('设置页：六个分组铺开 28 个字段，条件显隐与控件交互'
 
   const titles = collectTree(tree, (node) => node.type === 'h3' && String(node.props?.className ?? '').includes('pcw-set-group-title'))
   assert.deepEqual(titles.map(textOf), [
-    'groupView', 'groupPicture', 'groupDesktop', 'groupCredential', 'groupBrowser', 'groupMain',
+    'groupView', 'groupPicture', 'groupDesktop', 'groupLauncher', 'groupCredential', 'groupBrowser', 'groupMain',
   ])
 
   for (const field of Object.keys(fields)) {
