@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerSystemPrompt } from '../lib/system-prompt.js'
+import { createCuaProbe } from '../lib/cua.js'
 
 function render({ tools = ['pcwork_session'], applied = { idleCloseSeconds: 300, idleRenewMaxSeconds: 3600 }, cua, exposes } = {}) {
   const sections = []
@@ -77,6 +78,59 @@ test('CUA 的 provider 没注册上时维持原来的主桌面写法', () => {
   const text = render({ tools: ALL, cua: { available: () => false } })
   assert.match(text, /desktop:"main" 是用户正在使用的主桌面/)
   assert.ok(!text.includes('cua_run_code'))
+})
+
+function renderWithProbe({ provider = 'windows', tools = {}, bindings, throwOnBindings = false } = {}) {
+  const baseTools = Object.fromEntries(ALL.map((name) => [name, { name }]))
+  const hostTools = { ...baseTools, ...tools }
+  const ctx = {
+    get: (name) => (name === 'computerUse' && provider !== undefined ? { providerName: provider } : undefined),
+    tools: {
+      get: (name) => hostTools[name],
+      selectBaseRoot: () => ({
+        bindings: () => {
+          if (throwOnBindings) throw new Error('ToolCompositionError')
+          return bindings ?? []
+        },
+      }),
+    },
+  }
+  const visibleNames = [...ALL, ...(tools.run_code === undefined ? [] : ['run_code'])]
+  return render({ tools: visibleNames, cua: createCuaProbe({ ctx }) })
+}
+
+test('scope 下只有 cua_run_code 工具时提示只写 cua_run_code', () => {
+  const text = renderWithProbe({ tools: { cua_run_code: { name: 'cua_run_code' } } })
+  assert.match(text, /走官方 CUA：调用 cua_run_code 工具/)
+  assert.match(text, /退回 desktop:"main"/)
+})
+
+test('scope 为 PTC 且 run_code 绑定里有 cua 时提示在 run_code 里用 cua', () => {
+  const text = renderWithProbe({
+    tools: { run_code: { name: 'run_code' } },
+    bindings: [{ name: 'cua' }],
+  })
+  assert.match(text, /走官方 CUA：在 run_code 里用 cua/)
+  assert.match(text, /退回 desktop:"main"/)
+})
+
+test('provider 在 Host 注册但当前会话预设没挂 CUA 时回落到 PCWork 主桌面', () => {
+  // alpha.2 的 minimal / chat 预设即这种形态：Host provider 在场，模型看不到 CUA 工具
+  const text = renderWithProbe({ provider: 'windows', tools: {} })
+  assert.match(text, /desktop:"main" 是用户正在使用的主桌面/)
+  assert.ok(!text.includes('cua_run_code'))
+  assert.ok(!text.includes('走官方 CUA'))
+})
+
+test('PTC 会话有 run_code 但没有 cua 绑定时也不提 CUA', () => {
+  const text = renderWithProbe({ tools: { run_code: { name: 'run_code' } }, bindings: [{ name: 'pcwork_ui' }] })
+  assert.match(text, /desktop:"main" 是用户正在使用的主桌面/)
+  assert.ok(!text.includes('走官方 CUA'))
+})
+
+test('读取 PTC 绑定异常时不阻断系统提示产出', () => {
+  const text = renderWithProbe({ tools: { run_code: { name: 'run_code' } }, throwOnBindings: true })
+  assert.match(text, /desktop:"main" 是用户正在使用的主桌面/)
 })
 
 test('PTC 会话只列出 run_code，系统提示按开关认它绑定的 PCWork 工具', () => {

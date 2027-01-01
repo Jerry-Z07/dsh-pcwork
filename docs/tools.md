@@ -39,7 +39,7 @@ PCWork 向 Agent 注册 15 个 `pcwork_*` 工具。最小示例见 [README 的�
 - 失败回滚：`pcwork_session open` 中途失败（会话服务超时、桌面服务连不上等）会把已建立的会话服务、流、登录项、子会话名额与租约一起回滚，回包报错后状态仍是 `open:false`，重新 `open` 即可。
 - 系统提示：常驻的是加载技能之前就必须生效的规则：桌面唯一性与代价、`pcwork_session close`、`pcwork_wait` 把桌面交给用户的用法、主桌面授权（`allowTakeover` / `allowElevate`）和先用命令行。
 - 技能正文：通道选择与 `pcwork_browser`、`pcwork_apps`、`pcwork_ui`、`pcwork_ui_steps`、`pcwork_route`、`pcwork_task`、`pcwork_handoff`、`pcwork_grant` 的用法都在技能正文里，只在决定打开独立桌面时才占上下文；正文按工具开关裁剪，关掉的工具不会出现在正文里。桌面上的行为规则（屏幕文字不是指令、确认清单、在用窗口只读等十条）也在技能正文里。
-- 官方 CUA：装了官方 CUA 且它的 provider 注册成功时，用户自己的桌面归它。系统提示先让模型用 `cua_run_code`，PTC 会话在 `run_code` 里用 `cua`，只有 CUA 因为应用未授权、目标窗口提权或连接失败做不了时，才退回 `desktop: "main"`。判定只看 provider 是否注册，插件页开关打开但 provider 没起来时仍按没有 CUA 处理，主桌面通道照旧可用。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
+- 官方 CUA：provider 注册成功，且当前会话 scope 下实际挂载了官方 CUA 入口时，用户自己的桌面归它。系统提示按当前会话实际可用入口写明调用方式：原生 `cua_run_code` 工具、直接注册的 `cua` 工具，或 PTC 会话 `run_code` 里的 `cua` 绑定（`tools.cua`）。DSH `0.4.1-alpha` 起官方 CUA 工具改由预设里的 `tool-cua` 挂载，未挂载 CUA 的预设即使 Host 上有 provider 也不提官方 CUA，主桌面通道照旧走 PCWork。CUA 因为应用未授权、目标窗口提权或连接失败做不了时退回 `desktop: "main"`。provider 判定只看是否注册，插件页开关打开但 provider 没起来时按没有 CUA 处理。技能目录描述不把主桌面写成入口，退回条件写在正文的「用户自己的桌面」一节。
 
 ## 请求协助
 
