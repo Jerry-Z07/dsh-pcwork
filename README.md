@@ -61,12 +61,14 @@ PCWork 是一个 DSH 插件，为 Agent 提供独立的 Windows 桌面。独立�
 
 | 依赖 | 用在哪 | 没有时 |
 | --- | --- | --- |
-| Chrome 或 Edge | `pcwork_browser` 打开浏览器，CDP 操作网页 | 回 `browser_missing`，在插件页 PCWork 的「设置」里指定浏览器路径（`browserPath`）；桌面、UIA、命令行照常 |
-| `playwright-cli` 或 `agent-browser` | 宿主侧驱动网页操作，插件只提供调试端口 | 回包只给 `cdpUrl`，任意 CDP 客户端都能接 |
+| Chrome 或 Edge | 浏览器插件模式（默认）用你浏览器里的扩展操作网页；独立浏览器模式（`browserMode=cdp`）用独立桌面里的 Chrome 或 Edge | 插件模式没有扩展连接时回 `extension_not_connected`；CDP 模式回 `browser_missing`，可在插件页 PCWork 的「设置」里指定浏览器路径（`browserPath`）；桌面、UIA、命令行照常 |
+| WorkBuddy 或 MiniMax Code 扩展 | 浏览器插件模式（默认，`browserMode=extension`）下操作网页，复用登录态，只操作本会话创建的标签组 | 回 `extension_not_connected`；在 Chrome 或 Edge 扩展商店安装后打开浏览器即可连接，也可在插件页 PCWork 的「设置」里改用独立浏览器（CDP） |
+| `dsh-browser` 插件 | `browserMode=dsh-browser` 时把用户浏览器交给它的 `browser_*` 工具，PCWork 不安装扩展 host | 首次引导不显示该选项；`pcwork_browser` 仍可用独立桌面里的 CDP 浏览器 |
+| `playwright-cli` 或 `agent-browser` | 独立浏览器模式（`browserMode=cdp`）下由宿主侧驱动页面操作，插件只提供调试端口 | 回包只给 `cdpUrl` 与 `driverHint`，任意 CDP 客户端都能接 |
 | ffmpeg | 预览流的软件编码 | NVENC、Intel oneVPL、AMD AMF 直连都不解析 ffmpeg；三家都不可用时回 `ffmpeg_missing` |
 | GPU 驱动（NVENC / oneVPL / AMF） | 预览流硬件编码 | 退回软件编码，需要 ffmpeg |
 
-网页驱动可在插件页 PCWork 的「设置」里选择，探测顺序见 [`browserDriver`](docs/configuration.md#浏览器与主桌面)。
+浏览器接入方式、扩展适配器与网页驱动可在插件页 PCWork 的「设置」里选择；各模式与 `browserDriver` 的探测顺序见 [配置项](docs/configuration.md#浏览器与主桌面)。
 
 ### 快速开始
 
